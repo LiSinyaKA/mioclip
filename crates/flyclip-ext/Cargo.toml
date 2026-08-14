@@ -1,0 +1,20 @@
+[package]
+name = "flyclip-ext"
+description = "flyclip extension model: config parsing, matching, actions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+yaml_serde = "0.10"
+# Lookbehind and backreferences: PopClip's string regexes are ICU, which has
+# both, and the plain `regex` crate has neither.
+fancy-regex = "0.19"
+plist = "1.10.0"

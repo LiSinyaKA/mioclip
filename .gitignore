@@ -1,0 +1,6 @@
+/target
+/dist
+
+# Reference sources fetched for porting, not part of the project.
+# See NOTICE for what was derived from them.
+/.ref

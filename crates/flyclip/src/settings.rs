@@ -1,0 +1,323 @@
+//! Settings, on disk.
+//!
+//! `%APPDATA%\flyclip\settings.json`. Three properties matter more than the
+//! schema itself:
+//!
+//! * **A crash mid-write must not lose the file.** Written to a temporary
+//!   sibling and renamed over the original, which is atomic on NTFS.
+//! * **An older build must not eat a newer build's settings.** Keys we do not
+//!   recognise are kept verbatim and written back untouched, so downgrading and
+//!   upgrading again is lossless.
+//! * **A corrupt file must not stop the program starting.** It gets moved aside
+//!   and defaults take over — with a warning, never silently.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value, json};
+
+/// Bumped when a change needs migrating rather than merely defaulting.
+pub const CURRENT_VERSION: u64 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    /// Whether selecting text pops the bar by itself. Off means passive mode:
+    /// nothing appears until the hotkey is pressed.
+    pub auto_trigger: bool,
+    /// The clipboard capture tier. The only one that perturbs global state, so
+    /// the user gets to refuse it.
+    pub clipboard_fallback: bool,
+    pub start_with_windows: bool,
+    /// Passive-mode capture hotkey, in `global-hotkey` syntax.
+    pub hotkey: String,
+    /// Every key we did not recognise, preserved as-is.
+    pub extra: Map<String, Value>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            auto_trigger: true,
+            clipboard_fallback: true,
+            start_with_windows: false,
+            // Ctrl+Alt+C, the obvious choice, is already taken by several
+            // common screenshot and dictionary tools on a Chinese Windows
+            // install. Any default can collide, so the UI reports it when this
+            // one does rather than failing quietly.
+            hotkey: "Ctrl+Alt+Q".into(),
+            extra: Map::new(),
+        }
+    }
+}
+
+/// Keys this build owns. Anything else in the file belongs to `extra`.
+const KNOWN: &[&str] = &[
+    "version",
+    "auto trigger",
+    "clipboard fallback",
+    "start with windows",
+    "hotkey",
+];
+
+impl Settings {
+    /// Read settings out of a parsed JSON object.
+    ///
+    /// A key of the wrong type falls back to the default and says so. Refusing
+    /// to start over one bad value would be the wrong trade for a tray app the
+    /// user expects to be running already.
+    pub fn from_value(value: &Value) -> (Self, Vec<String>) {
+        let mut settings = Self::default();
+        let mut warnings = Vec::new();
+
+        let Some(map) = value.as_object() else {
+            warnings.push("settings file is not a JSON object; using defaults".into());
+            return (settings, warnings);
+        };
+
+        if let Some(version) = map.get("version").and_then(Value::as_u64)
+            && version > CURRENT_VERSION
+        {
+            warnings.push(format!(
+                "settings were written by a newer version ({version} > {CURRENT_VERSION}); \
+                 unknown keys will be preserved but not honoured"
+            ));
+        }
+
+        let mut boolean = |key: &str, target: &mut bool| match map.get(key) {
+            None => {}
+            Some(Value::Bool(b)) => *target = *b,
+            Some(other) => warnings.push(format!(
+                "{key:?} should be true or false, found {other}; using {target}"
+            )),
+        };
+        boolean("auto trigger", &mut settings.auto_trigger);
+        boolean("clipboard fallback", &mut settings.clipboard_fallback);
+        boolean("start with windows", &mut settings.start_with_windows);
+
+        match map.get("hotkey") {
+            None => {}
+            Some(Value::String(s)) if !s.trim().is_empty() => settings.hotkey = s.clone(),
+            Some(other) => warnings.push(format!(
+                "\"hotkey\" should be a non-empty string, found {other}; using {:?}",
+                settings.hotkey
+            )),
+        }
+
+        settings.extra = map
+            .iter()
+            .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+
+        (settings, warnings)
+    }
+
+    pub fn to_value(&self) -> Value {
+        let mut map = match json!({
+            "version": CURRENT_VERSION,
+            "auto trigger": self.auto_trigger,
+            "clipboard fallback": self.clipboard_fallback,
+            "start with windows": self.start_with_windows,
+            "hotkey": self.hotkey,
+        }) {
+            Value::Object(map) => map,
+            _ => unreachable!("json! of an object literal"),
+        };
+        // Appended last, and never allowed to shadow a key we own: a stale
+        // value from a future version must not override this build's answer.
+        for (key, value) in &self.extra {
+            map.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+        Value::Object(map)
+    }
+
+    /// Load from disk. Missing is not an error — it is a first run.
+    pub fn load(path: &Path) -> (Self, Vec<String>) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), vec![]),
+            Err(e) => {
+                return (
+                    Self::default(),
+                    vec![format!("could not read {}: {e}", path.display())],
+                );
+            }
+        };
+
+        match serde_json::from_str::<Value>(&text) {
+            Ok(value) => Self::from_value(&value),
+            Err(e) => {
+                // Keep the bad file. It is the user's configuration, and the
+                // only copy of whatever they typed that we failed to parse.
+                let backup = path.with_extension("json.bad");
+                let moved = std::fs::rename(path, &backup).is_ok();
+                let mut warning = format!("{} is not valid JSON: {e}", path.display());
+                if moved {
+                    warning.push_str(&format!("; moved to {}", backup.display()));
+                }
+                (Self::default(), vec![warning])
+            }
+        }
+    }
+
+    /// Write to disk, atomically.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let text = serde_json::to_string_pretty(&self.to_value())?;
+
+        // Same directory as the target, so the rename stays within one volume
+        // and therefore stays atomic.
+        let temp = path.with_extension("json.tmp");
+        std::fs::write(&temp, text)?;
+        std::fs::rename(&temp, path)
+    }
+}
+
+/// `%APPDATA%\flyclip`.
+pub fn config_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("flyclip"))
+}
+
+pub fn config_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("settings.json"))
+}
+
+/// Where extensions are looked for.
+pub fn extensions_dir() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("extensions"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_file_is_a_first_run_not_an_error() {
+        let (settings, warnings) = Settings::load(Path::new("does/not/exist.json"));
+        assert_eq!(settings, Settings::default());
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn known_keys_are_read() {
+        let (settings, warnings) = Settings::from_value(&json!({
+            "version": 1,
+            "auto trigger": false,
+            "clipboard fallback": false,
+            "start with windows": true,
+            "hotkey": "Ctrl+Shift+Space",
+        }));
+        assert!(!settings.auto_trigger);
+        assert!(!settings.clipboard_fallback);
+        assert!(settings.start_with_windows);
+        assert_eq!(settings.hotkey, "Ctrl+Shift+Space");
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn absent_keys_keep_their_defaults() {
+        let (settings, warnings) = Settings::from_value(&json!({ "version": 1 }));
+        assert_eq!(settings, Settings::default());
+        assert!(warnings.is_empty());
+    }
+
+    /// The point of `extra`: a downgrade followed by an upgrade must not lose
+    /// whatever the newer build was storing.
+    #[test]
+    fn unknown_keys_survive_a_round_trip() {
+        let original = json!({
+            "version": 1,
+            "auto trigger": false,
+            "future feature": { "nested": [1, 2] },
+        });
+        let (settings, _) = Settings::from_value(&original);
+        let written = settings.to_value();
+        assert_eq!(written["future feature"], original["future feature"]);
+        assert_eq!(written["auto trigger"], json!(false));
+    }
+
+    /// A stale value from a future version must not win over this build's.
+    #[test]
+    fn extra_cannot_shadow_a_key_we_own() {
+        let mut settings = Settings {
+            auto_trigger: true,
+            ..Settings::default()
+        };
+        settings
+            .extra
+            .insert("auto trigger".into(), json!("nonsense"));
+        assert_eq!(settings.to_value()["auto trigger"], json!(true));
+    }
+
+    #[test]
+    fn a_wrong_type_warns_and_falls_back() {
+        let (settings, warnings) = Settings::from_value(&json!({ "auto trigger": "yes" }));
+        assert!(settings.auto_trigger, "kept the default");
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("auto trigger"));
+    }
+
+    #[test]
+    fn an_empty_hotkey_is_rejected_rather_than_disabling_the_hotkey() {
+        let (settings, warnings) = Settings::from_value(&json!({ "hotkey": "  " }));
+        assert_eq!(settings.hotkey, Settings::default().hotkey);
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn a_newer_version_warns_but_still_loads() {
+        let (settings, warnings) = Settings::from_value(&json!({
+            "version": CURRENT_VERSION + 1,
+            "auto trigger": false,
+        }));
+        assert!(!settings.auto_trigger);
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn a_non_object_file_falls_back_to_defaults() {
+        let (settings, warnings) = Settings::from_value(&json!([1, 2, 3]));
+        assert_eq!(settings, Settings::default());
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn save_then_load_is_the_identity() {
+        let dir = std::env::temp_dir().join("flyclip-settings-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("settings.json");
+
+        let mut original = Settings {
+            auto_trigger: false,
+            clipboard_fallback: false,
+            start_with_windows: true,
+            hotkey: "Ctrl+Alt+X".into(),
+            extra: Map::new(),
+        };
+        original.extra.insert("scratch".into(), json!(7));
+
+        original.save(&path).expect("save");
+        let (loaded, warnings) = Settings::load(&path);
+        assert_eq!(loaded, original);
+        assert!(warnings.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_corrupt_file_is_moved_aside_rather_than_deleted() {
+        let dir = std::env::temp_dir().join("flyclip-settings-corrupt");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "{ not json").expect("write");
+
+        let (settings, warnings) = Settings::load(&path);
+        assert_eq!(settings, Settings::default());
+        assert_eq!(warnings.len(), 1);
+        assert!(dir.join("settings.json.bad").is_file());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

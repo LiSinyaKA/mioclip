@@ -1,0 +1,480 @@
+//! UI Automation capture path — the only one that yields real text geometry.
+//!
+//! Ported from selection-hook's `GetTextViaUIAutomation`, `TryGetTextViaTextPattern`
+//! and `SetTextRangeCoordinates` (`src/windows/selection_hook.cc`), MIT,
+//! (c) 2025 0xfullex. See the NOTICE file at the repository root.
+//!
+//! Two things here are not provided by the `uiautomation` crate and go against
+//! raw COM: `GetBoundingRectangles`, and `GetAttributeValue` for a property id
+//! that isn't in the crate's `TextAttribute` enum.
+
+use std::ffi::c_void;
+use std::ptr;
+
+use uiautomation::controls::ControlType;
+use uiautomation::patterns::{UITextPattern, UITextRange};
+use uiautomation::types::TextUnit;
+use uiautomation::{UIAutomation, UIElement};
+use windows::Win32::System::Com::SAFEARRAY;
+use windows::Win32::System::Ole::{
+    SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
+    SafeArrayUnaccessData,
+};
+use windows::Win32::System::Variant::{VARENUM, VT_BOOL};
+use windows::Win32::UI::Accessibility::{IUIAutomationTextRange, UIA_TEXTATTRIBUTE_ID};
+
+use crate::capture::text;
+use crate::types::CaptureMethod;
+
+/// `UIA_IsSelectionActivePropertyId`. Absent from the Windows SDK headers, and
+/// from the `uiautomation` crate's `TextAttribute` enum, so it is spelled out
+/// here exactly as the original does.
+const UIA_IS_SELECTION_ACTIVE_PROPERTY_ID: i32 = 30034;
+
+/// How far up the ancestor chain to hunt for a `TextPattern`.
+///
+/// In Chromium and Edge a container carrying `tabindex` takes UIA focus while
+/// the selection is managed by an ancestor — usually the `Document` element —
+/// that does support `TextPattern`. Ten levels covers the observed nesting.
+const MAX_ANCESTOR_WALK: usize = 10;
+
+/// Rects at or below this width are a collapsed caret, not a selection.
+const MIN_RECT_WIDTH: f64 = 1.0;
+/// Rects at or above this height are a bogus whole-viewport rect that some apps
+/// report instead of per-line geometry; anchoring to one flings the bar far
+/// from the text.
+const MAX_RECT_HEIGHT: f64 = 100.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct UiaOutcome {
+    pub text: String,
+    pub method: CaptureMethod,
+    /// First and last valid line rects, physical screen px.
+    ///
+    /// Never empty: the original treats a range whose geometry can't be read as
+    /// a failed capture even when its text was fine, so that the ancestor walk
+    /// and then the clipboard tier still get their turn.
+    pub first_rect: TextRect,
+    pub last_rect: TextRect,
+}
+
+/// The result of one UIA attempt, successful or not.
+///
+/// `control_type` is reported even on failure, because the clipboard tier needs
+/// it: an arrow cursor over a Chromium `Document` still means text, and that is
+/// the only way to tell.
+#[derive(Debug, Clone, Default)]
+pub struct UiaAttempt {
+    pub control_type: Option<ControlType>,
+    pub outcome: Option<UiaOutcome>,
+    /// Text that was read but could not be located on screen.
+    ///
+    /// The port this came from throws this away and falls through to the
+    /// clipboard. That is the wrong trade here: text with no geometry is
+    /// exactly what [`PosLevel`](crate::PosLevel) exists to describe, and
+    /// anchoring the bar to the mouse is a far smaller loss than provoking a
+    /// copy — which perturbs the whole desktop and can fail outright. Kept as a
+    /// candidate rather than returned immediately, so a properly located
+    /// selection from further up the tree still wins.
+    pub text_only: Option<String>,
+}
+
+/// What one text range yielded.
+enum RangeRead {
+    /// Text and the geometry to place the bar against.
+    Located(Box<UiaOutcome>),
+    /// Text, but nowhere to put the bar.
+    TextOnly(String),
+    /// The element has no `TextPattern` at all. Distinct from `Nothing`: it
+    /// means the app is opaque to this whole approach, not that the selection
+    /// happened to be empty.
+    NoPattern,
+    Nothing,
+}
+
+/// Owns the UIA COM object. Apartment-bound: keep it on one dedicated thread.
+pub struct UiaCapture {
+    automation: UIAutomation,
+}
+
+impl UiaCapture {
+    pub fn new() -> anyhow::Result<Self> {
+        // `new()` calls CoInitializeEx and fails if this thread already joined a
+        // differently-modelled apartment; `new_direct()` skips the init and
+        // reuses whatever is there.
+        let automation = match UIAutomation::new() {
+            Ok(a) => a,
+            Err(e) => {
+                tracing::debug!("UIAutomation::new failed ({e}), retrying without CoInitialize");
+                UIAutomation::new_direct()
+                    .map_err(|e| anyhow::anyhow!("UIAutomation init failed: {e}"))?
+            }
+        };
+        Ok(Self { automation })
+    }
+
+    /// Read the current selection, starting from the focused element and then
+    /// from whatever sits under the mouse.
+    ///
+    /// `mouse` is where the gesture ended.
+    pub fn capture(&self, mouse: crate::types::Point) -> UiaAttempt {
+        let mut attempt = self.at_focus();
+        if attempt.outcome.is_some() {
+            return attempt;
+        }
+
+        // The focused element is often not the thing the user dragged across.
+        // A label cannot take keyboard focus, so focus stays on whatever button
+        // or list had it, and the whole ancestor walk climbs a branch of the
+        // tree that has nothing to do with the selection — observed in Fork,
+        // where dragging over the same label reported focus as a Button, a
+        // RadioButton and a Pane on successive attempts.
+        //
+        // The element under the cursor is, by construction, the one that was
+        // dragged over.
+        match self.under_cursor(mouse) {
+            RangeRead::Located(outcome) => {
+                tracing::debug!("found the selection under the mouse instead");
+                attempt.outcome = Some(*outcome);
+            }
+            RangeRead::TextOnly(text) if attempt.text_only.is_none() => {
+                attempt.text_only = Some(text);
+            }
+            _ => {}
+        }
+        attempt
+    }
+
+    /// Walk up from the element under the cursor.
+    fn under_cursor(&self, mouse: crate::types::Point) -> RangeRead {
+        let point = uiautomation::types::Point::new(mouse.x, mouse.y);
+        let Ok(element) = self.automation.element_from_point(point) else {
+            tracing::debug!(x = mouse.x, y = mouse.y, "no element under the cursor");
+            return RangeRead::Nothing;
+        };
+        tracing::debug!(
+            control_type = ?element.get_control_type().ok(),
+            "element under the cursor"
+        );
+
+        // The document-range fallback is allowed here for the same reason it is
+        // on the focused element: this *is* the control the user was working
+        // in, not a container several levels up.
+        let mut text_only = None;
+        match try_text_pattern(&element, true) {
+            RangeRead::Located(outcome) => return RangeRead::Located(outcome),
+            RangeRead::TextOnly(text) => text_only = Some(text),
+            _ => {}
+        }
+
+        let Ok(walker) = self.automation.get_control_view_walker() else {
+            return finish(text_only);
+        };
+        let mut current = element;
+        for depth in 0..MAX_ANCESTOR_WALK {
+            let Ok(parent) = walker.get_parent(&current) else {
+                break;
+            };
+            current = parent;
+            match try_text_pattern(&current, false) {
+                RangeRead::Located(outcome) => {
+                    tracing::debug!("found selection {} level(s) above the cursor", depth + 1);
+                    return RangeRead::Located(outcome);
+                }
+                RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
+                _ => {}
+            }
+        }
+        finish(text_only)
+    }
+
+    /// Read the current selection from the focused element, if any.
+    fn at_focus(&self) -> UiaAttempt {
+        let Ok(focused) = self
+            .automation
+            .get_focused_element()
+            .inspect_err(|e| tracing::debug!("no focused element: {e}"))
+        else {
+            return UiaAttempt::default();
+        };
+
+        let control_type = focused.get_control_type().ok();
+        let mut attempt = UiaAttempt {
+            control_type,
+            ..UiaAttempt::default()
+        };
+
+        tracing::debug!(?control_type, "focused element");
+
+        // The focused element gets the document-range fallback; ancestors do
+        // not. Expanding a document range on an ancestor would hand back a
+        // whole page of unrelated text.
+        let mut without_pattern = 0usize;
+        match try_text_pattern(&focused, true) {
+            RangeRead::Located(outcome) => {
+                attempt.outcome = Some(*outcome);
+                return attempt;
+            }
+            RangeRead::TextOnly(text) => attempt.text_only = Some(text),
+            RangeRead::NoPattern => without_pattern += 1,
+            RangeRead::Nothing => {}
+        }
+
+        // TODO: LegacyIAccessible pattern goes here, between the direct attempt
+        // and the ancestor walk, matching the original's ordering.
+
+        let Ok(walker) = self.automation.get_control_view_walker() else {
+            return attempt;
+        };
+        let mut current = focused;
+        for depth in 0..MAX_ANCESTOR_WALK {
+            let Ok(parent) = walker.get_parent(&current) else {
+                tracing::debug!(depth, "ancestor walk ran out of parents");
+                break;
+            };
+            current = parent;
+            match try_text_pattern(&current, false) {
+                RangeRead::Located(outcome) => {
+                    tracing::debug!("found selection {} level(s) above focus", depth + 1);
+                    attempt.outcome = Some(*outcome);
+                    return attempt;
+                }
+                // First one wins: the nearest ancestor to the focus is the one
+                // most likely to be the control the user was actually in.
+                RangeRead::TextOnly(text) if attempt.text_only.is_none() => {
+                    tracing::debug!(
+                        "text {} level(s) above focus, but no geometry",
+                        depth + 1
+                    );
+                    attempt.text_only = Some(text);
+                }
+                RangeRead::NoPattern => without_pattern += 1,
+                _ => {}
+            }
+        }
+
+        if without_pattern > 0 {
+            tracing::debug!(
+                elements = without_pattern,
+                "no TextPattern on the focused element or any ancestor; \
+                 this app is opaque to UI Automation"
+            );
+        }
+        attempt
+    }
+}
+
+/// Try to read a selection from one element's `TextPattern`.
+///
+/// `allow_document_fallback` enables the second strategy: consult the whole
+/// document range, but only after `IsSelectionActive` confirms something really
+/// is selected — querying that attribute first is what stops this from pulling
+/// the entire document every time the caret merely sits somewhere.
+fn try_text_pattern(element: &UIElement, allow_document_fallback: bool) -> RangeRead {
+    // An unsupported pattern comes back as an error carrying HRESULT 0 — UIA
+    // returns S_OK with a null pattern pointer, and the crate has nowhere else
+    // to put that. Not logged here: on an app that supports it nowhere, this
+    // runs once per ancestor and buries everything else.
+    let Ok(pattern) = element.get_pattern::<UITextPattern>() else {
+        return RangeRead::NoPattern;
+    };
+
+    let mut text_only = None;
+
+    // First strategy: whatever GetSelection reports. Ranges are tried in order
+    // and the first one carrying both text and geometry wins — deliberately not
+    // concatenated, since a multi-range selection (say, Ctrl+clicked cells) has
+    // no meaningful single anchor.
+    match pattern.get_selection() {
+        Ok(ranges) => {
+            tracing::debug!(ranges = ranges.len(), "GetSelection");
+            for range in &ranges {
+                match range_to_outcome(range) {
+                    RangeRead::Located(outcome) => return RangeRead::Located(outcome),
+                    RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
+                    _ => {}
+                }
+            }
+        }
+        Err(e) => tracing::debug!("GetSelection failed: {e}"),
+    }
+
+    if !allow_document_fallback {
+        return finish(text_only);
+    }
+
+    let Ok(doc) = pattern.get_document_range() else {
+        tracing::debug!("no document range");
+        return finish(text_only);
+    };
+
+    let active = is_selection_active(&doc);
+    tracing::debug!(active, "document range selection-active attribute");
+    if active {
+        match range_to_outcome(&doc) {
+            RangeRead::Located(outcome) => return RangeRead::Located(outcome),
+            RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
+            _ => {}
+        }
+    }
+
+    // Some controls only report an active selection once the range has been
+    // widened to the whole document, so retry after expanding.
+    if doc.expand_to_enclosing_unit(TextUnit::Document).is_ok() && is_selection_active(&doc) {
+        match range_to_outcome(&doc) {
+            RangeRead::Located(outcome) => return RangeRead::Located(outcome),
+            RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
+            _ => {}
+        }
+    }
+
+    finish(text_only)
+}
+
+fn finish(text_only: Option<String>) -> RangeRead {
+    match text_only {
+        Some(text) => RangeRead::TextOnly(text),
+        None => RangeRead::Nothing,
+    }
+}
+
+fn range_to_outcome(range: &UITextRange) -> RangeRead {
+    let raw = match range.get_text(-1) {
+        Ok(raw) => raw,
+        Err(e) => {
+            tracing::debug!("range has no text: {e}");
+            return RangeRead::Nothing;
+        }
+    };
+    let text = text::clean(&raw);
+    if !text::is_meaningful(&text) {
+        tracing::debug!(chars = text.chars().count(), "range text is not meaningful");
+        return RangeRead::Nothing;
+    }
+
+    // Geometry is preferred, not mandatory. Without it the caller keeps looking
+    // for a better-located range, and only settles for this if nothing else
+    // turns up.
+    match bounding_rects(range.as_ref()) {
+        Some((first_rect, last_rect)) => RangeRead::Located(Box::new(UiaOutcome {
+            text,
+            method: CaptureMethod::UiAutomation,
+            first_rect,
+            last_rect,
+        })),
+        None => {
+            tracing::debug!(
+                chars = text.chars().count(),
+                "range has text but no usable geometry"
+            );
+            RangeRead::TextOnly(text)
+        }
+    }
+}
+
+/// Whether the range currently holds an active selection.
+fn is_selection_active(range: &UITextRange) -> bool {
+    let variant = match unsafe {
+        range
+            .as_ref()
+            .GetAttributeValue(UIA_TEXTATTRIBUTE_ID(UIA_IS_SELECTION_ACTIVE_PROPERTY_ID))
+    } {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+
+    // SAFETY: reading the tag before the payload, and only reading the payload
+    // once the tag says it is a VARIANT_BOOL.
+    unsafe {
+        let inner = &variant.Anonymous.Anonymous;
+        VARENUM(inner.vt.0) == VT_BOOL && inner.Anonymous.boolVal.as_bool()
+    }
+}
+
+/// Ensures the SAFEARRAY from `GetBoundingRectangles` is freed on every path.
+struct SafeArrayGuard(*mut SAFEARRAY);
+
+impl Drop for SafeArrayGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            let _ = unsafe { SafeArrayDestroy(self.0) };
+        }
+    }
+}
+
+/// Read a text range's first and last usable line rects.
+///
+/// `GetBoundingRectangles` hands back a flat SAFEARRAY of doubles in
+/// `[left, top, width, height]` quads, one quad per rendered line.
+fn bounding_rects(range: &IUIAutomationTextRange) -> Option<(TextRect, TextRect)> {
+    let psa = match unsafe { range.GetBoundingRectangles() } {
+        Ok(p) if !p.is_null() => p,
+        _ => return None,
+    };
+    let guard = SafeArrayGuard(psa);
+
+    let (lower, upper) = unsafe {
+        match (
+            SafeArrayGetLBound(guard.0, 1),
+            SafeArrayGetUBound(guard.0, 1),
+        ) {
+            (Ok(l), Ok(u)) => (l, u),
+            _ => return None,
+        }
+    };
+
+    let count = upper.saturating_sub(lower).saturating_add(1);
+    if count < 4 {
+        return None;
+    }
+
+    let mut data: *mut c_void = ptr::null_mut();
+    if unsafe { SafeArrayAccessData(guard.0, &mut data) }.is_err() || data.is_null() {
+        return None;
+    }
+
+    // SAFETY: the array is VT_R8 per the UIA contract; we read exactly the
+    // element count the bounds reported, truncated to whole quads.
+    let values = unsafe { std::slice::from_raw_parts(data as *const f64, count as usize) };
+    let quads = values.chunks_exact(4).len();
+    let mut valid = values
+        .chunks_exact(4)
+        .filter(|q| q[2] > MIN_RECT_WIDTH && q[3] < MAX_RECT_HEIGHT)
+        .map(to_rect);
+
+    let first = valid.next();
+    // Scanning from the back rather than draining the whole iterator. With a
+    // single valid rect `next` already took it and this yields None, so the
+    // fallback collapses start and end onto the same rect — which is correct.
+    let last = valid.next_back().or(first);
+
+    let _ = unsafe { SafeArrayUnaccessData(guard.0) };
+    if first.is_none() {
+        // Tells "the app reports no geometry at all" apart from "it reports
+        // geometry we rejected", which are different bugs with different fixes.
+        tracing::debug!(quads, "every line rect was filtered out as implausible");
+    }
+    Some((first?, last?))
+}
+
+/// Convert one `[left, top, width, height]` quad.
+///
+/// Truncating rather than rounding, matching the original's `static_cast<LONG>`.
+/// The distinction is visible on secondary monitors placed left of the primary,
+/// where coordinates go negative and the two disagree by a pixel.
+fn to_rect(q: &[f64]) -> TextRect {
+    TextRect {
+        left: q[0] as i32,
+        top: q[1] as i32,
+        right: (q[0] + q[2]) as i32,
+        bottom: (q[1] + q[3]) as i32,
+    }
+}

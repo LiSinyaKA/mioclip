@@ -1,0 +1,190 @@
+//! Running an action.
+//!
+//! The stage after matching: the bar decided *which* buttons to show and the
+//! user clicked one, and this crate makes something happen. It is the only
+//! layer allowed to touch the world — clipboard, keyboard, shell — which is why
+//! it is separate from `flyclip-ext`, where everything stays a pure function of
+//! its inputs.
+//!
+//! ## Threading
+//!
+//! Never call [`run`] on the UI thread. `restore pasteboard` sleeps, a paste
+//! has to wait for the target app, and a script host will wait on a subprocess.
+//! Anything the UI must do comes back as an [`Effect`] to be posted to the
+//! event loop.
+
+pub mod builtin;
+pub mod steps;
+
+#[cfg(windows)]
+mod open;
+#[cfg(windows)]
+mod send;
+
+use std::collections::HashMap;
+
+use flyclip_ext::keycombo::Modifiers;
+use flyclip_ext::model::Step;
+use flyclip_ext::runtime::{CompiledAction, CompiledKind};
+use flyclip_ext::url;
+
+pub use builtin::Builtin;
+#[cfg(windows)]
+pub use open::url as open_path;
+#[cfg(windows)]
+pub use send::current_modifiers;
+
+/// Everything about the click that invoked an action.
+#[derive(Debug, Clone, Copy)]
+pub struct Invocation<'a> {
+    /// The selection in full, before any narrowing.
+    pub full_text: &'a str,
+    /// What the action acts on: narrowed by `requirements`, then cut down to
+    /// the `regex` match. Usually, but not always, a substring of `full_text`
+    /// — a `url` requirement can add a scheme that was never selected.
+    pub matched: &'a str,
+    /// Resolved option values, by identifier.
+    pub options: &'a HashMap<String, String>,
+    /// Modifier keys held when the button was clicked.
+    pub modifiers: Modifiers,
+    /// Whether the source app can accept a paste. Governs whether
+    /// `paste-result` pastes or falls back to copying.
+    pub can_paste: bool,
+}
+
+/// What the UI must do once the action has run.
+///
+/// Everything needing a window ends up here, because [`run`] is on a worker
+/// thread and Slint objects belong to the event loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    /// Show the result. `pastable` means the window may offer click-to-paste.
+    ShowResult { text: String, pastable: bool },
+    /// A tick or a cross.
+    ShowStatus { ok: bool },
+    /// Show the bar again for the same selection.
+    Reappear,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ExecError {
+    #[error("unknown built-in command {0:?}")]
+    UnknownBuiltin(String),
+    #[error("{kind} actions cannot run on Windows: {reason}")]
+    Unsupported {
+        kind: &'static str,
+        reason: &'static str,
+    },
+    #[error("{0} actions are not implemented yet")]
+    NotImplemented(&'static str),
+    #[error("the {step:?} step needs a result, but the action produced none")]
+    NoResult { step: Step },
+    #[error("nothing would open {0:?}")]
+    OpenFailed(String),
+    #[error("could not put text on the clipboard")]
+    ClipboardWrite,
+}
+
+/// Run an action: `before` step, the action itself, `after` step.
+///
+/// A failure part-way through stops the rest. Half of a `copy` → run →
+/// `paste-result` sequence is worse than none of it: the user would be left
+/// with a clipboard they did not ask for and no idea why.
+pub fn run(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Effect, ExecError> {
+    if let Some(step) = action.before {
+        steps::before(step)?;
+    }
+    let result = perform(action, inv)?;
+    match action.after {
+        Some(step) => steps::after(step, result.as_deref(), inv, action.restore_pasteboard),
+        None => Ok(Effect::None),
+    }
+}
+
+/// The action itself. `Some` is text for the `after` step to work with.
+fn perform(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Option<String>, ExecError> {
+    match &action.kind {
+        CompiledKind::Url { template, flags } => {
+            let flags = url::UrlFlags {
+                // Holding Alt asks for an exact-phrase search; the config
+                // cannot know, so it is filled in here.
+                verbatim: inv.modifiers.alt,
+                ..*flags
+            };
+            let target = url::expand(template, inv.matched, inv.options, flags);
+            open::url(&target)?;
+            Ok(None)
+        }
+
+        CompiledKind::Keys { steps } => {
+            let unresolved = send::play(steps);
+            if unresolved > 0 {
+                tracing::warn!(
+                    unresolved,
+                    "some chords have no key on the active keyboard layout"
+                );
+            }
+            Ok(None)
+        }
+
+        CompiledKind::Builtin { command } => run_builtin(builtin::parse(command)?, inv),
+
+        // A label. Several official extensions exist only to compute and show
+        // a value, so this is a legitimate action, not a stub.
+        CompiledKind::Display => Ok(None),
+
+        CompiledKind::Shell { .. } => Err(ExecError::NotImplemented("Shell script")),
+        CompiledKind::JavaScript { .. } => Err(ExecError::NotImplemented("JavaScript")),
+        CompiledKind::Module { .. } => Err(ExecError::NotImplemented("JavaScript module")),
+
+        CompiledKind::Unsupported { kind, reason } => Err(ExecError::Unsupported { kind, reason }),
+    }
+}
+
+fn run_builtin(command: Builtin, inv: &Invocation<'_>) -> Result<Option<String>, ExecError> {
+    if let Some(text) = command.transform(inv.matched) {
+        return Ok(Some(text));
+    }
+    match command {
+        Builtin::Copy => {
+            if !flyclip_core::capture::clipboard::write_text(inv.matched) {
+                return Err(ExecError::ClipboardWrite);
+            }
+        }
+        Builtin::Cut => steps::before(Step::Cut)?,
+        Builtin::Paste => steps::before(Step::Paste)?,
+        Builtin::Open => open::url(inv.matched)?,
+        Builtin::Mail => open::url(&format!("mailto:{}", inv.matched.trim()))?,
+        // Every remaining variant is a transform, handled above.
+        other => unreachable!("{other:?} is a transform"),
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every command is either a transform or handled by `run_builtin`; the
+    /// `unreachable!` there depends on it, so make the split explicit.
+    #[test]
+    fn transforms_and_effects_partition_the_command_set() {
+        for name in ["copy", "cut", "paste", "open", "mail"] {
+            assert!(!Builtin::parse(name).unwrap().is_transform());
+        }
+        for name in ["upper", "lower", "title", "trim"] {
+            let command = Builtin::parse(name).unwrap();
+            assert!(command.is_transform());
+            assert!(command.transform("x").is_some());
+        }
+    }
+
+    #[test]
+    fn an_unknown_command_names_itself() {
+        assert_eq!(
+            builtin::parse("frobnicate"),
+            Err(ExecError::UnknownBuiltin("frobnicate".into()))
+        );
+    }
+}
