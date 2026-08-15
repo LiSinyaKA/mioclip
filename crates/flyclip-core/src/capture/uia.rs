@@ -21,7 +21,9 @@ use windows::Win32::System::Ole::{
     SafeArrayUnaccessData,
 };
 use windows::Win32::System::Variant::{VARENUM, VT_BOOL};
-use windows::Win32::UI::Accessibility::{IUIAutomationTextRange, UIA_TEXTATTRIBUTE_ID};
+use windows::Win32::UI::Accessibility::{
+    IUIAutomationElement, IUIAutomationTextRange, UIA_PATTERN_ID, UIA_TEXTATTRIBUTE_ID,
+};
 
 use crate::capture::text;
 use crate::types::CaptureMethod;
@@ -30,6 +32,23 @@ use crate::types::CaptureMethod;
 /// from the `uiautomation` crate's `TextAttribute` enum, so it is spelled out
 /// here exactly as the original does.
 const UIA_IS_SELECTION_ACTIVE_PROPERTY_ID: i32 = 30034;
+
+/// `UIA_TextPattern2Id`.
+///
+/// The `uiautomation` crate's `UITextPattern` only ever asks for
+/// `UIA_TextPatternId` (10014). It knows 10024 exists — the id is in its
+/// pattern enum — but nothing requests it; the crate only casts an
+/// already-obtained `IUIAutomationTextPattern` up to version two for two
+/// methods, which cannot help an element that never answered the first
+/// request.
+///
+/// An element may register only version two, and then it is invisible to every
+/// strategy in this module. Fork does exactly that: focus resolves to a `Text`
+/// element, and asking it for 10014 fails, which sent every selection down to
+/// the clipboard tier and a second of waiting. Asking for 10024 as well is the
+/// whole fix. `IUIAutomationTextPattern2` derives from
+/// `IUIAutomationTextPattern`, so what comes back is usable as either.
+const UIA_TEXT_PATTERN2_ID: i32 = 10024;
 
 /// How far up the ancestor chain to hunt for a `TextPattern`.
 ///
@@ -118,7 +137,28 @@ impl UiaCapture {
                     .map_err(|e| anyhow::anyhow!("UIAutomation init failed: {e}"))?
             }
         };
-        Ok(Self { automation })
+        let capture = Self { automation };
+        capture.warm_up();
+        Ok(capture)
+    }
+
+    /// Touch the UIA machinery once, at startup, so the first selection does
+    /// not pay for it.
+    ///
+    /// Resolving the focused element and asking it for a text pattern brings up
+    /// the cross-process proxies and marshalling that every later call reuses.
+    /// Doing it here costs nothing anyone is waiting for; doing it lazily puts
+    /// the whole initialisation inside the first capture, which is the one the
+    /// user is most likely to be judging.
+    fn warm_up(&self) {
+        let started = std::time::Instant::now();
+        if let Ok(focused) = self.automation.get_focused_element() {
+            let _ = text_pattern(&focused);
+        }
+        tracing::debug!(
+            took_ms = started.elapsed().as_millis() as u64,
+            "warmed up UI Automation"
+        );
     }
 
     /// Read the current selection, starting from the focused element and then
@@ -272,6 +312,27 @@ impl UiaCapture {
     }
 }
 
+/// An element's text pattern, whichever version it publishes.
+///
+/// Both are asked because an element may answer only one, and which one is not
+/// predictable from anything else about it. See [`UIA_TEXT_PATTERN2_ID`].
+fn text_pattern(element: &UIElement) -> Option<UITextPattern> {
+    // An unsupported pattern comes back as an error carrying HRESULT 0 — UIA
+    // returns S_OK with a null pattern pointer, and the crate has nowhere else
+    // to put that.
+    if let Ok(pattern) = element.get_pattern::<UITextPattern>() {
+        return Some(pattern);
+    }
+
+    let raw: &IUIAutomationElement = element.as_ref();
+    // SAFETY: a documented request for one pattern id; a null result is
+    // reported as an error rather than handed back.
+    let unknown = unsafe { raw.GetCurrentPattern(UIA_PATTERN_ID(UIA_TEXT_PATTERN2_ID)) }.ok()?;
+    let pattern = UITextPattern::try_from(unknown).ok()?;
+    tracing::debug!("this element publishes TextPattern2 but not TextPattern");
+    Some(pattern)
+}
+
 /// Try to read a selection from one element's `TextPattern`.
 ///
 /// `allow_document_fallback` enables the second strategy: consult the whole
@@ -279,11 +340,9 @@ impl UiaCapture {
 /// is selected — querying that attribute first is what stops this from pulling
 /// the entire document every time the caret merely sits somewhere.
 fn try_text_pattern(element: &UIElement, allow_document_fallback: bool) -> RangeRead {
-    // An unsupported pattern comes back as an error carrying HRESULT 0 — UIA
-    // returns S_OK with a null pattern pointer, and the crate has nowhere else
-    // to put that. Not logged here: on an app that supports it nowhere, this
-    // runs once per ancestor and buries everything else.
-    let Ok(pattern) = element.get_pattern::<UITextPattern>() else {
+    let Some(pattern) = text_pattern(element) else {
+        // Not logged here: on an app that supports it nowhere, this runs once
+        // per ancestor and buries everything else.
         return RangeRead::NoPattern;
     };
 
