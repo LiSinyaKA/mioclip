@@ -91,9 +91,6 @@ const RESPONSE_SPIN: std::time::Duration = std::time::Duration::from_millis(30);
 /// Acrobat publishes plain text first and then overwrites it with RTF; reading
 /// at the first change gets a torn result.
 const STAGED_WRITE_SETTLE_MS: u64 = 135;
-/// User-intent poll: up to 5 rounds of 40 ms.
-const INTENT_POLL_ROUNDS: u32 = 5;
-const INTENT_POLL_INTERVAL_MS: u64 = 40;
 /// How many times to ask for the clipboard before giving up.
 ///
 /// `OpenClipboard` fails immediately when another process holds the lock rather
@@ -152,33 +149,12 @@ const MAX_LOST_RESTORES: u32 = 2;
 /// property of the desktop rather than of any one capture.
 static LOST_RESTORES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// The clipboard sequence number our own last write produced.
-///
-/// Putting the user's clipboard back is itself a clipboard change, and the very
-/// next capture would otherwise read that as "the user copied something" and
-/// hand back their *old* clipboard instead of the new selection. Observed in
-/// the wild: a selection of four characters reported as seventy-five.
-static OUR_SEQUENCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// Record that the clipboard now holds something we put there.
-fn mark_ours() {
-    OUR_SEQUENCE.store(sequence_number(), std::sync::atomic::Ordering::Release);
-}
-
-/// Whether the clipboard has changed since the trigger by any hand but ours.
-fn changed_by_someone_else(since: u32) -> bool {
-    let now = sequence_number();
-    now != since && now != OUR_SEQUENCE.load(std::sync::atomic::Ordering::Acquire)
-}
-
 /// Whether this tier has stood down after losing too many clipboards.
 pub fn stood_down() -> bool {
     LOST_RESTORES.load(std::sync::atomic::Ordering::Relaxed) >= MAX_LOST_RESTORES
 }
 
 const VK_C: i32 = b'C' as i32;
-const VK_X: i32 = b'X' as i32;
-const VK_V: i32 = b'V' as i32;
 
 /// Apps where the cursor-shape gate is bypassed.
 ///
@@ -273,38 +249,14 @@ impl ClipboardTier {
 
     /// Make the foreground app copy its selection, and read it back.
     ///
-    /// Returns `None` whenever anything looks off — a held modifier, an
-    /// unresponsive app, an empty result. The clipboard is restored on every
-    /// path that got as far as clearing it.
-    pub fn capture(&self, trigger: &Trigger, process: &str, triggered_by_user: bool) -> Option<String> {
-        let started = std::time::Instant::now();
-        if !triggered_by_user {
-            match self.wait_for_user_idle(trigger) {
-                IdleCheck::Proceed => {}
-                IdleCheck::Abort => return None,
-                // The user copied during the gesture. What they chose beats
-                // anything we would synthesise, and taking it means never
-                // touching their clipboard at all.
-                IdleCheck::UseExisting(text) => return Some(text),
-            }
-        }
-
-        let idle_ms = started.elapsed().as_millis() as u64;
-        self.provoke_and_read(process, idle_ms)
-    }
-
-    /// Provoke a copy and read it, with no gesture to reason about.
+    /// Only ever reached from a click on the bar: a selection nobody acts on
+    /// never disturbs the clipboard at all. That is what makes the guards this
+    /// used to carry unnecessary — the user's intent is no longer being
+    /// inferred from key state, it was expressed by pressing a button.
     ///
-    /// For the deferred path: the bar is already on screen and the user has
-    /// clicked one of its buttons, so their intent is not in question and the
-    /// guards that exist to infer it have nothing left to decide. This is also
-    /// the only moment the clipboard gets disturbed at all — a selection nobody
-    /// acts on never reaches here.
+    /// Returns `None` if the app does not respond or the result is empty. The
+    /// clipboard is restored on every path that overwrote it.
     pub fn fetch_on_demand(&self, process: &str) -> Option<String> {
-        self.provoke_and_read(process, 0)
-    }
-
-    fn provoke_and_read(&self, process: &str, idle_ms: u64) -> Option<String> {
         let started = std::time::Instant::now();
 
         // Deliberately not the MFC `WM_COMMAND`/`ID_EDIT_COPY` route, which
@@ -329,7 +281,6 @@ impl ClipboardTier {
         // other question in this module.
         tracing::debug!(
             total_ms = started.elapsed().as_millis() as u64,
-            idle_ms,
             snapshot_ms,
             got_text = result.is_some(),
             "clipboard tier finished"
@@ -337,54 +288,20 @@ impl ClipboardTier {
         result
     }
 
-    /// Poll until the user is demonstrably not mid-copy/cut/paste themselves.
-    fn wait_for_user_idle(&self, trigger: &Trigger) -> IdleCheck {
-        let (mut saw_ctrl, mut saw_cxv) = (false, false);
-        let mut released = false;
-
-        for _ in 0..INTENT_POLL_ROUNDS {
-            if changed_by_someone_else(trigger.clipboard_sequence) {
-                return match read_text() {
-                    Some(text) if !text.is_empty() => IdleCheck::UseExisting(text),
-                    _ => IdleCheck::Abort,
-                };
-            }
-
-            let ctrl = key_down(VK_CONTROL.0 as i32);
-            let cxv = key_down(VK_C) || key_down(VK_X) || key_down(VK_V);
-            if !ctrl && !cxv {
-                released = true;
-                break;
-            }
-
-            // Accumulated across rounds rather than tested per round: the two
-            // keys of a chord are rarely down in the same 40 ms sample.
-            saw_ctrl |= ctrl;
-            saw_cxv |= cxv;
-            sleep_ms(INTENT_POLL_INTERVAL_MS);
-        }
-
-        // Ran out of rounds with keys still held.
-        if !released {
-            return IdleCheck::Abort;
-        }
-        // Keys were released, but a copy/cut/paste chord went by on the way.
-        if saw_ctrl && saw_cxv {
-            return IdleCheck::Abort;
-        }
-        IdleCheck::Proceed
-    }
-
     fn try_copy(&self, key: CopyKey, backup: &ClipboardBackup, staged: bool) -> Option<String> {
-        let is_last_attempt = key == CopyKey::CtrlC;
-
-        // Re-checked before every synthesis, not just once up front: the user
-        // can reach for Ctrl at any point during the half-second this takes.
-        // Nothing has been written yet, so there is nothing to put back.
-        if key_down(VK_CONTROL.0 as i32) {
-            return None;
-        }
-
+        // No "is Ctrl held?" veto here, deliberately.
+        //
+        // There used to be one, twice, from when this ran off a gesture: a held
+        // Ctrl might have been a copy of the user's own, and fighting them was
+        // worse than capturing nothing. Nothing runs off a gesture any more.
+        // This is reached only from a click on the bar, and a modifier held
+        // during that click is a modifier *for the action being clicked* —
+        // `flyclip_exec::current_modifiers` reads it for exactly that purpose.
+        // Refusing on it would break every modifier-click in the apps that need
+        // this path, which are the ones with no other way in.
+        //
+        // `send_copy_key` already does the right thing with a held Ctrl: it
+        // leaves it alone rather than pressing and releasing its own.
         let before = sequence_number();
         let sent_at = std::time::Instant::now();
         send_copy_key(key);
@@ -446,27 +363,13 @@ impl ClipboardTier {
         // than one session are the real exception, and they are handled above
         // by name.
 
-        // Only on the Ctrl+C path, matching the original. Once Ctrl+Insert has
-        // produced content there is nothing to gain by discarding it.
-        if is_last_attempt && key_down(VK_CONTROL.0 as i32) {
-            // No text was read, so there is nothing to check the clipboard
-            // against; restore unconditionally.
-            backup.restore(None);
-            return None;
-        }
-
+        // The app has written something, so it is ours to read. The second Ctrl
+        // veto that used to stand here is gone for the reason given above: a
+        // held modifier now belongs to the click, not to a copy in progress.
         backup
             .read_result_and_restore()
             .filter(|t| !t.is_empty())
     }
-}
-
-/// Outcome of the pre-copy user-intent check.
-enum IdleCheck {
-    Proceed,
-    /// The user's own clipboard content, already good enough to return.
-    UseExisting(String),
-    Abort,
 }
 
 /// Synthesise the copy shortcut.
@@ -648,9 +551,10 @@ pub(crate) fn note_slow_holder(waited_ms: u64, holder: &str) {
     tracing::warn!(
         waited_ms,
         holder,
-        "{holder} took the clipboard first and kept it for {waited_ms} ms. Selections will \
-         sometimes be about that slow until its clipboard sharing or history feature is \
-         turned off — while it holds the lock, the app that owns the text cannot hand it over."
+        "{holder} took the clipboard first and kept it for {waited_ms} ms. Actions in apps \
+         that have no accessible text will take about that long to run until its clipboard \
+         sharing or history feature is turned off — while it holds the lock, the app that \
+         owns the text cannot hand it over."
     );
 }
 
@@ -859,7 +763,6 @@ impl ClipboardBackup {
                     "restored the clipboard"
                 );
             }
-            mark_ours();
             LOST_RESTORES.store(0, std::sync::atomic::Ordering::Relaxed);
             return text;
         }
@@ -957,7 +860,6 @@ fn write_back(formats: &[FormatEntry], provoked: Option<&str>, attempts: u32) ->
             restore_global(entry);
         }
     }
-    mark_ours();
     Restored::Done
 }
 

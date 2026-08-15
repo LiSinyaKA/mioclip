@@ -155,14 +155,6 @@ impl Engine {
             ..base
         })
     }
-
-    /// Read the text of a [deferred](Selection::deferred) selection.
-    ///
-    /// Separate from `capture` because it happens later and elsewhere — on
-    /// whatever thread services the click, long after the gesture is over.
-    pub fn fetch_deferred(&self, process: &str) -> Option<String> {
-        self.clipboard.fetch_on_demand(process)
-    }
 }
 
 /// Read the text of a deferred selection without an [`Engine`].
