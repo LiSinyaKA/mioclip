@@ -229,6 +229,17 @@ impl App {
             method = ?selection.method,
             pos_level = ?selection.pos_level,
             chars = selection.text.chars().count(),
+            // Everything the anchor is derived from. Where the bar ends up
+            // horizontally is either the centring or the screen-edge clamp, and
+            // those look identical from the outside.
+            mouse = ?(
+                selection.mouse_start.x, selection.mouse_start.y,
+                selection.mouse_end.x, selection.mouse_end.y,
+            ),
+            text_rect = ?(
+                selection.start_top.x, selection.start_top.y,
+                selection.end_bottom.x, selection.end_bottom.y,
+            ),
             "selection arrived"
         );
         let context = Context {
@@ -261,15 +272,14 @@ impl App {
         }
 
         self.bar.set_actions(&labels);
-        let anchor = selection.anchor().unwrap_or(Anchor {
-            point: core_win::cursor_pos(),
-            place: Place::Below,
-        });
+        let anchor = selection
+            .anchor(self.settings.bar_offset)
+            .unwrap_or_else(|| Anchor::at(core_win::cursor_pos(), Place::Below));
         match self.bar.show_at(anchor) {
             Ok(()) => tracing::debug!(
                 actions = labels.len(),
-                x = anchor.point.x,
-                y = anchor.point.y,
+                x = anchor.x,
+                avoid = ?(anchor.avoid_top, anchor.avoid_bottom),
                 place = ?anchor.place,
                 "bar shown"
             ),
@@ -348,6 +358,7 @@ impl App {
         self.main
             .set_start_with_windows(self.settings.start_with_windows);
         self.main.set_hotkey(self.settings.hotkey.clone().into());
+        self.main.set_bar_offset(self.settings.bar_offset);
         self.main.set_hotkey_active(self._hotkey.is_some());
 
         let items: Vec<ExtensionItem> = self.extensions.iter().map(describe).collect();

@@ -226,9 +226,8 @@ fn show(ui: &mut Ui, selection: &Selection) {
     );
 
     ui.bar.set_actions(&labels);
-    let anchor = selection.anchor().unwrap_or(flyclip_core::Anchor {
-        point: core_win::cursor_pos(),
-        place: flyclip_core::Place::Below,
+    let anchor = selection.anchor(0).unwrap_or_else(|| {
+        flyclip_core::Anchor::at(core_win::cursor_pos(), flyclip_core::Place::Below)
     });
     if let Err(e) = ui.bar.show_at(anchor) {
         eprintln!("could not show the bar: {e}");

@@ -91,16 +91,43 @@ pub enum Place {
     Above,
 }
 
+/// Where to put the bar: a band it must not cover, and a preferred side.
+///
+/// Deliberately not a single point. A point is only meaningful for one of the
+/// two sides, and the bar has to be able to flip when the preferred side does
+/// not fit — flipping around a point computed for "below" swings the bar back
+/// over the very text it was clearing. Observed at the bottom of a screen: the
+/// bar landed exactly on the selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Anchor {
-    pub point: Point,
+    /// Where the bar is centred horizontally.
+    pub x: i32,
+    /// Top of the region to keep clear — the selection, less its gap.
+    pub avoid_top: i32,
+    /// Bottom of the same region, plus its gap.
+    pub avoid_bottom: i32,
+    /// Which side to use when both fit.
     pub place: Place,
+}
+
+impl Anchor {
+    /// An anchor around a single point, for callers with nothing to avoid.
+    pub fn at(point: Point, place: Place) -> Self {
+        Self {
+            x: point.x,
+            avoid_top: point.y,
+            avoid_bottom: point.y,
+            place,
+        }
+    }
 }
 
 /// Gap in physical px between the selection and the bar.
 const BAR_GAP_TEXT: i32 = 4;
 /// Larger gap when anchoring off the mouse, to clear the cursor glyph.
 const BAR_GAP_MOUSE: i32 = 16;
+/// Assumed line height when the capture layer reported no text geometry.
+const TYPICAL_LINE_HEIGHT: i32 = 20;
 
 /// A captured text selection plus everything needed to place a bar next to it.
 #[derive(Debug, Clone, Default)]
@@ -130,49 +157,91 @@ impl Selection {
         self.text.trim().is_empty()
     }
 
-    /// True when the gesture ran top-to-bottom (or left-to-right on one line).
+    /// True when the gesture ran top-to-bottom, or left-to-right on one line.
     ///
     /// Drag direction decides which end of the selection the bar hangs off:
     /// dragging down means the user's attention — and cursor — ended at the
     /// bottom, so the bar goes there rather than jumping back to the start.
+    ///
+    /// The vertical comparison has to tolerate a wobble. A hand dragging along
+    /// a line of text does not travel level, and an exact comparison hands the
+    /// decision to a stray pixel: a left-to-right drag that ended 10 px above
+    /// where it started was read as backwards, and the bar appeared at the far
+    /// end of the selection from the cursor. Below one line of travel the
+    /// gesture cannot have changed line, so `x` decides.
     fn dragged_forward(&self) -> bool {
-        match self.mouse_end.y.cmp(&self.mouse_start.y) {
-            std::cmp::Ordering::Greater => true,
-            std::cmp::Ordering::Less => false,
-            std::cmp::Ordering::Equal => self.mouse_end.x >= self.mouse_start.x,
+        let dy = self.mouse_end.y - self.mouse_start.y;
+        if dy.abs() <= self.line_height() {
+            return self.mouse_end.x >= self.mouse_start.x;
+        }
+        dy > 0
+    }
+
+    /// Height of the selection's first line, when it is known.
+    ///
+    /// Only meaningful alongside `SelFull` geometry; the fallback covers the
+    /// mouse-only levels and any app that reports a degenerate rect.
+    fn line_height(&self) -> i32 {
+        let measured = self.start_bottom.y - self.start_top.y;
+        if measured > 0 {
+            measured
+        } else {
+            TYPICAL_LINE_HEIGHT
         }
     }
 
     /// Best anchor for the action bar, or `None` when the caller should fall
     /// back to the live cursor position.
-    pub fn anchor(&self) -> Option<Anchor> {
+    ///
+    /// `extra_gap` is the user's own spacing preference, added to the built-in
+    /// gap rather than replacing it: the two cases genuinely need different
+    /// minimums — text can be hugged closely, the mouse needs room for the
+    /// cursor glyph — and a single absolute number would have to be wrong for
+    /// one of them.
+    pub fn anchor(&self, extra_gap: i32) -> Option<Anchor> {
         match self.pos_level {
             PosLevel::None => None,
 
-            PosLevel::SelFull => Some(if self.dragged_forward() {
-                Anchor {
-                    point: Point::new(self.end_bottom.x, self.end_bottom.y + BAR_GAP_TEXT),
-                    place: Place::Below,
-                }
-            } else {
-                Anchor {
-                    point: Point::new(self.start_top.x, self.start_top.y - BAR_GAP_TEXT),
-                    place: Place::Above,
-                }
-            }),
+            // Anchored to the text itself. The drag direction decides only
+            // which side is *preferred* — the band to avoid is the whole
+            // selection either way, so a flip at the edge of the screen still
+            // clears the text.
+            PosLevel::SelFull => {
+                let gap = BAR_GAP_TEXT + extra_gap;
+                let forward = self.dragged_forward();
+                Some(Anchor {
+                    x: if forward {
+                        self.end_bottom.x
+                    } else {
+                        self.start_top.x
+                    },
+                    avoid_top: self.start_top.y.min(self.end_top.y) - gap,
+                    avoid_bottom: self.start_bottom.y.max(self.end_bottom.y) + gap,
+                    place: if forward { Place::Below } else { Place::Above },
+                })
+            }
 
+            // Anchored below the *selection*, not below the cursor.
+            //
+            // "Below the cursor" is wrong for an upward drag: the cursor ends
+            // at the top of the selection, so the bar would land on the text
+            // just highlighted. Keying on drag direction avoids that but puts
+            // the bar somewhere different for what feels like the same action.
+            //
+            // The lower of the two gesture points is below the selection either
+            // way, so this is both consistent and never covers it. `place`
+            // still flips it up near the bottom of the screen.
             PosLevel::MouseDual | PosLevel::MouseSingle => {
-                let p = self.mouse_end;
-                Some(if self.dragged_forward() {
-                    Anchor {
-                        point: Point::new(p.x, p.y + BAR_GAP_MOUSE),
-                        place: Place::Below,
-                    }
-                } else {
-                    Anchor {
-                        point: Point::new(p.x, p.y - BAR_GAP_MOUSE),
-                        place: Place::Above,
-                    }
+                let gap = BAR_GAP_MOUSE + extra_gap;
+                Some(Anchor {
+                    // Horizontally at the cursor, so the bar stays near where
+                    // the user is looking.
+                    x: self.mouse_end.x,
+                    // The gesture's own vertical span is the best guess at what
+                    // the selection covers.
+                    avoid_top: self.mouse_start.y.min(self.mouse_end.y) - gap,
+                    avoid_bottom: self.mouse_start.y.max(self.mouse_end.y) + gap,
+                    place: Place::Below,
                 })
             }
         }
@@ -197,7 +266,7 @@ mod tests {
 
     #[test]
     fn none_level_defers_to_cursor() {
-        assert!(sel(PosLevel::None).anchor().is_none());
+        assert!(sel(PosLevel::None).anchor(0).is_none());
     }
 
     #[test]
@@ -206,9 +275,9 @@ mod tests {
         s.mouse_start = Point::new(100, 205);
         s.mouse_end = Point::new(300, 215);
 
-        let a = s.anchor().unwrap();
+        let a = s.anchor(0).unwrap();
         assert_eq!(a.place, Place::Below);
-        assert_eq!(a.point, Point::new(300, 224));
+        assert_eq!((a.x, a.avoid_bottom), (300, 224));
     }
 
     #[test]
@@ -217,9 +286,9 @@ mod tests {
         s.mouse_start = Point::new(300, 215);
         s.mouse_end = Point::new(100, 205);
 
-        let a = s.anchor().unwrap();
+        let a = s.anchor(0).unwrap();
         assert_eq!(a.place, Place::Above);
-        assert_eq!(a.point, Point::new(100, 196));
+        assert_eq!((a.x, a.avoid_top), (100, 196));
     }
 
     #[test]
@@ -228,7 +297,38 @@ mod tests {
         s.mouse_start = Point::new(100, 210);
         s.mouse_end = Point::new(300, 210);
 
-        assert_eq!(s.anchor().unwrap().place, Place::Below);
+        assert_eq!(s.anchor(0).unwrap().place, Place::Below);
+    }
+
+    /// From a real log: dragging left to right along one line, ending 10 px
+    /// above where it started. An exact y comparison called that backwards and
+    /// anchored the bar to the *left* end of the selection, far from the cursor.
+    #[test]
+    fn a_wobble_upward_does_not_reverse_a_left_to_right_drag() {
+        let mut s = sel(PosLevel::SelFull);
+        s.start_top = Point::new(-1451, 588);
+        s.start_bottom = Point::new(-1451, 617);
+        s.end_top = Point::new(-905, 588);
+        s.end_bottom = Point::new(-905, 617);
+        s.mouse_start = Point::new(-1449, 599);
+        s.mouse_end = Point::new(-907, 589);
+
+        let a = s.anchor(0).unwrap();
+        assert_eq!(a.place, Place::Below);
+        assert_eq!(a.x, -905, "the end the cursor finished at");
+    }
+
+    /// The tolerance is one line, so a genuine move onto another line still
+    /// reads as backwards.
+    #[test]
+    fn a_drag_up_a_whole_line_still_reads_as_backward() {
+        let mut s = sel(PosLevel::SelFull);
+        s.mouse_start = Point::new(300, 240); // one line below start_top
+        s.mouse_end = Point::new(100, 205);
+
+        let a = s.anchor(0).unwrap();
+        assert_eq!(a.place, Place::Above);
+        assert_eq!(a.x, 100);
     }
 
     #[test]
@@ -237,9 +337,65 @@ mod tests {
         s.mouse_start = Point::new(150, 500);
         s.mouse_end = Point::new(150, 500);
 
-        let a = s.anchor().unwrap();
+        let a = s.anchor(0).unwrap();
         assert_eq!(a.place, Place::Below);
-        assert_eq!(a.point, Point::new(150, 516));
+        assert_eq!((a.x, a.avoid_bottom), (150, 516));
+    }
+
+    /// The case that makes "below the cursor" wrong: dragging upward leaves the
+    /// cursor at the *top* of the selection, so the bar has to clear the lower
+    /// end instead, or it covers the text that was just highlighted.
+    #[test]
+    fn an_upward_mouse_drag_clears_the_bottom_of_the_selection() {
+        let mut s = sel(PosLevel::MouseDual);
+        s.mouse_start = Point::new(300, 500); // pressed at the bottom
+        s.mouse_end = Point::new(100, 480); // released at the top
+
+        let a = s.anchor(0).unwrap();
+        assert_eq!(a.place, Place::Below);
+        assert_eq!(
+            (a.x, a.avoid_bottom),
+            (100, 516),
+            "below y=500, the lower end, not below the cursor at y=480"
+        );
+    }
+
+    /// And a downward drag lands in the same place, which is the point: the
+    /// same selection produces the same position either way round.
+    #[test]
+    fn a_downward_mouse_drag_lands_in_the_same_place() {
+        let mut s = sel(PosLevel::MouseDual);
+        s.mouse_start = Point::new(300, 480);
+        s.mouse_end = Point::new(100, 500);
+
+        let a = s.anchor(0).unwrap();
+        assert_eq!((a.x, a.avoid_bottom), (100, 516));
+    }
+
+    #[test]
+    fn the_user_gap_adds_to_the_built_in_one() {
+        let mut s = sel(PosLevel::MouseDual);
+        s.mouse_start = Point::new(100, 500);
+        s.mouse_end = Point::new(100, 500);
+        assert_eq!(s.anchor(10).unwrap().avoid_bottom, 500 + 16 + 10);
+
+        let mut t = sel(PosLevel::SelFull);
+        t.mouse_start = Point::new(100, 205);
+        t.mouse_end = Point::new(300, 215);
+        assert_eq!(t.anchor(10).unwrap().avoid_bottom, 220 + 4 + 10);
+    }
+
+    /// The band covers the whole selection, not just the end it hangs off, so
+    /// that a flip at the edge of the screen still clears the text.
+    #[test]
+    fn the_avoided_band_spans_the_whole_selection() {
+        let mut s = sel(PosLevel::SelFull);
+        s.mouse_start = Point::new(100, 205);
+        s.mouse_end = Point::new(300, 215);
+
+        let a = s.anchor(0).unwrap();
+        assert_eq!(a.avoid_top, 200 - 4, "above the first line");
+        assert_eq!(a.avoid_bottom, 220 + 4, "below the last line");
     }
 
     #[test]

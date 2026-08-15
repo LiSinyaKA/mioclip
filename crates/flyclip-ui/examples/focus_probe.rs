@@ -41,18 +41,9 @@ fn main() -> anyhow::Result<()> {
     // Deliberately awkward positions: one ordinary, one hard against the
     // bottom of the work area to exercise the edge flip, one far left.
     let anchors = [
-        Anchor {
-            point: cursor,
-            place: Place::Below,
-        },
-        Anchor {
-            point: Point::new(cursor.x, cursor.y + 4000),
-            place: Place::Below,
-        },
-        Anchor {
-            point: Point::new(cursor.x - 4000, cursor.y),
-            place: Place::Above,
-        },
+        Anchor::at(cursor, Place::Below),
+        Anchor::at(Point::new(cursor.x, cursor.y + 4000), Place::Below),
+        Anchor::at(Point::new(cursor.x - 4000, cursor.y), Place::Above),
     ];
 
     let probe = Rc::new(Probe {

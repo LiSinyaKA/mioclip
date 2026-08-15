@@ -29,6 +29,12 @@ pub struct Settings {
     pub start_with_windows: bool,
     /// Passive-mode capture hotkey, in `global-hotkey` syntax.
     pub hotkey: String,
+    /// Extra space between the selection and the bar, in physical pixels.
+    ///
+    /// Added to the built-in gap, and allowed to be negative for anyone who
+    /// wants the bar tighter than the default. Bounded so a stray digit in the
+    /// file cannot park the bar off the edge of the screen.
+    pub bar_offset: i32,
     /// Every key we did not recognise, preserved as-is.
     pub extra: Map<String, Value>,
 }
@@ -44,6 +50,7 @@ impl Default for Settings {
             // install. Any default can collide, so the UI reports it when this
             // one does rather than failing quietly.
             hotkey: "Ctrl+Alt+Q".into(),
+            bar_offset: 0,
             extra: Map::new(),
         }
     }
@@ -56,7 +63,11 @@ const KNOWN: &[&str] = &[
     "clipboard fallback",
     "start with windows",
     "hotkey",
+    "bar offset",
 ];
+
+/// How far the bar may be pushed from the selection, either way.
+const MAX_BAR_OFFSET: i64 = 200;
 
 impl Settings {
     /// Read settings out of a parsed JSON object.
@@ -102,6 +113,25 @@ impl Settings {
             )),
         }
 
+        match map.get("bar offset") {
+            None => {}
+            Some(Value::Number(n)) => match n.as_i64() {
+                Some(v) if v.abs() <= MAX_BAR_OFFSET => settings.bar_offset = v as i32,
+                Some(v) => warnings.push(format!(
+                    "\"bar offset\" of {v} is beyond ±{MAX_BAR_OFFSET}; using {}",
+                    settings.bar_offset
+                )),
+                None => warnings.push(format!(
+                    "\"bar offset\" should be a whole number, found {n}; using {}",
+                    settings.bar_offset
+                )),
+            },
+            Some(other) => warnings.push(format!(
+                "\"bar offset\" should be a number, found {other}; using {}",
+                settings.bar_offset
+            )),
+        }
+
         settings.extra = map
             .iter()
             .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
@@ -118,6 +148,7 @@ impl Settings {
             "clipboard fallback": self.clipboard_fallback,
             "start with windows": self.start_with_windows,
             "hotkey": self.hotkey,
+            "bar offset": self.bar_offset,
         }) {
             Value::Object(map) => map,
             _ => unreachable!("json! of an object literal"),
@@ -259,6 +290,28 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_offset_is_read_and_may_be_negative() {
+        let (settings, warnings) = Settings::from_value(&json!({ "bar offset": -6 }));
+        assert_eq!(settings.bar_offset, -6);
+        assert!(warnings.is_empty());
+    }
+
+    /// A stray digit should not park the bar off the edge of the screen.
+    #[test]
+    fn an_absurd_bar_offset_is_refused() {
+        let (settings, warnings) = Settings::from_value(&json!({ "bar offset": 99999 }));
+        assert_eq!(settings.bar_offset, 0);
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn a_fractional_bar_offset_is_refused() {
+        let (settings, warnings) = Settings::from_value(&json!({ "bar offset": 4.5 }));
+        assert_eq!(settings.bar_offset, 0);
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
     fn an_empty_hotkey_is_rejected_rather_than_disabling_the_hotkey() {
         let (settings, warnings) = Settings::from_value(&json!({ "hotkey": "  " }));
         assert_eq!(settings.hotkey, Settings::default().hotkey);
@@ -293,6 +346,7 @@ mod tests {
             clipboard_fallback: false,
             start_with_windows: true,
             hotkey: "Ctrl+Alt+X".into(),
+            bar_offset: -4,
             extra: Map::new(),
         };
         original.extra.insert("scratch".into(), json!(7));

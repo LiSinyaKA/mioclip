@@ -6,7 +6,7 @@ use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE, SetWindowPos,
 };
@@ -46,20 +46,25 @@ pub fn place(anchor: Anchor, size: (i32, i32), work: Rect) -> Point {
 
     // Centred on the anchor horizontally: the bar reads as belonging to the
     // text rather than hanging off one end of it.
-    let mut x = anchor.point.x - w / 2;
+    let mut x = anchor.x - w / 2;
 
     let mut y = match anchor.place {
-        Place::Below => anchor.point.y,
-        Place::Above => anchor.point.y - h,
+        Place::Below => anchor.avoid_bottom,
+        Place::Above => anchor.avoid_top - h,
     };
 
     // If the preferred side does not fit, use the other one. Flipping keeps the
     // bar next to the selection; clamping would slide it along an edge and
     // leave it pointing at nothing.
+    //
+    // The flip goes to the *other edge of the band*, not to the other side of
+    // the same point. Reflecting around one point is what put the bar back on
+    // top of a selection at the bottom of the screen: the point was the band's
+    // lower edge, so flipping around it spanned the text exactly.
     if anchor.place == Place::Below && y + h > work.bottom {
-        y = anchor.point.y - h;
+        y = anchor.avoid_top - h;
     } else if anchor.place == Place::Above && y < work.top {
-        y = anchor.point.y;
+        y = anchor.avoid_bottom;
     }
 
     // Clamp as a last resort, for selections near a corner where neither side
@@ -71,8 +76,15 @@ pub fn place(anchor: Anchor, size: (i32, i32), work: Rect) -> Point {
     Point::new(x, y)
 }
 
-/// Work area (screen minus taskbar) of the monitor nearest a point.
-pub fn work_area_near(point: Point) -> Option<Rect> {
+/// Work area (screen minus taskbar) and scaling of the monitor nearest a point.
+///
+/// Both come from the same monitor, and that monitor is chosen by *where the
+/// bar is going*, not by where it happens to be. Asking the bar's own window
+/// for its DPI answers a different question — the monitor it was last shown on
+/// — and gets the size wrong for the first frame after a selection on a screen
+/// that scales differently.
+pub fn monitor_near(point: Point) -> Option<(Rect, u32)> {
+    // SAFETY: a value-in, handle-out lookup; NEAREST never returns null.
     let monitor = unsafe {
         MonitorFromPoint(
             POINT {
@@ -87,16 +99,29 @@ pub fn work_area_near(point: Point) -> Option<Rect> {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
+    // SAFETY: `cbSize` is set, as the API requires.
     if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
         return None;
     }
 
-    Some(Rect {
-        left: info.rcWork.left,
-        top: info.rcWork.top,
-        right: info.rcWork.right,
-        bottom: info.rcWork.bottom,
-    })
+    let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+    // SAFETY: writes two u32s. Effective DPI is the one that accounts for the
+    // user's scaling setting, which is what the bar has to match.
+    let dpi = match unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }
+    {
+        Ok(()) if dpi_x > 0 => dpi_x,
+        _ => BASE_DPI,
+    };
+
+    Some((
+        Rect {
+            left: info.rcWork.left,
+            top: info.rcWork.top,
+            right: info.rcWork.right,
+            bottom: info.rcWork.bottom,
+        },
+        dpi,
+    ))
 }
 
 /// A non-activating floating bar.
@@ -165,22 +190,29 @@ impl Bar {
         self.realize()?;
         let hwnd = self.hwnd.expect("realize sets the handle");
 
-        let size = self.physical_size(hwnd);
-        let found_monitor = work_area_near(anchor.point);
+        // Which monitor the bar belongs to is decided by the selection, so
+        // sample the band's own middle rather than either edge.
+        let on = Point::new(anchor.x, (anchor.avoid_top + anchor.avoid_bottom) / 2);
+        let found = monitor_near(on);
         // Falling back here puts the bar on the primary monitor no matter where
         // the user was looking, so it is worth knowing when it happens.
-        let work = found_monitor.unwrap_or(Rect {
-            left: 0,
-            top: 0,
-            right: 1920,
-            bottom: 1080,
-        });
+        let (work, dpi) = found.unwrap_or((
+            Rect {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            BASE_DPI,
+        ));
+        let size = self.physical_size(dpi);
         let pos = place(anchor, size, work);
 
         tracing::debug!(
             width = size.0,
             height = size.1,
-            monitor = found_monitor.is_some(),
+            dpi,
+            monitor = found.is_some(),
             work = ?(work.left, work.top, work.right, work.bottom),
             at = ?(pos.x, pos.y),
             "placing the bar"
@@ -247,19 +279,14 @@ impl Bar {
         self.ui.on_activated(handler);
     }
 
-    /// The bar's size in physical pixels.
+    /// The bar's size in physical pixels on a monitor of the given DPI.
     ///
-    /// Slint reports logical units; the monitor the bar is about to land on may
-    /// scale differently from the one it was last on, so this is re-read every
-    /// time rather than cached.
-    fn physical_size(&self, hwnd: HWND) -> (i32, i32) {
+    /// The size itself is in logical units and comes from `set_actions`; only
+    /// the scaling is per-monitor, and the caller supplies it for the monitor
+    /// the bar is about to appear on.
+    fn physical_size(&self, dpi: u32) -> (i32, i32) {
         let (width, height) = self.size.get();
-        let dpi = unsafe { GetDpiForWindow(hwnd) };
-        let scale = if dpi == 0 {
-            1.0
-        } else {
-            dpi as f32 / BASE_DPI as f32
-        };
+        let scale = dpi as f32 / BASE_DPI as f32;
         (
             (width * scale).round() as i32,
             (height * scale).round() as i32,
@@ -282,10 +309,24 @@ mod tests {
         }
     }
 
+    /// An anchor whose band is a single line of text `TEXT_H` tall, with `y`
+    /// as the edge the preferred side hangs off.
+    const TEXT_H: i32 = 20;
+
     fn anchor(x: i32, y: i32, place: Place) -> Anchor {
-        Anchor {
-            point: Point::new(x, y),
-            place,
+        match place {
+            Place::Below => Anchor {
+                x,
+                avoid_top: y - TEXT_H,
+                avoid_bottom: y,
+                place,
+            },
+            Place::Above => Anchor {
+                x,
+                avoid_top: y,
+                avoid_bottom: y + TEXT_H,
+                place,
+            },
         }
     }
 
@@ -307,17 +348,27 @@ mod tests {
         assert_eq!(p.y, 300 - 36);
     }
 
+    /// The bar must clear the text it flipped over, not land on it. From a
+    /// real log: a selection at the bottom of the screen got a bar occupying
+    /// exactly the same rows as the text.
     #[test]
-    fn flips_up_when_it_would_fall_off_the_bottom() {
-        // 20px above the work-area bottom: no room for a 36px bar below.
-        let p = place(anchor(500, 1020, Place::Below), BAR, work());
-        assert_eq!(p.y, 1020 - 36);
+    fn flips_up_clear_of_the_text_when_it_would_fall_off_the_bottom() {
+        // Band 1000..1020, no room for a 36px bar below it.
+        let a = anchor(500, 1020, Place::Below);
+        let p = place(a, BAR, work());
+        assert_eq!(p.y, 1000 - 36, "bottom edge at the top of the band");
+        assert!(
+            p.y + BAR.1 <= a.avoid_top,
+            "the bar must end above the text, not over it"
+        );
     }
 
     #[test]
-    fn flips_down_when_it_would_fall_off_the_top() {
-        let p = place(anchor(500, 10, Place::Above), BAR, work());
-        assert_eq!(p.y, 10);
+    fn flips_down_clear_of_the_text_when_it_would_fall_off_the_top() {
+        let a = anchor(500, 10, Place::Above);
+        let p = place(a, BAR, work());
+        assert_eq!(p.y, 30, "top edge at the bottom of the band");
+        assert!(p.y >= a.avoid_bottom);
     }
 
     #[test]

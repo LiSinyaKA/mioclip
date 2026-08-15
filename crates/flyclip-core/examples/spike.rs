@@ -58,8 +58,8 @@ fn main() -> anyhow::Result<()> {
                         s.start_top.x, s.start_top.y, s.end_bottom.x, s.end_bottom.y
                     );
                 }
-                match s.anchor() {
-                    Some(a) => println!("└─ bar {:?} @ ({},{})\n", a.place, a.point.x, a.point.y),
+                match s.anchor(0) {
+                    Some(a) => println!("└─ bar {:?} @ x={} clear of {}..{}\n", a.place, a.x, a.avoid_top, a.avoid_bottom),
                     None => println!("└─ bar @ cursor\n"),
                 }
             }
