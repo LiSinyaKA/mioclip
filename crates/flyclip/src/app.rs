@@ -40,6 +40,11 @@ struct LiveButton {
     /// What this button acts on: narrowed by requirements, then by regex.
     text: String,
     full_text: String,
+    /// The text is not read yet; this button must fetch it before running.
+    ///
+    /// Carries the process because that is the only thing the fetch needs and
+    /// the foreground window may well have changed by the time it happens.
+    deferred: Option<String>,
 }
 
 pub struct App {
@@ -229,6 +234,7 @@ impl App {
             method = ?selection.method,
             pos_level = ?selection.pos_level,
             chars = selection.text.chars().count(),
+            deferred = selection.deferred,
             // Everything the anchor is derived from. Where the bar ends up
             // horizontally is either the centring or the screen-edge clamp, and
             // those look identical from the outside.
@@ -249,20 +255,40 @@ impl App {
 
         let mut labels = Vec::new();
         self.live.clear();
-        for (index, action) in self.actions.iter().enumerate() {
-            let Some(hit) =
-                action
-                    .matcher
-                    .evaluate(&selection.text, &selection.process, &context)
-            else {
-                continue;
-            };
-            labels.push(action.title.clone());
-            self.live.push(LiveButton {
-                action: index,
-                text: hit.matched,
-                full_text: selection.text.clone(),
-            });
+
+        if selection.deferred {
+            // No text, so nothing can be narrowed. Every action is offered and
+            // the decision is made after the click, when the text is in hand —
+            // see `on_bar_click`. Offering the unconditional ones only would be
+            // tidier to look at and wrong in the case that matters: a URL
+            // selected in an app like this would silently lose its "open"
+            // button, which is exactly the button wanted.
+            for (index, action) in self.actions.iter().enumerate() {
+                labels.push(action.title.clone());
+                self.live.push(LiveButton {
+                    action: index,
+                    text: String::new(),
+                    full_text: String::new(),
+                    deferred: Some(selection.process.clone()),
+                });
+            }
+        } else {
+            for (index, action) in self.actions.iter().enumerate() {
+                let Some(hit) =
+                    action
+                        .matcher
+                        .evaluate(&selection.text, &selection.process, &context)
+                else {
+                    continue;
+                };
+                labels.push(action.title.clone());
+                self.live.push(LiveButton {
+                    action: index,
+                    text: hit.matched,
+                    full_text: selection.text.clone(),
+                    deferred: None,
+                });
+            }
         }
 
         if labels.is_empty() {
@@ -471,6 +497,7 @@ fn on_bar_click(index: i32) {
             index: button.action,
             text: button.text.clone(),
             full_text: button.full_text.clone(),
+            deferred: button.deferred.clone(),
         })
     });
     let Some(job) = job else { return };
@@ -483,9 +510,50 @@ fn on_bar_click(index: i32) {
             let Some(action) = job.actions.get(job.index) else {
                 return;
             };
+
+            // A deferred selection's text is read here and nowhere else. This
+            // is the thread to do it on: it belongs to nothing, and the wait —
+            // which can be a second when another program is sitting on the
+            // clipboard — falls after the click rather than before the bar.
+            let (full_text, matched) = match &job.deferred {
+                None => (job.full_text.clone(), job.text.clone()),
+                Some(process) => {
+                    let started = std::time::Instant::now();
+                    let Some(text) = flyclip_core::fetch_deferred_text(process) else {
+                        tracing::warn!("{}: could not read the selection", action.title);
+                        return;
+                    };
+                    tracing::debug!(
+                        took_ms = started.elapsed().as_millis() as u64,
+                        chars = text.chars().count(),
+                        "read the deferred selection on click"
+                    );
+
+                    // The button was offered without knowing what it would act
+                    // on, so the requirement it carries has not been checked
+                    // yet. Checking it now is the difference between declining
+                    // and doing the wrong thing confidently — opening a search
+                    // for something that was never a URL, say.
+                    let context = Context {
+                        options: &job.options,
+                        ..Context::default()
+                    };
+                    match action.matcher.evaluate(&text, process, &context) {
+                        Some(hit) => (text, hit.matched),
+                        None => {
+                            tracing::info!(
+                                "{}: does not apply to this selection",
+                                action.title
+                            );
+                            return;
+                        }
+                    }
+                }
+            };
+
             let invocation = flyclip_exec::Invocation {
-                full_text: &job.full_text,
-                matched: &job.text,
+                full_text: &full_text,
+                matched: &matched,
                 options: &job.options,
                 modifiers,
                 // Assumed until the capture layer can report it; the cost of
@@ -509,6 +577,7 @@ struct Job {
     index: usize,
     text: String,
     full_text: String,
+    deferred: Option<String>,
 }
 
 /// Everything the bar can offer: the built-ins, plus whatever is installed.

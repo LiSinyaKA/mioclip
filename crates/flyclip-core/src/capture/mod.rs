@@ -22,6 +22,11 @@ pub struct Engine {
 
 impl Engine {
     pub fn new() -> Self {
+        // Before anything needs it: the first clipboard read is as much a race
+        // as every one after it, and should not also be paying to start a
+        // thread. See `ole`.
+        ole::warm_up();
+
         let uia = match uia::UiaCapture::new() {
             Ok(u) => Some(u),
             Err(e) => {
@@ -112,6 +117,13 @@ impl Engine {
         );
 
         // TODO: MSAA path belongs here, between UIA and the clipboard.
+        //
+        // Do not put diagnostics here either. Walking the tree to report what
+        // an app exposes cost 60 elements' worth of cross-process COM calls on
+        // this thread, and against an app already slow to answer UIA that was
+        // enough to stall capture entirely — no bar at all, rather than a late
+        // one. `examples/a11yprobe.rs` asks the same questions out of process,
+        // where the cost lands on nothing that matters.
 
         if !self.clipboard_enabled {
             return None;
@@ -124,20 +136,42 @@ impl Engine {
             return None;
         }
 
-        let Some(text) = self.clipboard.capture(trigger, &process, triggered_by_user) else {
-            tracing::debug!("clipboard tier yielded nothing for {process}");
-            return None;
-        };
-
-        // No geometry is knowable here — the text was never located on screen,
-        // only copied — so the bar anchors off the gesture instead.
+        // A selection, reported without its text.
+        //
+        // Everything above has failed, so the only way left to read this app is
+        // to make it copy — and that costs a wait nothing here can shorten,
+        // plus the user's clipboard. Neither is owed yet: the bar is placed
+        // from the gesture and its buttons are offered unfiltered, so the text
+        // is only needed if an action is actually run. See [`Selection`].
+        tracing::debug!(
+            process = %process,
+            "no accessible text; showing the bar now and reading it only if used"
+        );
         Some(Selection {
-            text,
+            text: String::new(),
+            deferred: true,
             method: CaptureMethod::Clipboard,
             pos_level: trigger.fallback_pos_level,
             ..base
         })
     }
+
+    /// Read the text of a [deferred](Selection::deferred) selection.
+    ///
+    /// Separate from `capture` because it happens later and elsewhere — on
+    /// whatever thread services the click, long after the gesture is over.
+    pub fn fetch_deferred(&self, process: &str) -> Option<String> {
+        self.clipboard.fetch_on_demand(process)
+    }
+}
+
+/// Read the text of a deferred selection without an [`Engine`].
+///
+/// The engine is apartment-bound and lives on the capture thread; a click is
+/// serviced somewhere else entirely. Nothing in this path needs UI Automation,
+/// so it does not need the engine either.
+pub fn fetch_deferred_text(process: &str) -> Option<String> {
+    clipboard::ClipboardTier::default().fetch_on_demand(process)
 }
 
 impl Default for Engine {

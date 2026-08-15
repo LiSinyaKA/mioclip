@@ -12,7 +12,7 @@ pub mod win;
 pub use types::{Anchor, CaptureMethod, Place, PosLevel, Point, Rect, Selection};
 
 #[cfg(windows)]
-pub use capture::Engine;
+pub use capture::{Engine, fetch_deferred_text};
 #[cfg(windows)]
 pub use hook::MouseHook;
 #[cfg(windows)]

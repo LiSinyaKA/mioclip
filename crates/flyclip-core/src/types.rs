@@ -133,6 +133,28 @@ const TYPICAL_LINE_HEIGHT: i32 = 20;
 #[derive(Debug, Clone, Default)]
 pub struct Selection {
     pub text: String,
+    /// Whether `text` is still unread.
+    ///
+    /// There is a selection — the cursor was over text and the app is one we
+    /// can provoke a copy from — but reading it has been put off until someone
+    /// asks for it. `text` is empty and must not be treated as the answer.
+    ///
+    /// # Why the text is not simply read
+    ///
+    /// Reading it means synthesising a copy and waiting for the clipboard, and
+    /// on a desktop where anything else watches the clipboard that wait is
+    /// about a second — a fixed window between the copying app and the watcher,
+    /// which nothing on this side can shorten. Paying it before the bar appears
+    /// makes every selection in such an app feel broken.
+    ///
+    /// Nothing about the bar needs the text: its position comes from the
+    /// gesture, and its buttons can be offered unfiltered. Only *running* an
+    /// action needs it, and by then the user has clicked, which both proves
+    /// they want it and hides the wait behind their own reaction time. Most
+    /// selections are never acted on at all, so most of the time the cost is
+    /// never paid — and the user's clipboard is never disturbed either.
+    pub deferred: bool,
+
     pub method: CaptureMethod,
     pub pos_level: PosLevel,
 
@@ -153,8 +175,13 @@ pub struct Selection {
 }
 
 impl Selection {
+    /// Whether there is nothing here worth showing a bar for.
+    ///
+    /// A [deferred](Self::deferred) selection is *not* empty. Its text is
+    /// unread, not absent, and conflating the two would discard exactly the
+    /// selections that path exists to serve.
     pub fn is_empty(&self) -> bool {
-        self.text.trim().is_empty()
+        !self.deferred && self.text.trim().is_empty()
     }
 
     /// True when the gesture ran top-to-bottom, or left-to-right on one line.
@@ -403,5 +430,35 @@ mod tests {
         let mut s = sel(PosLevel::SelFull);
         s.text = "  \r\n\t ".into();
         assert!(s.is_empty());
+    }
+
+    /// The trap this guards: a deferred selection carries no text yet, and
+    /// anything that reads that as "nothing was selected" drops every selection
+    /// in the apps the deferred path exists for.
+    #[test]
+    fn a_deferred_selection_is_unread_not_empty() {
+        let s = Selection {
+            text: String::new(),
+            deferred: true,
+            pos_level: PosLevel::MouseDual,
+            ..Default::default()
+        };
+        assert!(!s.is_empty());
+    }
+
+    /// The bar has to be placeable before the text exists — that is the whole
+    /// point of deferring. Position comes from the gesture, which is known.
+    #[test]
+    fn a_deferred_selection_can_still_be_anchored() {
+        let mut s = Selection {
+            deferred: true,
+            pos_level: PosLevel::MouseDual,
+            ..Default::default()
+        };
+        s.mouse_start = Point::new(300, 480);
+        s.mouse_end = Point::new(100, 500);
+
+        let a = s.anchor(0).expect("the gesture is enough to place the bar");
+        assert_eq!((a.x, a.avoid_bottom), (100, 516));
     }
 }
