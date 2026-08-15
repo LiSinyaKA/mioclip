@@ -28,14 +28,15 @@
 //! nothing at all. Nothing needed the clearing: a copy is detected by the
 //! sequence number moving, which happens on any write regardless.
 
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, LPARAM, WPARAM};
 use windows::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
 use windows::Win32::Graphics::Gdi::{
     DeleteEnhMetaFile, GetEnhMetaFileBits, HENHMETAFILE, SetEnhMetaFileBits,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    GetClipboardSequenceNumber, GetOpenClipboardWindow, OpenClipboard, SetClipboardData,
+    GetClipboardOwner, GetClipboardSequenceNumber, GetOpenClipboardWindow, OpenClipboard,
+    SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -49,22 +50,43 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
     VK_CONTROL, VK_INSERT, VK_MENU, VK_RCONTROL, VK_SHIFT,
 };
-use windows::Win32::UI::WindowsAndMessaging::{IDC_ARROW, IDC_HAND, IDC_IBEAM, LoadCursorW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    IDC_ARROW, IDC_HAND, IDC_IBEAM, LoadCursorW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    WM_RENDERFORMAT,
+};
 
 use uiautomation::controls::ControlType;
 
 use crate::hook::gesture::Trigger;
 
-/// Polling granularity while waiting for the target app to fill the clipboard.
+/// Polling granularity while waiting for the target app to fill the clipboard,
+/// once the dense phase below is over.
 const POLL_INTERVAL_MS: u64 = 2;
-/// Ctrl+Insert budget: 20 × 5 ms.
-const CTRL_INSERT_POLLS: u32 = 20;
-/// Ctrl+C budget: 36 × 5 ms. Longer, because this is the attempt that has to
-/// work — by the time we get here Ctrl+Insert has already been ruled out.
-const CTRL_C_POLLS: u32 = 36;
+/// How long to wait for the app to act on the copy key.
+///
+/// Ctrl+Insert gets the shorter budget: it is tried first, and failing it costs
+/// only a second attempt with Ctrl+C. Ctrl+C is the one that has to work.
+const CTRL_INSERT_BUDGET: std::time::Duration = std::time::Duration::from_millis(100);
+const CTRL_C_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
+/// How long to spin rather than sleep while waiting for that response.
+///
+/// Noticing the app's write late is not a harmless few milliseconds. The
+/// instant it closes the clipboard, every clipboard manager on the desktop has
+/// been woken by the same change and is reaching for the lock — and whoever
+/// gets there first decides what the wait costs everybody. Reaching it first
+/// means an app that renders its text on demand renders with no lock held, in
+/// no time at all; reaching it second can mean waiting out the winner's own
+/// timeout, measured here at ~990 ms.
+///
+/// `sleep` cannot be trusted below the system timer granularity — ask for 2 ms
+/// and Windows may give 4 — so a sleeping poll shows up to that race five to
+/// ten milliseconds late, which is enough to lose it. Spinning costs one core
+/// for the handful of milliseconds an app takes to answer a copy key.
+const RESPONSE_SPIN: std::time::Duration = std::time::Duration::from_millis(30);
 /// Settling time after the sequence number moves, before reading.
-const SETTLE_MS: u64 = 10;
-/// Extra settling for apps that write the clipboard in stages.
+///
+/// Only for apps that write the clipboard in stages; there is no general one.
+/// See the note at the call site.
 ///
 /// Acrobat publishes plain text first and then overwrites it with RTF; reading
 /// at the first change gets a torn result.
@@ -268,6 +290,22 @@ impl ClipboardTier {
         }
 
         let idle_ms = started.elapsed().as_millis() as u64;
+        self.provoke_and_read(process, idle_ms)
+    }
+
+    /// Provoke a copy and read it, with no gesture to reason about.
+    ///
+    /// For the deferred path: the bar is already on screen and the user has
+    /// clicked one of its buttons, so their intent is not in question and the
+    /// guards that exist to infer it have nothing left to decide. This is also
+    /// the only moment the clipboard gets disturbed at all — a selection nobody
+    /// acts on never reaches here.
+    pub fn fetch_on_demand(&self, process: &str) -> Option<String> {
+        self.provoke_and_read(process, 0)
+    }
+
+    fn provoke_and_read(&self, process: &str, idle_ms: u64) -> Option<String> {
+        let started = std::time::Instant::now();
 
         // Deliberately not the MFC `WM_COMMAND`/`ID_EDIT_COPY` route, which
         // reads cleaner but crashes JetBrains IDEs.
@@ -352,16 +390,22 @@ impl ClipboardTier {
         send_copy_key(key);
 
         let polls = match key {
-            CopyKey::CtrlInsert => CTRL_INSERT_POLLS,
-            CopyKey::CtrlC => CTRL_C_POLLS,
+            CopyKey::CtrlInsert => CTRL_INSERT_BUDGET,
+            CopyKey::CtrlC => CTRL_C_BUDGET,
         };
         let mut changed = false;
-        for _ in 0..polls {
+        while sent_at.elapsed() < polls {
             if sequence_number() != before {
                 changed = true;
                 break;
             }
-            sleep_ms(POLL_INTERVAL_MS);
+            // Dense at first, then sparse. See `RESPONSE_SPIN`: the first few
+            // milliseconds are the ones worth paying for.
+            if sent_at.elapsed() < RESPONSE_SPIN {
+                std::thread::yield_now();
+            } else {
+                sleep_ms(POLL_INTERVAL_MS);
+            }
         }
 
         if !changed {
@@ -384,7 +428,23 @@ impl ClipboardTier {
         if staged {
             sleep_ms(STAGED_WRITE_SETTLE_MS);
         }
-        sleep_ms(SETTLE_MS);
+
+        // No blanket settling delay here, deliberately.
+        //
+        // Waiting for the app to "finish writing" is something the read already
+        // does by itself: the clipboard stays locked until the writer closes
+        // it, so a read that succeeds is by construction reading a finished
+        // write. Sleeping first buys nothing — and costs the race.
+        //
+        // The instant the writer closes is contended. Every clipboard manager
+        // on the desktop has just been woken by the same change and is reaching
+        // for the same lock, and whoever gets there first is the one that makes
+        // a delayed-rendering app render. If they do that the old way, holding
+        // the lock across the render, everyone behind them waits out the app's
+        // internal timeout — a measured ~970 ms. Ten milliseconds of politeness
+        // here is enough to lose that race. Apps that genuinely write in more
+        // than one session are the real exception, and they are handled above
+        // by name.
 
         // Only on the Ctrl+C path, matching the original. Once Ctrl+Insert has
         // produced content there is nothing to gain by discarding it.
@@ -531,20 +591,67 @@ impl ClipboardSession {
     }
 }
 
+/// The window currently holding the clipboard open, if any.
+///
+/// A bare handle, because this is cheap enough to ask on every failed attempt
+/// whereas resolving the process behind it is not. `None` covers both "nobody
+/// has it" and "whoever has it opened the clipboard with a null window", which
+/// is legal and which this module itself does.
+pub(crate) fn holder_window() -> Option<windows::Win32::Foundation::HWND> {
+    // SAFETY: returns the window holding the clipboard, or null.
+    match unsafe { GetOpenClipboardWindow() } {
+        Ok(hwnd) if !hwnd.is_invalid() => Some(hwnd),
+        _ => None,
+    }
+}
+
 /// Who currently owns the clipboard, for diagnostics.
 ///
 /// Worth the extra call: "the clipboard is busy" is not actionable, whereas
 /// naming the program holding it points straight at the culprit — usually a
 /// clipboard manager the user forgot was running.
-fn holder_name() -> String {
-    // SAFETY: returns the window holding the clipboard, or null.
-    let hwnd = unsafe { GetOpenClipboardWindow() };
-    match hwnd {
-        Ok(hwnd) if !hwnd.is_invalid() => {
+pub(crate) fn holder_name() -> String {
+    match holder_window() {
+        Some(hwnd) => {
             crate::win::process_name(hwnd).unwrap_or_else(|| format!("hwnd {:?}", hwnd.0))
         }
-        _ => "unknown".into(),
+        None => "unknown".into(),
     }
+}
+
+/// Whether the advice below has already been given this session.
+static WARNED_ABOUT_HOLDER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// A wait long enough to be a policy rather than bad luck, in milliseconds.
+const SLOW_HOLD_MS: u64 = 300;
+
+/// Say, once, when another program's clipboard handling is what makes a
+/// selection slow.
+///
+/// Narrower than it looks. The usual cause of a one-second read is the
+/// delayed-rendering standoff described on [`coax_owner_to_render`], which is
+/// ours to avoid and no longer worth complaining about. What is left is a
+/// program that gets to the clipboard before we do and keeps it for the whole
+/// of its own read: we cannot render around that, because the owner's callback
+/// is blocked on *their* lock, not on anything we hold.
+///
+/// Once per session, because it is advice and not an event: repeating it on
+/// every selection would bury the log it exists to explain.
+pub(crate) fn note_slow_holder(waited_ms: u64, holder: &str) {
+    if waited_ms < SLOW_HOLD_MS || holder == "unknown" {
+        return;
+    }
+    if WARNED_ABOUT_HOLDER.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    tracing::warn!(
+        waited_ms,
+        holder,
+        "{holder} took the clipboard first and kept it for {waited_ms} ms. Selections will \
+         sometimes be about that slow until its clipboard sharing or history feature is \
+         turned off — while it holds the lock, the app that owns the text cannot hand it over."
+    );
 }
 
 impl Drop for ClipboardSession {
@@ -558,6 +665,80 @@ struct FormatEntry {
     format: u32,
     data: Vec<u8>,
 }
+
+/// Ask the clipboard's owner to turn its promise into bytes, holding no lock.
+///
+/// # The whole delayed-rendering problem, and why this is the fix
+///
+/// An app may put a format on the clipboard as a *promise* rather than as data.
+/// The bytes are produced when somebody asks: `GetClipboardData` sends
+/// `WM_RENDERFORMAT` to the owner and blocks until it answers — with the
+/// clipboard held open by the asker for the whole exchange, because that is
+/// what `GetClipboardData` requires.
+///
+/// The documentation tells the owner not to call `OpenClipboard` in that
+/// handler. Plenty of apps do it anyway, Fork among them. Their call cannot
+/// succeed, because the asker is holding the very lock they want, so they spin
+/// on it — measured at ~985 ms — give up, and only then hand the text over.
+///
+/// The cost therefore falls on whoever asks *first*, and it falls once: after
+/// the render the format holds real bytes and every later read is free. That is
+/// why the same selection took 20 ms or 990 ms with nothing else changing, and
+/// why blaming whichever program happened to hold the lock kept leading
+/// nowhere — winning that race only moves the second from "waiting for them" to
+/// "waiting inside our own fetch".
+///
+/// Sending the message ourselves, before anyone opens the clipboard, breaks the
+/// standoff at its root: the owner's `OpenClipboard` succeeds immediately,
+/// because there is nothing to conflict with.
+///
+/// Harmless where it is not needed. An owner that promised nothing ignores the
+/// message; one that follows the documentation calls `SetClipboardData` without
+/// opening the clipboard, which fails, leaving the promise exactly as it was
+/// for the ordinary path to render the slow way. The only app it changes
+/// anything for is the one that would otherwise cost a second.
+fn coax_owner_to_render() {
+    // SAFETY: returns the window that last set the clipboard, or null.
+    let Ok(owner) = (unsafe { GetClipboardOwner() }) else {
+        return;
+    };
+    if owner.is_invalid() {
+        return;
+    }
+
+    let started = std::time::Instant::now();
+    let mut ignored = 0usize;
+    // SAFETY: a documented message to a window that has, by definition, just
+    // set the clipboard. `ABORTIFHUNG` and the timeout are what keep a wedged
+    // app from becoming our problem — this runs on the capture thread, and the
+    // whole point is to be quick.
+    unsafe {
+        SendMessageTimeoutW(
+            owner,
+            WM_RENDERFORMAT,
+            WPARAM(CF_UNICODETEXT.0 as usize),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            RENDER_TIMEOUT_MS,
+            Some(&mut ignored),
+        )
+    };
+
+    let took_ms = started.elapsed().as_millis() as u64;
+    if took_ms > 1 {
+        tracing::debug!(took_ms, "asked the clipboard owner to render its text");
+    }
+}
+
+/// How long to give the owner to render before going ahead without it.
+///
+/// Short, because the answer is all-or-nothing. An app that is free to render
+/// does it in single-digit milliseconds; an app that cannot — because its
+/// message loop is already blocked serving somebody else's read — will not
+/// manage it in any timeout worth waiting for. Measured against Fork with a
+/// clipboard-syncing tool running: 400 ms produced a timeout every single
+/// time. Waiting longer buys nothing and delays the fallback.
+const RENDER_TIMEOUT_MS: u32 = 150;
 
 /// A snapshot of every restorable clipboard format.
 pub struct ClipboardBackup {
@@ -614,6 +795,12 @@ impl ClipboardBackup {
     /// acquisitions could — and on a desktop with a clipboard manager running,
     /// did — win the first and lose the second.
     pub fn read_result_and_restore(&self) -> Option<String> {
+        // Before anyone takes the lock: if the app answered our copy key with a
+        // promise rather than with bytes, this is where that promise becomes
+        // bytes, cheaply. Doing it after opening the clipboard is what costs a
+        // second. See `coax_owner_to_render`.
+        coax_owner_to_render();
+
         // Read through OLE first, holding no lock. An app that renders its text
         // on demand may want the clipboard itself to do that, and holding it
         // while asking is what turns a read into a second-long standoff. See
@@ -647,8 +834,17 @@ impl ClipboardBackup {
             // Whatever is here is what we just provoked, so there is nothing to
             // check it against; put the user's data back over the top.
             if !self.formats.is_empty() {
+                // `EmptyClipboard` is not free. It sends `WM_DESTROYCLIPBOARD`
+                // to whichever app currently owns the clipboard and waits for
+                // it — the same round trip, to the same app, that makes
+                // delayed rendering slow. Timed separately so a slow restore is
+                // never again mistaken for a slow read.
+                let emptied = std::time::Instant::now();
                 // SAFETY: the clipboard is open and ours.
                 let _ = unsafe { EmptyClipboard() };
+                let empty_ms = emptied.elapsed().as_millis() as u64;
+
+                let writing = std::time::Instant::now();
                 for entry in &self.formats {
                     if entry.format == CF_ENHMETAFILE.0 as u32 {
                         restore_metafile(entry);
@@ -656,6 +852,12 @@ impl ClipboardBackup {
                         restore_global(entry);
                     }
                 }
+                tracing::debug!(
+                    empty_ms,
+                    write_ms = writing.elapsed().as_millis() as u64,
+                    formats = self.formats.len(),
+                    "restored the clipboard"
+                );
             }
             mark_ours();
             LOST_RESTORES.store(0, std::sync::atomic::Ordering::Relaxed);

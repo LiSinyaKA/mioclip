@@ -20,22 +20,37 @@
 //! standoff. This is the path WPF's `Clipboard.GetDataObject` takes, and the
 //! reason other selection tools do not have this problem.
 //!
-//! # Why a thread
+//! # Why a thread, and why it stays alive
 //!
 //! OLE requires the calling thread to be in a single-threaded apartment. The
 //! capture thread is already multi-threaded — `uiautomation` initialises it
-//! that way — and a thread's apartment cannot be changed once chosen. A short
-//! lived thread per read costs well under a millisecond, which is nothing
-//! beside the second it saves, and it keeps the apartment question local.
+//! that way — and a thread's apartment cannot be changed once chosen.
+//!
+//! The thread is created once and kept, rather than spawned per read, because
+//! reading the clipboard is a race. The instant the copying app lets go, every
+//! clipboard manager on the desktop is reaching for the same lock, and whoever
+//! gets there first decides what the wait costs everybody — measured here as
+//! the difference between 20 ms and 990 ms. Spawning a thread and initialising
+//! OLE before the first attempt is a few milliseconds of handicap in a contest
+//! settled in microseconds. A resident thread starts asking immediately.
+//!
+//! # This blocks
+//!
+//! Reading takes as long as the lock is held by whoever else wants it, which on
+//! a desktop running a clipboard-syncing tool is about a second. Never call it
+//! from a UI thread.
 
 use std::sync::mpsc;
 use std::time::Duration;
 
-use windows::Win32::Foundation::HGLOBAL;
+use windows::Win32::Foundation::{CLIPBRD_E_CANT_OPEN, HGLOBAL, HWND};
 use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::{
     CF_UNICODETEXT, OleGetClipboard, OleInitialize, OleUninitialize, ReleaseStgMedium,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
 };
 
 /// How long to wait for the OLE read before giving up on it.
@@ -45,20 +60,122 @@ use windows::Win32::System::Ole::{
 /// the capture thread indefinitely.
 const TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Read the clipboard as text without holding the Win32 clipboard lock.
+/// How long to keep asking for the clipboard when something else holds it.
+///
+/// `OleGetClipboard` takes the same global lock as `OpenClipboard` and fails
+/// outright when it is busy, with no retry of its own. Giving up on the first
+/// refusal throws away the fast path exactly when it is needed — a clipboard
+/// watcher holding the lock for a second is precisely the situation this
+/// module exists to get through.
+const BUSY_BUDGET: Duration = Duration::from_millis(1500);
+/// How long to spin rather than sleep while waiting for the lock.
+///
+/// The moment the writing app closes the clipboard is a race. Every clipboard
+/// manager on the desktop has just been woken by the same change and is
+/// reaching for the same lock, and whoever wins is the one that makes a
+/// delayed-rendering app render. If they do it the old way — holding the lock
+/// across the render — everybody behind them waits out that app's internal
+/// timeout, measured at ~970 ms. Losing the race by a millisecond therefore
+/// costs a second, and `sleep` cannot be trusted to a millisecond on Windows.
+/// Thirty milliseconds of one core is a cheap way to be there at the instant it
+/// frees; past that the contention is not a hand-off any more, and sleeping is
+/// the polite thing to do.
+const SPIN_FOR: Duration = Duration::from_millis(30);
+/// Cap on the holders named in the log line. The count is reported separately,
+/// so a pathological ping-pong is still visible without an unbounded list.
+const MAX_HOLDERS: usize = 6;
+/// A fetch slower than this is the owning app rendering, not a memory read.
+const SLOW_FETCH_MS: u64 = 50;
+
+/// How often the resident thread stops waiting for work to pump its messages.
+///
+/// `OleInitialize` creates hidden windows on the thread, and a window that
+/// never answers is a hazard to the whole desktop: a broadcast sent with
+/// `SendMessageTimeout` stalls its sender until it times out on us. Four
+/// wake-ups a second is nothing, and it keeps the apartment well-behaved
+/// without a message loop that would complicate the read itself.
+const PUMP_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Where a caller wants its answer sent.
+type Request = mpsc::Sender<Option<String>>;
+
+/// The resident reader's inbox, started on first use.
+///
+/// `None` once and for all if the thread could not be started or OLE is
+/// unavailable; the caller then falls back to the Win32 path, which is what it
+/// would have done anyway.
+fn reader() -> Option<&'static mpsc::Sender<Request>> {
+    static READER: std::sync::OnceLock<Option<mpsc::Sender<Request>>> = std::sync::OnceLock::new();
+    READER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<Request>();
+            std::thread::Builder::new()
+                .name("flyclip-ole-clipboard".into())
+                .spawn(move || run_reader(rx))
+                .ok()?;
+            Some(tx)
+        })
+        .as_ref()
+}
+
+/// Start the reader before anything needs it.
+///
+/// Worth doing at startup: the first read would otherwise pay for the thread
+/// and for `OleInitialize`, and the first read is just as much a race as every
+/// one after it.
+pub fn warm_up() {
+    reader();
+}
+
+/// The resident thread. Owns the apartment for the life of the process.
+fn run_reader(rx: mpsc::Receiver<Request>) {
+    // SAFETY: initialises OLE for this thread, which owns nothing else.
+    if let Err(e) = unsafe { OleInitialize(None) } {
+        tracing::debug!("OleInitialize failed: {e}");
+        return;
+    }
+
+    loop {
+        match rx.recv_timeout(PUMP_INTERVAL) {
+            // A failed send means the caller timed out and moved on; the result
+            // is simply dropped.
+            Ok(respond) => {
+                let _ = respond.send(with_ole());
+                pump();
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => pump(),
+            // Only when the sender is dropped, which is to say at exit.
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    // SAFETY: balances the successful OleInitialize above.
+    unsafe { OleUninitialize() };
+}
+
+/// Answer anything queued for this apartment's hidden windows.
+fn pump() {
+    let mut message = MSG::default();
+    // SAFETY: PeekMessageW fills the message and reports whether it did.
+    while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+        unsafe {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+/// Read the clipboard as text without going through the Win32 clipboard API.
 ///
 /// `None` means the OLE path did not work — no text on the clipboard, OLE
 /// unavailable, or the owner never answered. The caller should fall back.
 pub fn read_text() -> Option<String> {
+    let reader = reader()?;
     let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("flyclip-ole-clipboard".into())
-        .spawn(move || {
-            // A failed send means the receiver timed out and moved on; the
-            // result is simply dropped.
-            let _ = tx.send(read_on_this_thread());
-        })
-        .ok()?;
+    if reader.send(tx).is_err() {
+        tracing::warn!("the OLE clipboard thread is gone");
+        return None;
+    }
 
     match rx.recv_timeout(TIMEOUT) {
         Ok(text) => text,
@@ -69,28 +186,8 @@ pub fn read_text() -> Option<String> {
     }
 }
 
-/// The actual read. Must run on a thread of its own; see the module docs.
-fn read_on_this_thread() -> Option<String> {
-    // SAFETY: initialises OLE for this thread, which owns nothing else.
-    if let Err(e) = unsafe { OleInitialize(None) } {
-        tracing::debug!("OleInitialize failed: {e}");
-        return None;
-    }
-    let text = with_ole();
-    // SAFETY: balances the successful OleInitialize above.
-    unsafe { OleUninitialize() };
-    text
-}
-
 fn with_ole() -> Option<String> {
-    // SAFETY: returns the clipboard's data object, or an error.
-    let object: IDataObject = match unsafe { OleGetClipboard() } {
-        Ok(object) => object,
-        Err(e) => {
-            tracing::debug!("OleGetClipboard failed: {e}");
-            return None;
-        }
-    };
+    let object = clipboard_object()?;
 
     let format = FORMATETC {
         cfFormat: CF_UNICODETEXT.0,
@@ -102,13 +199,32 @@ fn with_ole() -> Option<String> {
 
     // SAFETY: a well-formed FORMATETC asking for the one format and medium we
     // know how to read. This is the call that makes the owner render.
+    //
+    // Timed separately from taking the data object above. The two are different
+    // problems wearing the same total: waiting for the object is queueing
+    // behind whoever holds the lock, whereas waiting here is the owning app
+    // rendering its text — possibly while blocked on somebody else's lock. A
+    // combined number cannot tell them apart, and guessing which one it was has
+    // already cost a round of debugging.
+    let fetch = std::time::Instant::now();
     let mut medium = match unsafe { object.GetData(&format) } {
         Ok(medium) => medium,
         Err(e) => {
-            tracing::debug!("IDataObject::GetData failed: {e}");
+            tracing::debug!(
+                waited_ms = fetch.elapsed().as_millis() as u64,
+                "IDataObject::GetData failed: {e}"
+            );
             return None;
         }
     };
+    let fetch_ms = fetch.elapsed().as_millis() as u64;
+    if fetch_ms > SLOW_FETCH_MS {
+        // Deliberately without naming a holder. By the time this returns the
+        // lock has been let go, so sampling it here reports whoever has it
+        // *now* — which is nobody, every time. A slow fetch is the owner
+        // rendering; who was blocking that render cannot be seen from here.
+        tracing::debug!(fetch_ms, "the data object was slow to hand over the text");
+    }
 
     // SAFETY: TYMED_HGLOBAL was the only medium requested, so the union holds
     // an HGLOBAL. Read before releasing.
@@ -117,6 +233,81 @@ fn with_ole() -> Option<String> {
     // SAFETY: frees the medium exactly once, on every path.
     unsafe { ReleaseStgMedium(&mut medium) };
     text
+}
+
+/// Take the clipboard's data object, waiting out whoever is holding the lock.
+///
+/// Every hand-off is recorded, in order. "The clipboard was busy" is not
+/// actionable on its own, and neither is a single name sampled once: one holder
+/// for the whole wait is a slow app, whereas a chain of them is a queue we
+/// joined too late. Those want opposite fixes, and telling them apart by
+/// guesswork has cost more time than anything else in this module.
+fn clipboard_object() -> Option<IDataObject> {
+    let started = std::time::Instant::now();
+    let mut attempt = 0u32;
+    let mut holder: Option<HWND> = None;
+    let mut chain: Vec<String> = Vec::new();
+    let mut handoffs = 0u32;
+
+    loop {
+        // SAFETY: returns the clipboard's data object, or an error.
+        match unsafe { OleGetClipboard() } {
+            Ok(object) => {
+                if handoffs > 0 {
+                    let waited_ms = started.elapsed().as_millis() as u64;
+                    tracing::debug!(
+                        waited_ms,
+                        attempts = attempt,
+                        handoffs,
+                        held_by = %chain.join(" then "),
+                        "clipboard was busy; got the data object on a retry"
+                    );
+                    // One program holding it the whole time is a different
+                    // problem from a queue of them, and only the first is
+                    // something the user can act on.
+                    if handoffs == 1 && let Some(holder) = chain.first() {
+                        super::clipboard::note_slow_holder(waited_ms, holder);
+                    }
+                }
+                return Some(object);
+            }
+            // The only failure worth waiting out: someone else has the lock.
+            Err(e) if e.code() == CLIPBRD_E_CANT_OPEN => {
+                // Asking for the window is a cheap call, so it happens on every
+                // attempt; resolving the process behind it is not, so that only
+                // happens when the lock actually changes hands.
+                let now = super::clipboard::holder_window();
+                if handoffs == 0 || now != holder {
+                    holder = now;
+                    handoffs += 1;
+                    if chain.len() < MAX_HOLDERS {
+                        chain.push(super::clipboard::holder_name());
+                    }
+                }
+
+                if started.elapsed() >= BUSY_BUDGET {
+                    tracing::debug!(
+                        waited_ms = started.elapsed().as_millis() as u64,
+                        attempts = attempt,
+                        handoffs,
+                        held_by = %chain.join(" then "),
+                        "gave up waiting for the clipboard data object"
+                    );
+                    return None;
+                }
+                if started.elapsed() < SPIN_FOR {
+                    std::thread::yield_now();
+                } else {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                attempt += 1;
+            }
+            Err(e) => {
+                tracing::debug!("OleGetClipboard failed: {e}");
+                return None;
+            }
+        }
+    }
 }
 
 /// Copy a NUL-terminated UTF-16 string out of a global memory block.
