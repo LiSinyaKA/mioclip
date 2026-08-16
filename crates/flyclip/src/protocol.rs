@@ -5,7 +5,6 @@
 //! `flyclip://install-extension` link in a browser, Windows executes or
 //! notifies FlyClip to download/install the extension.
 
-use std::fs;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ, RegCloseKey, RegCreateKeyExW,
     RegSetValueExW, REG_OPTION_NON_VOLATILE,
@@ -80,6 +79,15 @@ pub fn register() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// An incoming extension installation request from a `flyclip://install-extension` URL.
+#[derive(Clone, Debug)]
+pub struct InstallRequest {
+    pub name: String,
+    pub id: Option<String>,
+    pub url: Option<String>,
+    pub data: Option<String>,
+}
+
 /// Handles incoming `flyclip://` protocol URLs (e.g. `flyclip://install-extension?...`).
 pub fn handle_url(raw_url: &str) {
     let trimmed = raw_url.trim().trim_matches('"');
@@ -96,15 +104,18 @@ pub fn handle_url(raw_url: &str) {
     };
 
     if action == "install-extension" || action == "install" {
-        process_install_extension(query);
+        let req = parse_install_query(query);
+        crate::app::post(crate::app::Event::RequestInstall(req));
+    } else {
+        crate::app::post(crate::app::Event::Raise);
     }
 }
 
-fn process_install_extension(query: &str) {
+fn parse_install_query(query: &str) -> InstallRequest {
     let mut target_url: Option<String> = None;
     let mut raw_data: Option<String> = None;
     let mut ext_name: Option<String> = None;
-    let mut _ext_id: Option<String> = None;
+    let mut ext_id: Option<String> = None;
 
     for pair in query.split('&') {
         let (k, v) = match pair.split_once('=') {
@@ -116,58 +127,16 @@ fn process_install_extension(query: &str) {
             "url" => target_url = Some(v),
             "data" => raw_data = Some(v),
             "name" => ext_name = Some(v),
-            "id" => _ext_id = Some(v),
+            "id" => ext_id = Some(v),
             _ => {}
         }
     }
 
-    let ext_dir = match crate::settings::config_dir() {
-        Some(dir) => dir.join("extensions"),
-        None => return,
-    };
-
-    let _ = fs::create_dir_all(&ext_dir);
-
-    // Case 1: Download from remote URL package (.flyclipextz)
-    if let Some(url) = target_url {
-        let name = ext_name.clone().unwrap_or_else(|| "Extension".into());
-        let filename = format!("{name}.flyclipextz");
-        let dest = ext_dir.join(&filename);
-        let dest_str = dest.display().to_string();
-        tracing::info!("downloading extension package from {url} to {dest_str}");
-
-        std::thread::spawn(move || {
-            let output = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-Command", &format!("Invoke-WebRequest -Uri '{url}' -OutFile '{dest_str}'")])
-                .output();
-
-            match output {
-                Ok(res) if res.status.success() => {
-                    tracing::info!("extension package downloaded and installed successfully: {dest_str}");
-                }
-                Ok(res) => {
-                    tracing::error!("failed to download package: {}", String::from_utf8_lossy(&res.stderr));
-                }
-                Err(e) => {
-                    tracing::error!("failed to invoke download: {e}");
-                }
-            }
-        });
-        return;
-    }
-
-    // Case 2: Direct raw snippet data
-    if let Some(content) = raw_data {
-        let name = ext_name.unwrap_or_else(|| "SnippetExtension".into());
-        let folder = ext_dir.join(format!("{name}.flyclipext"));
-        let _ = fs::create_dir_all(&folder);
-        let config_file = folder.join("Config.yaml");
-
-        if let Err(e) = fs::write(&config_file, content) {
-            tracing::error!("could not save extension snippet to {}: {e}", config_file.display());
-        } else {
-            tracing::info!("extension snippet installed successfully at {}", config_file.display());
-        }
+    InstallRequest {
+        name: ext_name.unwrap_or_else(|| "Extension".into()),
+        id: ext_id,
+        url: target_url,
+        data: raw_data,
     }
 }
 

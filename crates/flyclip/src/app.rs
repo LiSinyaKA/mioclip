@@ -60,6 +60,7 @@ pub struct AppFrame {
     /// The extension list as the settings window shows it: built-ins first,
     /// then the installed ones, both ordered by the user's saved order.
     extensions: Vec<ExtensionEntry>,
+    pending_install: Option<crate::protocol::InstallRequest>,
 }
 
 /// Wrap a frame method as a settings-window callback: upgrade the weak
@@ -100,6 +101,8 @@ pub enum Event {
     Command(Command),
     /// A second instance asked for the window.
     Raise,
+    /// A request to install an extension via URL scheme.
+    RequestInstall(crate::protocol::InstallRequest),
     /// The passive-mode hotkey was pressed.
     Hotkey,
     /// Ctrl+C in the debug console.
@@ -163,6 +166,7 @@ pub fn build(cx: &mut App, settings: Settings, shared: Arc<Shared>) -> anyhow::R
         settings,
         shared,
         extensions,
+        pending_install: None,
     });
 
     // Bar clicks run on this thread's state; wire the handler now that the
@@ -267,6 +271,7 @@ impl AppFrame {
             Event::Show(selection) => self.show_bar(&selection, cx),
             Event::Command(command) => self.command(command, cx),
             Event::Raise => self.show_main(cx),
+            Event::RequestInstall(req) => self.show_install_dialog(req, cx),
             Event::Hotkey => self.shared.request_hotkey_capture(),
             Event::Quit => cx.quit(),
         }
@@ -492,6 +497,12 @@ impl AppFrame {
                             });
                         }
                     }),
+                    confirm_install: Box::new(reenter(weak.clone(), |frame, cx| {
+                        frame.confirm_install(cx)
+                    })),
+                    cancel_install: Box::new(reenter(weak.clone(), |frame, cx| {
+                        frame.cancel_install(cx)
+                    })),
                 },
             )
         });
@@ -521,6 +532,101 @@ impl AppFrame {
         };
         self.settings_id = Some(handle.window_id());
         self.settings_window = Some(handle);
+    }
+
+    fn show_install_dialog(&mut self, req: crate::protocol::InstallRequest, cx: &mut gpui::Context<AppFrame>) {
+        self.pending_install = Some(req.clone());
+        self.show_main(cx);
+
+        let is_snippet = req.data.is_some();
+        let source_desc = if req.url.is_some() {
+            "官方在线扩展包 (.flyclipextz)".to_string()
+        } else {
+            "内联 YAML 代码片段".to_string()
+        };
+
+        if let Some(handle) = self.settings_window.as_ref() {
+            let _ = handle.update(cx, |view, window, cx| {
+                view.set_install_dialog(
+                    Some(flyclip_ui::InstallDialog {
+                        name: req.name.clone(),
+                        id: req.id.clone(),
+                        source: source_desc,
+                        is_snippet,
+                    }),
+                    cx,
+                );
+                window.activate_window();
+            });
+        }
+    }
+
+    fn confirm_install(&mut self, cx: &mut gpui::Context<AppFrame>) {
+        let Some(req) = self.pending_install.take() else {
+            return;
+        };
+
+        let Some(ext_dir) = settings::extensions_dir() else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(&ext_dir);
+
+        if let Some(url) = req.url {
+            let filename = format!("{}.flyclipextz", req.name);
+            let dest = ext_dir.join(&filename);
+            let dest_str = dest.display().to_string();
+            tracing::info!("downloading extension package from {url} to {dest_str}");
+
+            let output = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &format!("Invoke-WebRequest -Uri '{url}' -OutFile '{dest_str}'")])
+                .output();
+
+            match output {
+                Ok(res) if res.status.success() => {
+                    tracing::info!("extension package downloaded successfully: {dest_str}");
+                }
+                Ok(res) => {
+                    tracing::error!("download error: {}", String::from_utf8_lossy(&res.stderr));
+                }
+                Err(e) => {
+                    tracing::error!("download invoke failed: {e}");
+                }
+            }
+        } else if let Some(content) = req.data {
+            let folder = ext_dir.join(format!("{}.flyclipext", req.name));
+            let _ = std::fs::create_dir_all(&folder);
+            let config_file = folder.join("Config.yaml");
+            if let Err(e) = std::fs::write(&config_file, content) {
+                tracing::error!("could not write snippet to {}: {e}", config_file.display());
+            } else {
+                tracing::info!("extension snippet installed successfully at {}", config_file.display());
+            }
+        }
+
+        // Reload all extensions into runtime and UI
+        let (extensions, actions) = load_all(&self.settings);
+        let options = flatten_options(&extensions, &self.settings.extension_options);
+        self.extensions = extensions;
+        self.actions = Arc::new(actions);
+        self.options = Arc::new(options);
+
+        if let Some(handle) = self.settings_window.as_ref() {
+            let _ = handle.update(cx, |view, window, cx| {
+                view.set_install_dialog(None, cx);
+                view.set_page(flyclip_ui::Page::Extensions, cx);
+                self.publish(view, cx);
+                window.activate_window();
+            });
+        }
+    }
+
+    fn cancel_install(&mut self, cx: &mut gpui::Context<AppFrame>) {
+        self.pending_install = None;
+        if let Some(handle) = self.settings_window.as_ref() {
+            let _ = handle.update(cx, |view, _, cx| {
+                view.set_install_dialog(None, cx);
+            });
+        }
     }
 
     fn set_auto_trigger(&mut self, enabled: bool, cx: &mut gpui::Context<AppFrame>) {

@@ -67,6 +67,15 @@ pub enum OptionFieldKind {
 
 type Callback = Box<dyn Fn(&mut App) + 'static>;
 
+/// An extension install request to present as an interactive confirmation dialog.
+#[derive(Clone, Debug)]
+pub struct InstallDialog {
+    pub name: String,
+    pub id: Option<String>,
+    pub source: String,
+    pub is_snippet: bool,
+}
+
 pub struct SettingsView {
     pub version: SharedString,
     pub auto_trigger: bool,
@@ -79,6 +88,7 @@ pub struct SettingsView {
     pub bar_offset: i32,
     pub action_count: usize,
     pub extensions: Vec<ExtensionRow>,
+    pub install_dialog: Option<InstallDialog>,
     page: Page,
     on_toggle_auto: Callback,
     on_toggle_fallback: Callback,
@@ -89,6 +99,8 @@ pub struct SettingsView {
     /// Move extension `index` by `delta` slots (−1 up, +1 down).
     on_move_extension: Box<dyn Fn(usize, i32, &mut App) + 'static>,
     on_set_option: Box<dyn Fn(usize, String, String, &mut App) + 'static>,
+    on_confirm_install: Callback,
+    on_cancel_install: Callback,
     /// The row whose options panel is open, if any.
     expanded_options: Option<usize>,
     /// Text inputs already subscribed for changes — one subscription per
@@ -107,6 +119,8 @@ pub struct SettingsCallbacks {
     pub move_extension: Box<dyn Fn(usize, i32, &mut App) + 'static>,
     /// Set extension `index`'s option `id` to `value`.
     pub set_option: Box<dyn Fn(usize, String, String, &mut App) + 'static>,
+    pub confirm_install: Callback,
+    pub cancel_install: Callback,
 }
 
 impl SettingsView {
@@ -123,6 +137,7 @@ impl SettingsView {
             bar_offset: 0,
             action_count: 0,
             extensions: Vec::new(),
+            install_dialog: None,
             page: Page::Overview,
             on_toggle_auto: callbacks.toggle_auto,
             on_toggle_fallback: callbacks.toggle_fallback,
@@ -132,9 +147,16 @@ impl SettingsView {
             on_toggle_extension: callbacks.toggle_extension,
             on_move_extension: callbacks.move_extension,
             on_set_option: callbacks.set_option,
+            on_confirm_install: callbacks.confirm_install,
+            on_cancel_install: callbacks.cancel_install,
             expanded_options: None,
             subscribed_text: std::collections::HashSet::new(),
         }
+    }
+
+    pub fn set_install_dialog(&mut self, dialog: Option<InstallDialog>, cx: &mut Context<Self>) {
+        self.install_dialog = dialog;
+        cx.notify();
     }
 
     pub fn page(&self) -> Page {
@@ -149,17 +171,13 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let base = div()
             .size_full()
             .flex()
             .bg(BG)
             .text_color(TEXT)
             .child(self.sidebar(cx))
             .child(
-                // Scrollable rather than clipped: the extension list grows
-                // past the window as soon as a few packages are installed.
-                // The id is what makes the wheel scrollable — overflow alone
-                // only clips.
                 div()
                     .id("page-scroll")
                     .flex_1()
@@ -168,6 +186,156 @@ impl Render for SettingsView {
                     .overflow_y_scroll()
                     .p(px(28.0))
                     .child(self.content(window, cx)),
+            );
+
+        if let Some(dialog) = self.install_dialog.clone() {
+            div()
+                .relative()
+                .size_full()
+                .child(base)
+                .child(self.install_dialog_overlay(&dialog, cx))
+        } else {
+            div().size_full().child(base)
+        }
+    }
+}
+
+impl SettingsView {
+    fn install_dialog_overlay(&self, dialog: &InstallDialog, cx: &Context<Self>) -> impl IntoElement {
+        let name = dialog.name.clone();
+        let id_label = dialog.id.clone().unwrap_or_else(|| "未指定唯一标识".to_string());
+        let source_label = dialog.source.clone();
+        let is_snippet = dialog.is_snippet;
+
+        div()
+            .absolute()
+            .inset_0()
+            .bg(rgba_const(0x0a0b0daa))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(460.0))
+                    .bg(CARD)
+                    .border_1()
+                    .border_color(CARD_BORDER)
+                    .rounded(px(16.0))
+                    .p(px(24.0))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .size(px(42.0))
+                                    .rounded(px(10.0))
+                                    .bg(rgba_const(0x4c7dff22))
+                                    .border_1()
+                                    .border_color(ACCENT)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(svg().path("icons/grid.svg").size(px(20.0)).text_color(ACCENT))
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().text_size(px(16.0)).font_weight(gpui::FontWeight::BOLD).child("安装扩展确认"))
+                                    .child(div().text_size(px(12.0)).text_color(SECONDARY).child("检测到来自浏览器的扩展一键安装请求"))
+                            )
+                    )
+                    .child(
+                        div()
+                            .p(px(14.0))
+                            .bg(rgba_const(0x1a1b20ff))
+                            .border_1()
+                            .border_color(rgba_const(0x2d303aff))
+                            .rounded(px(10.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .text_size(px(13.0))
+                                    .child(div().text_color(MUTED).child("扩展名称"))
+                                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(TEXT).child(name))
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .text_size(px(12.0))
+                                    .child(div().text_color(MUTED).child("扩展 ID"))
+                                    .child(div().text_color(SECONDARY).child(id_label))
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .text_size(px(12.0))
+                                    .child(div().text_color(MUTED).child("安装来源"))
+                                    .child(div().text_color(ACCENT).child(source_label))
+                            )
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(SECONDARY)
+                            .child(if is_snippet {
+                                "确认后将把该扩展写入本地扩展目录，并在划词工具栏中即时生效。"
+                            } else {
+                                "确认后将从官方源下载最新包并自动配置更新源，在划词工具栏中即时生效。"
+                            })
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(10.0))
+                            .pt(px(6.0))
+                            .child(
+                                div()
+                                    .id("cancel-install-btn")
+                                    .px(px(16.0))
+                                    .py(px(8.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgba_const(0x2a2c35ff))
+                                    .hover(|s| s.bg(rgba_const(0x353844ff)))
+                                    .text_size(px(13.0))
+                                    .text_color(TEXT)
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                        (this.on_cancel_install)(cx);
+                                    }))
+                                    .child("取消")
+                            )
+                            .child(
+                                div()
+                                    .id("confirm-install-btn")
+                                    .px(px(18.0))
+                                    .py(px(8.0))
+                                    .rounded(px(8.0))
+                                    .bg(ACCENT)
+                                    .hover(|s| s.bg(rgba_const(0x5c8affff)))
+                                    .text_size(px(13.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgba_const(0xffffffff))
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                        (this.on_confirm_install)(cx);
+                                    }))
+                                    .child("确认安装")
+                            )
+                    )
             )
     }
 }
