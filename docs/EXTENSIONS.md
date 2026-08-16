@@ -209,3 +209,31 @@ actions:
 | `flyclip.fetch(url, options)` | `Async Function` | 原生异步 HTTP 网络请求，返回类似 Web Fetch 的 Response 对象 |
 | `flyclip.clipboard.read()` | `Async Function` | 读取当前剪贴板纯文本内容 |
 | `flyclip.clipboard.write(text)` | `Async Function` | 将文本写入系统剪贴板 |
+
+---
+
+## 🔗 URL Scheme (`flyclip://`) 一键安装与在线更新规范
+
+为了免去用户手动复制保存配置文件的繁琐步骤，并支持后续版本检测与无感自动更新，FlyClip 注册了系统级自定义协议 `flyclip://`：
+
+### 1. 远程在线 URL 安装（自动绑定更新源）
+
+```
+flyclip://install-extension?url=<ENCODED_URL>&id=<EXT_ID>&name=<EXT_NAME>
+```
+
+- **参数**：
+  - `url`：远程 `.flyclipextz` 压缩包或 `Config.yaml` 地址（如 `https://flyclip-app.github.io/downloads/extensions/GoogleTranslate.flyclipextz`）。
+  - `id`：扩展唯一标识符（如 `com.flyclip.extension.google-translate`）。
+  - `name`：扩展显示名称。
+- **行为**：FlyClip 客户端在后台下载并解压注册扩展，同时在 `settings.json` 中将该 `url` 记录为该扩展的 `update_source`。后续在偏好设置中点击「检查更新」时，客户端会自动对比远程最新版本并支持一键升级！
+
+### 2. 内联代码 Snippet 直接载入
+
+```
+flyclip://install-extension?name=<NAME>&data=<ENCODED_YAML_SNIPPET>
+```
+
+- **参数**：
+  - `data`：经过 URL Percent-Encoding 编码的以 `# flyclip` 开头的完整 YAML / JSON 配置内容。
+- **行为**：客户端接收到协议呼起后直接在内存中解析并写入用户扩展目录，无需经过系统剪贴板或下载文件。
