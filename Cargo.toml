@@ -21,6 +21,14 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+# GPUI community edition, pinned to a commit like navop does. The crates.io
+# `gpui-ce` publish does not include `gpui_platform`, which is the entry point
+# for `application()`, so the git source is the usable one.
+gpui = { git = "https://github.com/gpui-ce/gpui-ce", rev = "c738623ffbcec2aeddc44a645cc6b74646d5cf97" }
+gpui_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "c738623ffbcec2aeddc44a645cc6b74646d5cf97" }
+gpui_elements = { git = "https://github.com/gpui-ce/gpui-ce", rev = "c738623ffbcec2aeddc44a645cc6b74646d5cf97" }
+async-channel = "2"
+
 [profile.release]
 opt-level = "z"
 lto = "fat"

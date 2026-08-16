@@ -19,5 +19,5 @@ pub use model::{
 };
 pub use registry::{ExtensionEntry, ExtensionState};
 pub use requirement::{Requirement, Requirements};
-pub use runtime::{compile_action, compile_extension, Compiled, CompiledAction, CompiledKind};
+pub use runtime::{compile_action, compile_extension, compile_extension_in, Compiled, CompiledAction, CompiledKind};
 pub use url::UrlFlags;

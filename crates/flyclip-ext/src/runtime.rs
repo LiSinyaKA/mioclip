@@ -29,6 +29,10 @@ pub struct CompiledAction {
     pub after: Option<Step>,
     pub stay_visible: bool,
     pub restore_pasteboard: bool,
+    /// The package directory the action's config came from. Script *file*
+    /// references resolve against it at run time; `None` for built-ins, whose
+    /// scripts are flyclip's own.
+    pub base: Option<std::path::PathBuf>,
 }
 
 /// Executable action kinds currently supported by the runtime.
@@ -88,11 +92,22 @@ pub struct Compiled {
 }
 
 /// Compile every action, preserving order and title.
+///
+/// For packages use [`compile_extension_in`], so `script file` references can
+/// be resolved against the package root at run time.
 pub fn compile_extension(extension: &Extension) -> Result<Compiled, CompileError> {
+    compile_extension_in(extension, None)
+}
+
+/// [`compile_extension`], anchored at a package directory.
+pub fn compile_extension_in(
+    extension: &Extension,
+    base: Option<&std::path::Path>,
+) -> Result<Compiled, CompileError> {
     let mut actions = Vec::with_capacity(extension.actions.len());
     let mut warnings = Vec::new();
     for action in &extension.actions {
-        let (compiled, mut w) = compile_action(action)?;
+        let (compiled, mut w) = compile_action_in(action, base)?;
         actions.push(compiled);
         warnings.append(&mut w);
     }
@@ -100,6 +115,13 @@ pub fn compile_extension(extension: &Extension) -> Result<Compiled, CompileError
 }
 
 pub fn compile_action(action: &Action) -> Result<(CompiledAction, Vec<String>), CompileError> {
+    compile_action_in(action, None)
+}
+
+fn compile_action_in(
+    action: &Action,
+    base: Option<&std::path::Path>,
+) -> Result<(CompiledAction, Vec<String>), CompileError> {
     let title = action
         .title
         .clone()
@@ -163,6 +185,7 @@ pub fn compile_action(action: &Action) -> Result<(CompiledAction, Vec<String>), 
             after: action.after,
             stay_visible: action.stay_visible,
             restore_pasteboard: action.restore_pasteboard,
+            base: base.map(std::path::Path::to_path_buf),
         },
         warnings,
     ))

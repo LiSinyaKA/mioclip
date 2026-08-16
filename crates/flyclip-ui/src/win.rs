@@ -1,33 +1,38 @@
-//! Win32 window behaviour that Slint does not expose.
+//! Win32 window behaviour that GPUI does not expose.
 //!
-//! Slint gives us `no-frame` and `always-on-top` declaratively, but not "never
-//! take focus" — and that one is non-negotiable for an action bar. Activating
-//! the bar would deselect the text in the source app, which is the whole thing
-//! the bar exists to act on.
+//! GPUI gives us the borderless, transparent, topmost popup declaratively, but
+//! not "never take focus" — and that one is non-negotiable for an action bar.
+//! Activating the bar would deselect the text in the source app, which is the
+//! whole thing the bar exists to act on.
 //!
-//! So we reach through the raw window handle and set the extended styles
-//! ourselves. This layer has to exist regardless of UI toolkit.
-
-use std::ffi::c_void;
+//! It also has no notion of hiding a window without destroying it: closing a
+//! GPUI window drops it from the app. The bar is created once and then shown
+//! and hidden purely through Win32, which GPUI's Windows backend tolerates
+//! because it tracks state through the ordinary window messages.
+//!
+//! So we reach through the raw window handle and drive the styles ourselves.
+//! This layer has to exist regardless of UI toolkit.
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_NCRENDERING_POLICY, DwmSetWindowAttribute};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST,
-    IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
-/// Extract the native handle from a Slint window.
-///
-/// Returns `None` before the window is first shown — the backend has no native
-/// window to hand out until then.
-pub fn hwnd_of(window: &slint::Window) -> Option<HWND> {
-    let handle = window.window_handle();
-    let handle = handle.window_handle().ok()?;
+/// Extract the native handle from a GPUI window.
+pub fn hwnd_of(window: &gpui::Window) -> Option<HWND> {
+    // Explicit trait call: `Window` also has an inherent `window_handle()`
+    // returning GPUI's own id-based handle, which would otherwise win method
+    // resolution and mislead.
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return None;
+    };
     match handle.as_raw() {
-        RawWindowHandle::Win32(w) => Some(HWND(w.hwnd.get() as *mut c_void)),
+        RawWindowHandle::Win32(w) => Some(HWND(w.hwnd.get() as *mut _)),
         other => {
             tracing::error!("unexpected window handle variant on Windows: {other:?}");
             None
@@ -49,6 +54,50 @@ pub fn make_non_activating(hwnd: HWND) {
     let current = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
     let wanted = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST).0 as isize;
     unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, current | wanted) };
+    suppress_border(hwnd);
+    suppress_shadow(hwnd);
+}
+
+/// Stop DWM drawing its own non-client rendering around the window.
+///
+/// Windows 11 outlines every top-level window in a one-pixel system *border*
+/// and lays a soft rectangular *shadow* behind it — a square frame around our
+/// rounded bar, twice over. Disabling non-client rendering removes both in
+/// one call; older Windows ignores the call harmlessly.
+pub fn suppress_shadow(hwnd: HWND) {
+    // DWMWA_NCRENDERING_POLICY = 1, DWMNCRP_DISABLED = 2.
+    let policy: u32 = 2;
+    // SAFETY: passes the attribute and a pointer to one u32 by value.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            &policy as *const u32 as *const _,
+            size_of::<u32>() as u32,
+        )
+    };
+}
+
+/// Ask DWM not to draw its own border around the window.
+///
+/// Windows 11 outlines every top-level window in a one-pixel system frame —
+/// a *square* frame, which reads as a stray rectangle around our rounded
+/// pill. `DWMWA_COLOR_NONE` turns it off; older Windows ignores the call
+/// harmlessly (the attribute does not exist there).
+pub fn suppress_border(hwnd: HWND) {
+    // `DWMWA_COLOR_NONE` as a plain COLORRF value: the windows crate only
+    // ships the constant name, not the value, for this attribute.
+    const COLOR_NONE: u32 = 0xFFFF_FFFE;
+    let none = COLOR_NONE;
+    // SAFETY: passes the attribute and a pointer to one COLORREF by value.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &none as *const u32 as *const _,
+            size_of::<u32>() as u32,
+        )
+    };
 }
 
 /// Read back a window's extended styles, for verifying the above took effect.
@@ -76,10 +125,8 @@ pub fn show_without_activating(hwnd: HWND) {
 
 /// Hide a window at the Win32 level.
 ///
-/// Deliberately not Slint's `hide()`: that closes the window as far as the
-/// toolkit is concerned, which both destroys the extended styles we applied and
-/// ends the event loop once the last window goes. The bar is created once and
-/// then shown and hidden purely through Win32 for the rest of its life.
+/// Deliberately not a GPUI close: that destroys the window and everything
+/// attached to it. The bar lives once and is only ever hidden here.
 pub fn hide_native(hwnd: HWND) {
     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
 }

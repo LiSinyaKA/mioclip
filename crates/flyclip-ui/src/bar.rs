@@ -1,7 +1,14 @@
 //! The action bar window: placement, showing, hiding.
+//!
+//! The GPUI window is created once, off screen, and thereafter moved, shown and
+//! hidden purely through Win32 — GPUI closes are final, and creation is both
+//! too slow and too flashy to repeat per selection.
 
 use flyclip_core::{Anchor, Place, Point, Rect};
-use slint::ComponentHandle;
+use gpui::{
+    App, Size, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point,
+    prelude::*, px, size,
+};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -12,29 +19,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::win;
-use crate::{ActionBar, ActionItem};
+use crate::bar_view::{BarEntry, BarView, BAR_H};
 
 /// Reference DPI. Windows expresses scaling relative to this.
 const BASE_DPI: u32 = 96;
 
-/// Bar geometry in logical pixels, mirroring ui/bar.slint.
-const BAR_HEIGHT: f32 = 30.0;
-const PADDING: f32 = 3.0;
-const SPACING: f32 = 2.0;
-
-/// Approximate rendered width of one button.
-///
-/// A rough measure on purpose: it only has to be close enough to place the bar
-/// before Slint has laid anything out. CJK glyphs are counted double because
-/// they are close to square at this size, and under-counting them would clip
-/// the last button.
-fn button_width(label: &str) -> f32 {
-    let units: f32 = label
-        .chars()
-        .map(|c| if (c as u32) > 0x2E80 { 2.0 } else { 1.0 })
-        .sum();
-    units * 7.0 + 20.0
-}
+/// Where the window waits between selections, so the creation frame is never
+/// seen on any monitor.
+const OFFSCREEN: gpui::Bounds<gpui::Pixels> = gpui::Bounds {
+    origin: point(px(-32000.0), px(-32000.0)),
+    size: size(px(240.0), px(BAR_H)),
+};
 
 /// Compute the bar's physical top-left corner.
 ///
@@ -125,71 +120,96 @@ pub fn monitor_near(point: Point) -> Option<(Rect, u32)> {
 }
 
 /// A non-activating floating bar.
-///
-/// The native window is created once, up front, and thereafter shown and hidden
-/// purely through Win32. Slint's own `show`/`hide` are avoided after that point
-/// for two reasons found empirically: `show` resets the extended styles that
-/// make the bar non-activating, and `hide` on the last window ends the event
-/// loop.
 pub struct Bar {
-    ui: ActionBar,
-    hwnd: Option<HWND>,
+    handle: gpui::WindowHandle<BarView>,
+    view: gpui::Entity<BarView>,
+    hwnd: HWND,
     /// The logical size [`set_actions`](Self::set_actions) last asked for.
     ///
-    /// Held here because Slint applies a resize on its next layout pass, which
-    /// has not happened yet when the bar is placed in the same callback.
-    /// Reading the size back from the window at that point returns whatever it
-    /// was before — observed as 10x10 against a real window of 255x38, which
-    /// placed the bar as if it were tiny.
-    size: std::cell::Cell<(f32, f32)>,
+    /// Held here because the physical placement in [`show_at`] needs the size
+    /// the *next* frame will have, and reading it back from the window can
+    /// only ever return the previous one.
+    logical_size: (f32, f32),
+    /// The rectangle the bar last occupied, physical: origin and size as
+    /// placed by `SetWindowPos`. The tooltip hangs off this.
+    placed: (i32, i32, i32, i32),
 }
 
 impl Bar {
-    pub fn new() -> anyhow::Result<Self> {
+    /// Create the window, parked off screen and hidden.
+    ///
+    /// `show: true` at creation is deliberate: GPUI only starts rendering a
+    /// window it believes is shown, and the bar must be ready to appear with
+    /// its content already drawn. The window is then hidden at the Win32
+    /// level, which GPUI never hears about.
+    pub fn open(cx: &mut App) -> anyhow::Result<Self> {
+        let view = cx.new(|_| BarView::new());
+
+        let handle = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(OFFSCREEN)),
+                window_background: WindowBackgroundAppearance::Transparent,
+                titlebar: None,
+                focus: false,
+                show: true,
+                kind: WindowKind::PopUp,
+                is_movable: false,
+                ..Default::default()
+            },
+            {
+                let view = view.clone();
+                move |window, _cx| {
+                    let hwnd = win::hwnd_of(window)
+                        .ok_or_else(|| anyhow::anyhow!("GPUI window has no native handle"))
+                        .expect("the native window exists during the build callback");
+                    win::make_non_activating(hwnd);
+                    win::park_offscreen(hwnd);
+                    win::hide_native(hwnd);
+                    view.clone()
+                }
+            },
+        )?;
+
+        let hwnd = handle
+            .update(cx, |_, window, _| win::hwnd_of(window).expect("native handle"))?;
         Ok(Self {
-            ui: ActionBar::new()?,
-            hwnd: None,
-            size: std::cell::Cell::new((48.0, BAR_HEIGHT)),
+            handle,
+            view,
+            hwnd,
+            logical_size: (240.0, BAR_H),
+            placed: (-32000, -32000, 240, 40),
         })
     }
 
-    pub fn ui(&self) -> &ActionBar {
-        &self.ui
+    pub fn view(&self) -> &gpui::Entity<BarView> {
+        &self.view
     }
 
-    pub fn hwnd(&self) -> Option<HWND> {
+    pub fn hwnd(&self) -> HWND {
         self.hwnd
     }
 
-    /// Create and configure the native window.
-    ///
-    /// Must run from inside the event loop — Slint has no native window before
-    /// then — and should happen at startup, while the user is not selecting
-    /// anything, since the toolkit briefly activates the window on creation.
-    pub fn realize(&mut self) -> anyhow::Result<()> {
-        if self.hwnd.is_some() {
-            return Ok(());
-        }
+    /// The rectangle the bar last occupied on screen, physical pixels.
+    pub fn placed_rect(&self) -> (i32, i32, i32, i32) {
+        self.placed
+    }
 
-        self.ui.show()?;
-        let hwnd = win::hwnd_of(self.ui.window())
-            .ok_or_else(|| anyhow::anyhow!("Slint window has no native handle"))?;
-
-        win::make_non_activating(hwnd);
-        // Park before hiding so the creation frame is painted off every
-        // monitor rather than flashing wherever the toolkit chose to put it.
-        win::park_offscreen(hwnd);
-        win::hide_native(hwnd);
-
-        self.hwnd = Some(hwnd);
-        Ok(())
+    /// Replace the buttons and resize the window to fit them.
+    pub fn set_actions(&mut self, entries: Vec<BarEntry>, cx: &mut App) {
+        let width = crate::bar_view::estimate_width(&entries);
+        let logical = Size {
+            width: px(width),
+            height: px(BAR_H),
+        };
+        self.logical_size = (width, BAR_H);
+        let _ = self.handle.update(cx, |view, window, cx| {
+            view.set_entries(entries, cx);
+            window.resize(logical);
+        });
     }
 
     /// Position and show the bar, without disturbing the foreground window.
-    pub fn show_at(&mut self, anchor: Anchor) -> anyhow::Result<()> {
-        self.realize()?;
-        let hwnd = self.hwnd.expect("realize sets the handle");
-
+    pub fn show_at(&mut self, anchor: Anchor) {
         // Which monitor the bar belongs to is decided by the selection, so
         // sample the band's own middle rather than either edge.
         let on = Point::new(anchor.x, (anchor.avoid_top + anchor.avoid_bottom) / 2);
@@ -220,7 +240,7 @@ impl Bar {
 
         let _ = unsafe {
             SetWindowPos(
-                hwnd,
+                self.hwnd,
                 Some(HWND_TOPMOST),
                 pos.x,
                 pos.y,
@@ -229,54 +249,24 @@ impl Bar {
                 SWP_NOSIZE | SWP_NOACTIVATE,
             )
         };
-        win::show_without_activating(hwnd);
+        self.placed = (pos.x, pos.y, size.0, size.1);
+        win::show_without_activating(self.hwnd);
 
         // Read back rather than trust the calls above. A window can be at the
         // right coordinates, styled correctly, and still not on screen — zero
         // sized, clipped to another monitor, or never actually shown. Only the
         // system's own answer settles it.
-        let (rect, visible, styles) = win::describe(hwnd);
+        let (rect, visible, styles) = win::describe(self.hwnd);
         tracing::debug!(
             visible,
             rect = ?rect,
             topmost = styles.contains("topmost"),
             "bar window as the system sees it"
         );
-        Ok(())
     }
 
     pub fn hide(&self) {
-        if let Some(hwnd) = self.hwnd {
-            win::hide_native(hwnd);
-        }
-    }
-
-    /// Replace the buttons and resize the window to fit them.
-    pub fn set_actions(&self, labels: &[String]) {
-        let items: Vec<ActionItem> = labels
-            .iter()
-            .map(|label| ActionItem {
-                label: label.as_str().into(),
-            })
-            .collect();
-        self.ui
-            .set_items(slint::ModelRc::new(slint::VecModel::from(items)));
-
-        // Slint lays out on the next frame, so the window is sized here from
-        // the same content rather than read back afterwards — show_at needs a
-        // size immediately, and a stale one would misplace the bar.
-        let width: f32 = (labels.iter().map(|l| button_width(l)).sum::<f32>()
-            + PADDING * 2.0
-            + SPACING * labels.len().saturating_sub(1) as f32)
-            .max(48.0);
-        self.size.set((width, BAR_HEIGHT));
-        self.ui
-            .window()
-            .set_size(slint::LogicalSize::new(width, BAR_HEIGHT));
-    }
-
-    pub fn on_activated(&self, handler: impl Fn(i32) + 'static) {
-        self.ui.on_activated(handler);
+        win::hide_native(self.hwnd);
     }
 
     /// The bar's size in physical pixels on a monitor of the given DPI.
@@ -285,7 +275,7 @@ impl Bar {
     /// the scaling is per-monitor, and the caller supplies it for the monitor
     /// the bar is about to appear on.
     fn physical_size(&self, dpi: u32) -> (i32, i32) {
-        let (width, height) = self.size.get();
+        let (width, height) = self.logical_size;
         let scale = dpi as f32 / BASE_DPI as f32;
         (
             (width * scale).round() as i32,

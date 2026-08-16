@@ -6,7 +6,7 @@
 //! window never has to reach across a thread boundary to take effect.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
@@ -26,6 +26,11 @@ pub struct Shared {
     /// Whether a mouse gesture pops the bar by itself.
     pub auto_trigger: AtomicBool,
     pub clipboard_fallback: AtomicBool,
+    /// Whether holding the button still pops a paste-flavoured bar. Part of
+    /// the auto family: it, too, requires `auto_trigger`.
+    pub hold_trigger: AtomicBool,
+    /// How long the button must be held still, in milliseconds.
+    pub hold_ms: AtomicU32,
     /// Raised by the hotkey handler on the UI thread, cleared here.
     pub hotkey_requested: AtomicBool,
     /// The action bar's own window, published once it exists.
@@ -38,10 +43,17 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(auto_trigger: bool, clipboard_fallback: bool) -> Arc<Self> {
+    pub fn new(
+        auto_trigger: bool,
+        clipboard_fallback: bool,
+        hold_trigger: bool,
+        hold_ms: u32,
+    ) -> Arc<Self> {
         Arc::new(Self {
             auto_trigger: AtomicBool::new(auto_trigger),
             clipboard_fallback: AtomicBool::new(clipboard_fallback),
+            hold_trigger: AtomicBool::new(hold_trigger),
+            hold_ms: AtomicU32::new(hold_ms),
             hotkey_requested: AtomicBool::new(false),
             bar_hwnd: AtomicIsize::new(0),
         })
@@ -112,6 +124,25 @@ fn run(shared: &Shared, sink: fn(Message)) {
             && let Some(selection) = capture_at_cursor(&engine)
         {
             sink(Message::Show(Box::new(selection)));
+        }
+
+        // The long press lives on the poll clock: no mouse events arrive while
+        // the button is held still, so the press can only be recognised here.
+        if let Some(Event::Trigger(trigger)) = detector.tick(
+            flyclip_core::win::tick_count(),
+            shared.hold_ms.load(Ordering::Acquire),
+        ) && trigger.kind == flyclip_core::hook::gesture::TriggerKind::Hold
+        {
+            // Part of the automatic family, like PopClip: no bar in passive
+            // mode, and never when the user turned the hold off.
+            if shared.auto_trigger.load(Ordering::Acquire)
+                && shared.hold_trigger.load(Ordering::Acquire)
+                && flyclip_core::win::selection_allowed()
+                && let Some(selection) = hold_selection(&trigger)
+            {
+                bar_shown_at = Some(flyclip_core::win::tick_count());
+                sink(Message::Show(Box::new(selection)));
+            }
         }
 
         let raw = match events.recv_timeout(POLL) {
@@ -191,6 +222,36 @@ fn run(shared: &Shared, sink: fn(Message)) {
 /// rolls over about every 49.7 days, and a plain `<` would invert across it.
 fn stale(happened_at: u32, bar_shown_at: u32) -> bool {
     (happened_at.wrapping_sub(bar_shown_at) as i32) < 0
+}
+
+/// The selection a long press stands for: whatever is on the clipboard.
+///
+/// There is no selected text to read — that is the point of the gesture — so
+/// the actions offered are matched against the clipboard's contents and the
+/// paste action is what the whole thing exists for. Never deferred: the text
+/// is already on the clipboard, reading it again buys nothing.
+fn hold_selection(trigger: &flyclip_core::hook::gesture::Trigger) -> Option<Selection> {
+    let text = flyclip_core::capture::clipboard::read_text()?;
+    if text.trim().is_empty() {
+        return None;
+    }
+
+    let hwnd = flyclip_core::win::foreground_window();
+    let process = hwnd
+        .and_then(flyclip_core::win::process_name)
+        .unwrap_or_default();
+
+    Some(Selection {
+        text,
+        deferred: false,
+        method: flyclip_core::CaptureMethod::Clipboard,
+        pos_level: flyclip_core::PosLevel::MouseSingle,
+        mouse_start: trigger.mouse_start,
+        mouse_end: trigger.mouse_end,
+        process,
+        hwnd: hwnd.map(|h| h.0 as isize).unwrap_or(0),
+        ..Selection::default()
+    })
 }
 
 /// Capture whatever is selected right now, with no gesture behind it.

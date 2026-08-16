@@ -1,8 +1,27 @@
-//! flyclip user interface.
+//! flyclip user interface: the action bar and the settings window, on GPUI.
 
+pub mod assets;
 pub mod bar;
+pub mod bar_view;
+pub mod settings_view;
+pub mod tooltip;
 pub mod win;
 
-slint::include_modules!();
-
 pub use bar::Bar;
+pub use bar_view::{BarEntry, BarView, Icon, named_icon};
+pub use settings_view::{
+    ExtensionRow, OptionField, OptionFieldKind, Page, SettingsCallbacks, SettingsView,
+};
+pub use tooltip::Tooltip;
+
+/// [`gpui::rgba`], as a `const fn` — GPUI's own is not, and colour tables want
+/// to live in constants.
+pub(crate) const fn rgba_const(hex: u32) -> gpui::Rgba {
+    let [r, g, b, a] = hex.to_be_bytes();
+    gpui::Rgba::new(
+        r as f32 / 255.0,
+        g as f32 / 255.0,
+        b as f32 / 255.0,
+        a as f32 / 255.0,
+    )
+}

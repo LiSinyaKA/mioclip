@@ -18,3 +18,4 @@ yaml_serde = "0.10"
 # both, and the plain `regex` crate has neither.
 fancy-regex = "0.19"
 plist = "1.10.0"
+zip = { version = "8.6.0", default-features = false, features = ["deflate"] }

@@ -279,6 +279,12 @@ fn build_action(value: &Value, warnings: &mut Vec<String>) -> Option<Action> {
             let strings: Vec<String> = items.iter().filter_map(as_string).collect();
             Requirements::parse(&strings)
         }
+        // PopClip also allows a single condition as a bare string
+        // (`"requirements": "url"`); one-element list is the same thing.
+        Some(one @ Value::String(_)) => {
+            let strings = vec![as_string(one).unwrap_or_default()];
+            Requirements::parse(&strings)
+        }
         // Omitted means `[text]`; an explicitly empty array means no conditions.
         _ => (Requirements::default_text(), Vec::new()),
     };

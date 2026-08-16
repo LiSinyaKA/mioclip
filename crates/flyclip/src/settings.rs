@@ -26,6 +26,12 @@ pub struct Settings {
     /// The clipboard capture tier. The only one that perturbs global state, so
     /// the user gets to refuse it.
     pub clipboard_fallback: bool,
+    /// Whether holding the button still pops a paste-flavoured bar. Like
+    /// PopClip's long-press trigger; part of the automatic family, so it also
+    /// needs `auto_trigger` on.
+    pub hold_trigger: bool,
+    /// How long the button must be held still, in milliseconds.
+    pub hold_trigger_ms: u32,
     pub start_with_windows: bool,
     /// Passive-mode capture hotkey, in `global-hotkey` syntax.
     pub hotkey: String,
@@ -35,6 +41,16 @@ pub struct Settings {
     /// wants the bar tighter than the default. Bounded so a stray digit in the
     /// file cannot park the bar off the edge of the screen.
     pub bar_offset: i32,
+    /// Display-and-composition order of extensions, by identifier. Extensions
+    /// missing from the list sort after it, alphabetically; unknown names are
+    /// kept so the list survives installs and uninstalls.
+    pub extension_order: Vec<String>,
+    /// Identifiers the user has turned off. The file on disk stays untouched;
+    /// this is the switch, not a deletion.
+    pub disabled_extensions: Vec<String>,
+    /// Option values the user has set, by extension identifier then option
+    /// identifier. Anything absent uses the option's declared default.
+    pub extension_options: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     /// Every key we did not recognise, preserved as-is.
     pub extra: Map<String, Value>,
 }
@@ -44,6 +60,10 @@ impl Default for Settings {
         Self {
             auto_trigger: true,
             clipboard_fallback: true,
+            hold_trigger: true,
+            // PopClip's default; documented in their guide as the threshold
+            // after which a still hold pops the bar.
+            hold_trigger_ms: 500,
             start_with_windows: false,
             // Ctrl+Alt+C, the obvious choice, is already taken by several
             // common screenshot and dictionary tools on a Chinese Windows
@@ -51,6 +71,9 @@ impl Default for Settings {
             // one does rather than failing quietly.
             hotkey: "Ctrl+Alt+Q".into(),
             bar_offset: 0,
+            extension_order: Vec::new(),
+            disabled_extensions: Vec::new(),
+            extension_options: std::collections::HashMap::new(),
             extra: Map::new(),
         }
     }
@@ -64,10 +87,19 @@ const KNOWN: &[&str] = &[
     "start with windows",
     "hotkey",
     "bar offset",
+    "hold trigger",
+    "hold trigger ms",
+    "extension order",
+    "disabled extensions",
+    "extension options",
 ];
 
 /// How far the bar may be pushed from the selection, either way.
 const MAX_BAR_OFFSET: i64 = 200;
+/// Bounds for the long-press threshold: below 150 ms the bar would fire on
+/// ordinary pauses, above 2 s nobody would wait for it.
+const MIN_HOLD_MS: u32 = 150;
+const MAX_HOLD_MS: u32 = 2_000;
 
 impl Settings {
     /// Read settings out of a parsed JSON object.
@@ -103,6 +135,58 @@ impl Settings {
         boolean("auto trigger", &mut settings.auto_trigger);
         boolean("clipboard fallback", &mut settings.clipboard_fallback);
         boolean("start with windows", &mut settings.start_with_windows);
+        boolean("hold trigger", &mut settings.hold_trigger);
+
+        let mut string_list = |key: &str, target: &mut Vec<String>| match map.get(key) {
+            None => {}
+            Some(Value::Array(items)) => {
+                let mut names = Vec::new();
+                for item in items {
+                    match item.as_str() {
+                        Some(name) => names.push(name.to_string()),
+                        None => {
+                            warnings.push(format!(
+                                "{key:?} should hold strings, found {item}; skipping that entry"
+                            ));
+                        }
+                    }
+                }
+                target.clone_from(&names);
+            }
+            Some(other) => warnings.push(format!(
+                "{key:?} should be a list of strings, found {other}; using the previous value"
+            )),
+        };
+        string_list("extension order", &mut settings.extension_order);
+        string_list("disabled extensions", &mut settings.disabled_extensions);
+
+        match map.get("extension options") {
+            None => {}
+            Some(Value::Object(per_extension)) => {
+                for (extension, value) in per_extension {
+                    let Value::Object(fields) = value else {
+                        warnings.push(format!(
+                            "\"extension options\".{extension:?} should hold string values; skipping it"
+                        ));
+                        continue;
+                    };
+                    let entry = settings.extension_options.entry(extension.clone()).or_default();
+                    for (key, value) in fields {
+                        match value.as_str() {
+                            Some(text) => {
+                                entry.insert(key.clone(), text.to_string());
+                            }
+                            None => warnings.push(format!(
+                                "\"extension options\".{extension:?}.{key:?} should be a string; skipping it"
+                            )),
+                        }
+                    }
+                }
+            }
+            Some(other) => warnings.push(format!(
+                "\"extension options\" should be an object of objects, found {other}"
+            )),
+        }
 
         match map.get("hotkey") {
             None => {}
@@ -110,6 +194,27 @@ impl Settings {
             Some(other) => warnings.push(format!(
                 "\"hotkey\" should be a non-empty string, found {other}; using {:?}",
                 settings.hotkey
+            )),
+        }
+
+        match map.get("hold trigger ms") {
+            None => {}
+            Some(Value::Number(n)) => match n.as_u64() {
+                Some(v) if (MIN_HOLD_MS as u64..=MAX_HOLD_MS as u64).contains(&v) => {
+                    settings.hold_trigger_ms = v as u32
+                }
+                Some(v) => warnings.push(format!(
+                    "\"hold trigger ms\" of {v} is outside {MIN_HOLD_MS}..={MAX_HOLD_MS}; using {}",
+                    settings.hold_trigger_ms
+                )),
+                None => warnings.push(format!(
+                    "\"hold trigger ms\" should be a whole number, found {n}; using {}",
+                    settings.hold_trigger_ms
+                )),
+            },
+            Some(other) => warnings.push(format!(
+                "\"hold trigger ms\" should be a number, found {other}; using {}",
+                settings.hold_trigger_ms
             )),
         }
 
@@ -149,6 +254,11 @@ impl Settings {
             "start with windows": self.start_with_windows,
             "hotkey": self.hotkey,
             "bar offset": self.bar_offset,
+            "hold trigger": self.hold_trigger,
+            "hold trigger ms": self.hold_trigger_ms,
+            "extension order": self.extension_order,
+            "disabled extensions": self.disabled_extensions,
+            "extension options": self.extension_options,
         }) {
             Value::Object(map) => map,
             _ => unreachable!("json! of an object literal"),
@@ -344,9 +454,14 @@ mod tests {
         let mut original = Settings {
             auto_trigger: false,
             clipboard_fallback: false,
+            hold_trigger: false,
+            hold_trigger_ms: 750,
             start_with_windows: true,
             hotkey: "Ctrl+Alt+X".into(),
             bar_offset: -4,
+            extension_order: vec!["flyclip.paste".into(), "a.popclipext".into()],
+            disabled_extensions: vec!["b.popclipext".into()],
+            extension_options: [("com.flyclip.search".into(), [("engine".into(), "google".into())].into())].into(),
             extra: Map::new(),
         };
         original.extra.insert("scratch".into(), json!(7));

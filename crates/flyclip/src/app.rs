@@ -1,45 +1,90 @@
-//! Everything that lives on the UI thread.
+//! Everything that lives on the GPUI main thread.
 //!
-//! Slint components are not `Send`, so there is exactly one place they may
-//! exist and this is it. Every other thread — capture, tray callbacks, hotkeys,
-//! action execution — reaches the app by posting to the event loop, never by
-//! holding a reference.
+//! GPUI owns the thread and its message pump; every other source of events —
+//! the capture thread, tray callbacks, hotkeys, a second instance's beacon —
+//! reaches the app by pushing onto one async channel, whose receiving task is
+//! spawned inside the GPUI run loop. Nothing outside this thread ever touches
+//! app state directly.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 
 use flyclip_core::{Anchor, Place, Selection, win as core_win};
-use flyclip_ext::registry::{self, ExtensionEntry, ExtensionState};
+use flyclip_ext::registry::{self, ExtensionEntry};
 use flyclip_ext::requirement::Context;
-use flyclip_ext::{CompiledAction, Extension, compile_extension};
-use flyclip_ui::{Bar, ExtensionItem, MainWindow};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use flyclip_ext::{CompiledAction, Extension, compile_extension_in};
+use flyclip_ui::settings_view::SettingsCallbacks;
+use flyclip_ui::{Bar, BarEntry, Icon, SettingsView, Tooltip, named_icon};
+use gpui::{App, TitlebarOptions, WindowBounds, WindowKind, WindowOptions, prelude::*};
 
 use crate::capture::{Message, Shared};
 use crate::settings::{self, Settings};
 use crate::tray::{Command, Tray};
 
-thread_local! {
-    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+/// The identity an extension is known by in settings: identifier when it has
+/// one, display name otherwise.
+fn entry_id(entry: &ExtensionEntry) -> String {
+    entry
+        .identifier
+        .clone()
+        .unwrap_or_else(|| entry.name.clone())
 }
 
-/// Capture-thread messages waiting for the event loop.
-///
-/// A queue plus `invoke_from_event_loop` rather than a polling timer: the UI
-/// thread stays asleep until there is something to do.
-static QUEUE: Mutex<Vec<Message>> = Mutex::new(Vec::new());
+/// One action on offer, plus where it came from. The flag is what the bar
+/// uses to draw its separator between the built-in group and the rest.
+struct Offer {
+    action: CompiledAction,
+    builtin: bool,
+}
+
+/// Everything the UI thread owns, as one GPUI entity.
+pub struct AppFrame {
+    bar: Bar,
+    tooltip: Tooltip,
+    settings_window: Option<gpui::WindowHandle<SettingsView>>,
+    /// The gpui id of the settings window, to notice its closing.
+    settings_id: Option<gpui::WindowId>,
+    tray: Tray,
+    /// Both exist purely to stay alive: the beacon window listens for a second
+    /// instance, and dropping the hotkey manager unregisters the hotkey.
+    _beacon: crate::single::Beacon,
+    _hotkey: Option<global_hotkey::GlobalHotKeyManager>,
+    /// Every action currently on offer, in extension order. Rebuilt whenever
+    /// an extension is toggled or moved.
+    actions: Arc<Vec<Offer>>,
+    options: Arc<HashMap<String, String>>,
+    live: Vec<LiveButton>,
+    settings: Settings,
+    shared: Arc<Shared>,
+    /// The extension list as the settings window shows it: built-ins first,
+    /// then the installed ones, both ordered by the user's saved order.
+    extensions: Vec<ExtensionEntry>,
+}
+
+/// Wrap a frame method as a settings-window callback: upgrade the weak
+/// handle, run the method, ignore a frame that is already gone.
+fn reenter(
+    weak: gpui::WeakEntity<AppFrame>,
+    method: impl Fn(&mut AppFrame, &mut gpui::Context<AppFrame>) + 'static,
+) -> impl Fn(&mut App) + 'static {
+    move |cx: &mut App| {
+        let _ = weak.update(cx, |frame, cx| method(frame, cx));
+    }
+}
 
 /// One button currently on the bar.
 struct LiveButton {
-    /// Index into `App::actions`. Stored explicitly because the visible buttons
-    /// are a filtered view — using a button's own position to index the action
-    /// list would fire the wrong one as soon as any action failed to match.
+    /// Index into `AppFrame::actions`. Stored explicitly because the visible
+    /// buttons are a filtered view — using a button's own position to index
+    /// the action list would fire the wrong one as soon as any action failed
+    /// to match.
     action: usize,
     /// What this button acts on: narrowed by requirements, then by regex.
     text: String,
     full_text: String,
+    /// The source process, for scripts that branch on the app.
+    process: String,
     /// The text is not read yet; this button must fetch it before running.
     ///
     /// Carries the process because that is the only thing the fetch needs and
@@ -47,91 +92,131 @@ struct LiveButton {
     deferred: Option<String>,
 }
 
-pub struct App {
-    bar: Bar,
-    main: MainWindow,
-    tray: Tray,
-    /// Both exist purely to stay alive: the beacon window listens for a second
-    /// instance, and dropping the hotkey manager unregisters the hotkey.
-    _beacon: crate::single::Beacon,
-    _hotkey: Option<global_hotkey::GlobalHotKeyManager>,
-    actions: Arc<Vec<CompiledAction>>,
-    options: Arc<HashMap<String, String>>,
-    live: Vec<LiveButton>,
-    settings: Settings,
-    shared: Arc<Shared>,
-    extensions: Vec<ExtensionEntry>,
+/// What every other thread hands to this one.
+pub enum Event {
+    Show(Box<Selection>),
+    Dismiss,
+    /// A tray menu choice.
+    Command(Command),
+    /// A second instance asked for the window.
+    Raise,
+    /// The passive-mode hotkey was pressed.
+    Hotkey,
+    /// Ctrl+C in the debug console.
+    Quit,
 }
 
-/// Build everything, on the thread that will run the event loop.
-///
-/// Called *before* the loop starts, not from inside it. Slint only materialises
-/// a native window once the loop has had a turn, and a component created inside
-/// a callback has not had one yet — `show()` there returns before the window
-/// exists and the HWND comes back `None`. Creating the components here and
-/// [`realize`]-ing them from the first callback is the sequence that works.
-///
-/// The tray, the beacon and the hotkey manager all want the thread whose
-/// message pump dispatches to them. That is this thread either way.
-pub fn build(settings: Settings, shared: Arc<Shared>) -> anyhow::Result<()> {
-    let bar = Bar::new()?;
-    bar.on_activated(on_bar_click);
+/// The one channel every thread posts to.
+static EVENTS: OnceLock<async_channel::Sender<Event>> = OnceLock::new();
 
-    let main = MainWindow::new()?;
-    main.set_version(env!("CARGO_PKG_VERSION").into());
-    let tray = Tray::create(settings.auto_trigger, dispatch)?;
+/// Post an event to the UI thread. Safe from any thread, and from window
+/// procedures: `try_send` on an unbounded channel never blocks.
+pub fn post(event: Event) {
+    if let Some(tx) = EVENTS.get() {
+        let _ = tx.try_send(event);
+    }
+}
+
+/// The capture thread's sink: plain `fn` because the capture crate refuses
+/// closures at its boundary.
+pub fn deliver(message: Message) {
+    match message {
+        Message::Show(selection) => post(Event::Show(selection)),
+        Message::Dismiss => post(Event::Dismiss),
+    }
+}
+
+/// What a second instance asks for. A plain `fn` so it can be handed to the
+/// beacon window without capturing anything.
+pub fn raise() {
+    post(Event::Raise);
+}
+
+/// Build everything, on the GPUI thread, inside the run loop.
+pub fn build(cx: &mut App, settings: Settings, shared: Arc<Shared>) -> anyhow::Result<()> {
+    let (tx, rx) = async_channel::unbounded::<Event>();
+    EVENTS.set(tx).ok();
+
+    // The bar first: its HWND is what the capture thread needs to tell a click
+    // on the bar from a click anywhere else.
+    let bar = Bar::open(cx)?;
+    shared.set_bar_hwnd(bar.hwnd().0 as isize);
+    let tooltip = Tooltip::open(cx)?;
+
+    let tray = Tray::create(settings.auto_trigger)?;
     let beacon = crate::single::Beacon::create(raise)?;
     let hotkey = register_hotkey(&settings.hotkey);
+    let (extensions, actions) = load_all(&settings);
+    let options = flatten_options(&extensions, &settings.extension_options);
 
-    let (extensions, actions) = load_actions();
+    let frame = cx.new(|_| AppFrame {
+        bar,
+        tooltip,
+        settings_window: None,
+        settings_id: None,
+        tray,
+        _beacon: beacon,
+        _hotkey: hotkey,
+        actions: Arc::new(actions),
+        options: Arc::new(options),
+        live: Vec::new(),
+        settings,
+        shared,
+        extensions,
+    });
 
-    APP.with(|slot| {
-        *slot.borrow_mut() = Some(App {
-            bar,
-            main,
-            tray,
-            _beacon: beacon,
-            _hotkey: hotkey,
-            actions: Arc::new(actions),
-            options: Arc::new(HashMap::new()),
-            live: Vec::new(),
-            settings,
-            shared,
-            extensions,
+    // Bar clicks run on this thread's state; wire the handler now that the
+    // entity exists.
+    let bar_view = frame.read(cx).bar.view().clone();
+    let weak = frame.downgrade();
+    bar_view.update(cx, |view, _| {
+        view.set_on_click(Box::new(move |index, _window, cx| {
+            let _ = weak.update(cx, |frame, cx| frame.bar_clicked(index, cx));
+        }));
+    });
+
+    // Hover whispers the button's title in a tooltip window under the bar.
+    let bar_view = frame.read(cx).bar.view().clone();
+    let weak = frame.downgrade();
+    bar_view.update(cx, |view, _| {
+        view.set_on_hover(Box::new(move |title, cx| {
+            let _ = weak.update(cx, |frame, cx| frame.bar_hover_changed(title, cx));
+        }));
+    });
+
+    // Forget the settings window when the user closes it, so the next Show
+    // opens a fresh one instead of updating a dead handle.
+    let weak = frame.downgrade();
+    cx.on_window_closed(move |cx, id| {
+        let _ = weak.update(cx, |frame: &mut AppFrame, _| {
+            if frame.settings_id == Some(id) {
+                frame.settings_window = None;
+                frame.settings_id = None;
+            }
         });
-    });
+    })
+    .detach();
 
-    APP.with(|slot| {
-        let borrow = slot.borrow();
-        let app = borrow.as_ref().expect("just installed");
-        wire_main_window(&app.main);
-        app.publish();
-    });
+    // The drain task: asleep until something posts.
+    //
+    // It owns the only strong reference to the frame. Every other holder —
+    // bar clicks, the settings window's callbacks, this loop — goes through a
+    // weak handle, and GPUI releases an entity nobody holds strongly on the
+    // next effect flush. Without this line that release happens the moment
+    // `build` returns, and every event after the first flush is silently
+    // dropped: no bar, no tray commands, no raised windows.
+    let weak = frame.downgrade();
+    cx.spawn(async move |cx| {
+        let _frame = frame;
+        while let Ok(event) = rx.recv().await {
+            if weak.update(cx, |frame, cx| frame.handle(event, cx)).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
 
     Ok(())
-}
-
-/// Create the bar's native window and make it non-activating.
-///
-/// Must run from inside the event loop, and at startup rather than on the first
-/// selection: creating the window briefly activates it, which is exactly what
-/// the bar must never do while the user has something selected.
-pub fn realize() {
-    APP.with(|slot| {
-        let mut borrow = slot.borrow_mut();
-        let Some(app) = borrow.as_mut() else { return };
-        if let Err(e) = app.bar.realize() {
-            tracing::error!("could not create the action bar window: {e}");
-            let _ = slint::quit_event_loop();
-            return;
-        }
-        // The capture thread needs this to tell a click on the bar from a click
-        // anywhere else; see `capture::Shared::bar_hwnd`.
-        match app.bar.hwnd() {
-            Some(hwnd) => app.shared.set_bar_hwnd(hwnd.0 as isize),
-            None => tracing::warn!("the bar has no window handle; clicks on it will dismiss it"),
-        }
-    });
 }
 
 /// Register the passive-mode hotkey.
@@ -141,7 +226,6 @@ pub fn realize() {
 /// something the user can fix in settings without flyclip refusing to run.
 fn register_hotkey(spec: &str) -> Option<global_hotkey::GlobalHotKeyManager> {
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-
     let hotkey: global_hotkey::hotkey::HotKey = match spec.parse() {
         Ok(hotkey) => hotkey,
         Err(e) => {
@@ -165,70 +249,42 @@ fn register_hotkey(spec: &str) -> Option<global_hotkey::GlobalHotKeyManager> {
     GlobalHotKeyEvent::set_event_handler(Some(|event: GlobalHotKeyEvent| {
         // Both edges arrive; capturing on release too would fire twice.
         if event.state == HotKeyState::Pressed {
-            let _ = slint::invoke_from_event_loop(request_hotkey_capture);
+            post(Event::Hotkey);
         }
     }));
     tracing::info!("passive capture hotkey: {spec}");
     Some(manager)
 }
 
-/// Hand a capture-thread message to the event loop.
-pub fn deliver(message: Message) {
-    QUEUE.lock().expect("queue mutex").push(message);
-    let _ = slint::invoke_from_event_loop(drain);
-}
+impl AppFrame {
+    fn handle(&mut self, event: Event, cx: &mut gpui::Context<AppFrame>) {
+        match event {
+            Event::Dismiss => {
+                tracing::debug!("dismissed");
+                self.tooltip.hide();
+                self.bar.hide();
+            }
+            Event::Show(selection) => self.show_bar(&selection, cx),
+            Event::Command(command) => self.command(command, cx),
+            Event::Raise => self.show_main(cx),
+            Event::Hotkey => self.shared.request_hotkey_capture(),
+            Event::Quit => cx.quit(),
+        }
+    }
 
-/// Run a tray command. Called on the UI thread.
-pub fn dispatch(command: Command) {
-    APP.with(|slot| {
-        let mut borrow = slot.borrow_mut();
-        let Some(app) = borrow.as_mut() else { return };
+    fn command(&mut self, command: Command, cx: &mut gpui::Context<AppFrame>) {
         match command {
-            Command::ShowMain => app.show_main(),
-            Command::ToggleAuto => app.set_auto_trigger(!app.settings.auto_trigger),
-            Command::OpenExtensions => app.open_extensions_dir(),
-            Command::Quit => {
-                let _ = slint::quit_event_loop();
-            }
+            Command::ShowMain => self.show_main(cx),
+            Command::ToggleAuto => self.set_auto_trigger(!self.settings.auto_trigger, cx),
+            Command::OpenExtensions => self.open_extensions_dir(),
+            Command::Quit => cx.quit(),
         }
-    });
-}
+    }
 
-/// What a second instance asks for. A plain `fn` so it can be handed to the
-/// beacon window without capturing anything.
-pub fn raise() {
-    dispatch(Command::ShowMain);
-}
-
-/// Ask the capture thread for a one-off capture. Bound to the global hotkey.
-pub fn request_hotkey_capture() {
-    APP.with(|slot| {
-        if let Some(app) = slot.borrow().as_ref() {
-            app.shared.request_hotkey_capture();
-        }
-    });
-}
-
-fn drain() {
-    let messages = std::mem::take(&mut *QUEUE.lock().expect("queue mutex"));
-    APP.with(|slot| {
-        let mut borrow = slot.borrow_mut();
-        let Some(app) = borrow.as_mut() else { return };
-        for message in messages {
-            match message {
-                Message::Dismiss => {
-                    tracing::debug!("dismissed");
-                    app.bar.hide();
-                }
-                Message::Show(selection) => app.show_bar(&selection),
-            }
-        }
-    });
-}
-
-impl App {
     /// Match the selection against every action and show the survivors.
-    fn show_bar(&mut self, selection: &Selection) {
+    fn show_bar(&mut self, selection: &Selection, cx: &mut gpui::Context<AppFrame>) {
+        // A stale tooltip from the previous selection must not outlive it.
+        self.tooltip.hide();
         tracing::debug!(
             process = %selection.process,
             method = ?selection.method,
@@ -253,101 +309,240 @@ impl App {
             ..Context::default()
         };
 
-        let mut labels = Vec::new();
+        let mut entries = Vec::new();
         self.live.clear();
 
         if selection.deferred {
             // No text, so nothing can be narrowed. Every action is offered and
             // the decision is made after the click, when the text is in hand —
-            // see `on_bar_click`. Offering the unconditional ones only would be
+            // see `bar_clicked`. Offering the unconditional ones only would be
             // tidier to look at and wrong in the case that matters: a URL
             // selected in an app like this would silently lose its "open"
             // button, which is exactly the button wanted.
-            for (index, action) in self.actions.iter().enumerate() {
-                labels.push(action.title.clone());
+            for (index, offer) in self.actions.iter().enumerate() {
+                entries.push(entry_for(&offer.action, offer.builtin));
                 self.live.push(LiveButton {
                     action: index,
                     text: String::new(),
                     full_text: String::new(),
+                    process: selection.process.clone(),
                     deferred: Some(selection.process.clone()),
                 });
             }
         } else {
-            for (index, action) in self.actions.iter().enumerate() {
-                let Some(hit) =
-                    action
-                        .matcher
-                        .evaluate(&selection.text, &selection.process, &context)
-                else {
+            for (index, offer) in self.actions.iter().enumerate() {
+                let Some(hit) = offer.action.matcher.evaluate(
+                    &selection.text,
+                    &selection.process,
+                    &context,
+                ) else {
                     continue;
                 };
-                labels.push(action.title.clone());
+                entries.push(entry_for(&offer.action, offer.builtin));
                 self.live.push(LiveButton {
                     action: index,
                     text: hit.matched,
                     full_text: selection.text.clone(),
+                    process: selection.process.clone(),
                     deferred: None,
                 });
             }
         }
 
-        if labels.is_empty() {
+        if entries.is_empty() {
             tracing::debug!("no action matched this selection; nothing to show");
+            self.tooltip.hide();
             self.bar.hide();
             return;
         }
 
-        self.bar.set_actions(&labels);
+        let shown = entries.len();
+        self.bar.set_actions(entries, cx);
         let anchor = selection
             .anchor(self.settings.bar_offset)
             .unwrap_or_else(|| Anchor::at(core_win::cursor_pos(), Place::Below));
-        match self.bar.show_at(anchor) {
-            Ok(()) => tracing::debug!(
-                actions = labels.len(),
-                x = anchor.x,
-                avoid = ?(anchor.avoid_top, anchor.avoid_bottom),
-                place = ?anchor.place,
-                "bar shown"
-            ),
-            Err(e) => tracing::warn!("could not show the bar: {e}"),
+        self.bar.show_at(anchor);
+        tracing::debug!(
+            actions = shown,
+            x = anchor.x,
+            avoid = ?(anchor.avoid_top, anchor.avoid_bottom),
+            place = ?anchor.place,
+            "bar shown"
+        );
+    }
+
+    /// A button was hovered, or the hover left the bar. The tooltip follows.
+    fn bar_hover_changed(&mut self, title: Option<String>, cx: &mut gpui::Context<AppFrame>) {
+        match title {
+            // Hiding the bar does not fire the hover-leave the tooltip would
+            // need, so anything that changes the bar hides the tooltip too —
+            // here, on clicks, on dismiss, on a new selection.
+            Some(title) => {
+                self.tooltip.show_below(self.bar.placed_rect(), &title, cx);
+            }
+            None => self.tooltip.hide(),
         }
     }
 
-    fn show_main(&self) {
+    /// A bar button was clicked.
+    ///
+    /// Lifts everything the action needs into owned values, then leaves the UI
+    /// thread. Running here would freeze the bar — and if the target app
+    /// happened to be flyclip itself, deadlock outright.
+    fn bar_clicked(&mut self, index: usize, _cx: &mut gpui::Context<AppFrame>) {
+        let job = {
+            let Some(button) = self.live.get(index) else {
+                return;
+            };
+            if self.actions.get(button.action).is_none() {
+                return;
+            };
+            if !self.actions[button.action].action.stay_visible {
+                self.tooltip.hide();
+                self.bar.hide();
+            }
+            Job {
+                actions: Arc::clone(&self.actions),
+                options: Arc::clone(&self.options),
+                index: button.action,
+                text: button.text.clone(),
+                full_text: button.full_text.clone(),
+                deferred: button.deferred.clone(),
+                process: button.process.clone(),
+            }
+        };
+
+        // Read now, on the click: by the time the worker starts the user has
+        // let go.
+        let modifiers = flyclip_exec::current_modifiers();
+        let spawned = std::thread::Builder::new()
+            .name("flyclip-action".into())
+            .spawn(move || run_job(job, modifiers));
+        if let Err(e) = spawned {
+            tracing::warn!("could not start the action thread: {e}");
+        }
+    }
+
+    fn show_main(&mut self, cx: &mut gpui::Context<AppFrame>) {
         // Checked on the way in rather than watched continuously: it can only
         // become true while capturing, and this is the moment the user is
         // actually looking at the setting it explains.
-        self.main
-            .set_clipboard_stood_down(flyclip_core::capture::clipboard::stood_down());
-        if let Err(e) = self.main.show() {
-            tracing::warn!("could not show the main window: {e}");
+        let stood_down = flyclip_core::capture::clipboard::stood_down();
+
+        // Already open: refresh and raise it. A window hidden behind others is
+        // the common case when a second instance is started.
+        if let Some(handle) = self.settings_window.as_ref() {
+            let _ = handle.update(cx, |view, window, cx| {
+                view.clipboard_stood_down = stood_down;
+                self.publish(view, cx);
+                window.activate_window();
+            });
             return;
         }
-        // Already visible but behind something else is the common case when a
-        // second instance is started, and `show` alone would not raise it.
-        self.main.window().set_minimized(false);
+
+        // Every callback re-enters through the frame's entity, so the window
+        // can be rebuilt at any time without the wiring changing.
+        let weak = cx.entity().downgrade();
+        let view = cx.new(|_| {
+            SettingsView::new(
+                env!("CARGO_PKG_VERSION"),
+                SettingsCallbacks {
+                    toggle_auto: Box::new(reenter(
+                        weak.clone(),
+                        |frame, cx| frame.set_auto_trigger(!frame.settings.auto_trigger, cx),
+                    )),
+                    toggle_fallback: Box::new(reenter(
+                        weak.clone(),
+                        |frame, cx| {
+                            frame.set_clipboard_fallback(!frame.settings.clipboard_fallback, cx)
+                        },
+                    )),
+                    toggle_hold: Box::new(reenter(
+                        weak.clone(),
+                        |frame, cx| frame.set_hold_trigger(!frame.settings.hold_trigger, cx),
+                    )),
+                    toggle_autostart: Box::new(reenter(
+                        weak.clone(),
+                        |frame, cx| {
+                            frame.set_start_with_windows(!frame.settings.start_with_windows, cx)
+                        },
+                    )),
+                    open_extensions: Box::new(reenter(weak.clone(), |frame, _| {
+                        frame.open_extensions_dir()
+                    })),
+                    toggle_extension: Box::new({
+                        let weak = weak.clone();
+                        move |index, cx: &mut App| {
+                            let _ =
+                                weak.update(cx, |frame, cx| frame.toggle_extension(index, cx));
+                        }
+                    }),
+                    move_extension: Box::new({
+                        let weak = weak.clone();
+                        move |index, delta, cx: &mut App| {
+                            let _ = weak
+                                .update(cx, |frame, cx| frame.move_extension(index, delta, cx));
+                        }
+                    }),
+                    set_option: Box::new({
+                        let weak = weak.clone();
+                        move |index, option, value, cx: &mut App| {
+                            let _ = weak.update(cx, |frame, cx| {
+                                frame.set_option(index, option, value, cx)
+                            });
+                        }
+                    }),
+                },
+            )
+        });
+        view.update(cx, |view, cx| self.publish(view, cx));
+
+        let bounds =
+            gpui::Bounds::centered(None, gpui::size(gpui::px(860.0), gpui::px(560.0)), cx);
+        let handle = match cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("flyclip".into()),
+                    ..Default::default()
+                }),
+                focus: true,
+                show: true,
+                kind: WindowKind::Normal,
+                ..Default::default()
+            },
+            |_, _| view.clone(),
+        ) {
+            Ok(handle) => handle,
+            Err(e) => {
+                tracing::error!("could not open the settings window: {e}");
+                return;
+            }
+        };
+        self.settings_id = Some(handle.window_id());
+        self.settings_window = Some(handle);
     }
 
-    fn set_auto_trigger(&mut self, enabled: bool) {
+    fn set_auto_trigger(&mut self, enabled: bool, cx: &mut gpui::Context<AppFrame>) {
         self.settings.auto_trigger = enabled;
         self.shared
             .auto_trigger
             .store(enabled, std::sync::atomic::Ordering::Release);
         self.tray.set_auto_trigger(enabled);
-        self.main.set_enabled(enabled);
+        self.refresh_settings_window(cx);
         self.persist();
     }
 
-    fn set_clipboard_fallback(&mut self, enabled: bool) {
+    fn set_clipboard_fallback(&mut self, enabled: bool, cx: &mut gpui::Context<AppFrame>) {
         self.settings.clipboard_fallback = enabled;
         self.shared
             .clipboard_fallback
             .store(enabled, std::sync::atomic::Ordering::Release);
-        self.main.set_clipboard_fallback(enabled);
+        self.refresh_settings_window(cx);
         self.persist();
     }
 
-    fn set_start_with_windows(&mut self, enabled: bool) {
+    fn set_start_with_windows(&mut self, enabled: bool, cx: &mut gpui::Context<AppFrame>) {
         match crate::autostart::set(enabled) {
             Ok(()) => {
                 self.settings.start_with_windows = enabled;
@@ -357,8 +552,95 @@ impl App {
             // says otherwise would be a lie the user acts on.
             Err(e) => tracing::warn!("could not change the autostart entry: {e}"),
         }
-        self.main
-            .set_start_with_windows(self.settings.start_with_windows);
+        self.refresh_settings_window(cx);
+    }
+
+    fn toggle_extension(&mut self, index: usize, cx: &mut gpui::Context<AppFrame>) {
+        let Some(entry) = self.extensions.get_mut(index) else {
+            return;
+        };
+        // A failed package has no working state to switch into.
+        if matches!(entry.state, flyclip_ext::registry::ExtensionState::Failed) {
+            return;
+        }
+        let id = entry_id(entry);
+        let enabling = !entry.is_enabled();
+
+        if enabling {
+            entry.enable();
+        } else {
+            entry.disable();
+        }
+        // The switch is recorded in the settings file, not in the package:
+        // the user's disk stays as they installed it. Built-ins go through
+        // the same list — their identifiers are all flyclip's own.
+        if enabling {
+            self.settings.disabled_extensions.retain(|n| *n != id);
+        } else {
+            self.settings.disabled_extensions.push(id);
+        }
+        self.persist();
+        self.reload_actions();
+        self.refresh_settings_window(cx);
+    }
+
+    /// Move an extension one slot up (`-1`) or down (`+1`) in the order. The
+    /// order decides both the list in the settings window and the buttons on
+    /// the bar.
+    fn move_extension(&mut self, index: usize, delta: i32, cx: &mut gpui::Context<AppFrame>) {
+        let target = index as i32 + delta;
+        if target < 0 || target >= self.extensions.len() as i32 {
+            return;
+        }
+        self.extensions.swap(index, target as usize);
+        self.settings.extension_order = self.extensions.iter().map(entry_id).collect();
+        self.persist();
+        self.reload_actions();
+        self.refresh_settings_window(cx);
+    }
+
+    /// Recompose the action list from the extension entries, in their order.
+    ///
+    /// Called whenever that order changes, so the next selection offers the
+    /// buttons in the arrangement the user just chose. Anything the current
+    /// bar is showing is dropped: its buttons index into the old list.
+    fn reload_actions(&mut self) {
+        // Options feed matching (`option-foo=bar`) and URL expansion, so they
+        // are recomputed alongside the action list they help decide.
+        self.options = Arc::new(flatten_options(
+            &self.extensions,
+            &self.settings.extension_options,
+        ));
+        self.actions = Arc::new(compose(&self.extensions));
+        self.live.clear();
+        self.tooltip.hide();
+        self.bar.hide();
+    }
+
+    /// An extension option changed: store it, and let the matching pipeline
+    /// see the new value on the next selection.
+    fn set_option(&mut self, index: usize, option: String, value: String, cx: &mut gpui::Context<AppFrame>) {
+        let Some(entry) = self.extensions.get(index) else {
+            return;
+        };
+        let id = entry_id(entry);
+        self.settings
+            .extension_options
+            .entry(id)
+            .or_default()
+            .insert(option, value);
+        self.persist();
+        self.reload_actions();
+        self.refresh_settings_window(cx);
+    }
+
+    fn set_hold_trigger(&mut self, enabled: bool, cx: &mut gpui::Context<AppFrame>) {
+        self.settings.hold_trigger = enabled;
+        self.shared
+            .hold_trigger
+            .store(enabled, std::sync::atomic::Ordering::Release);
+        self.refresh_settings_window(cx);
+        self.persist();
     }
 
     fn open_extensions_dir(&self) {
@@ -376,26 +658,49 @@ impl App {
         }
     }
 
-    /// Push the whole of the current state into the main window.
-    fn publish(&self) {
-        self.main.set_enabled(self.settings.auto_trigger);
-        self.main
-            .set_clipboard_fallback(self.settings.clipboard_fallback);
-        self.main
-            .set_start_with_windows(self.settings.start_with_windows);
-        self.main.set_hotkey(self.settings.hotkey.clone().into());
-        self.main.set_bar_offset(self.settings.bar_offset);
-        self.main.set_hotkey_active(self._hotkey.is_some());
-
-        let items: Vec<ExtensionItem> = self.extensions.iter().map(describe).collect();
-        let enabled = self
+    /// Push the whole of the current state into the settings view.
+    fn publish(&self, view: &mut SettingsView, cx: &mut gpui::Context<SettingsView>) {
+        view.auto_trigger = self.settings.auto_trigger;
+        view.clipboard_fallback = self.settings.clipboard_fallback;
+        view.hold_trigger = self.settings.hold_trigger;
+        view.start_with_windows = self.settings.start_with_windows;
+        view.hotkey = self.settings.hotkey.clone();
+        view.bar_offset = self.settings.bar_offset;
+        view.hotkey_active = self._hotkey.is_some();
+        view.action_count = self.actions.len();
+        view.extensions = self
             .extensions
             .iter()
-            .filter(|e| e.is_enabled())
-            .count();
-        self.main.set_extension_count(self.extensions.len() as i32);
-        self.main.set_enabled_extension_count(enabled as i32);
-        self.main.set_extensions(ModelRc::new(VecModel::from(items)));
+            .enumerate()
+            .map(|(index, entry)| {
+                let stored = self.settings.extension_options.get(&entry_id(entry));
+                let mut row = describe_row(entry);
+                // Fill the current option values in place; describe_row alone
+                // cannot see the settings.
+                if row.options.is_empty() {
+                    row.options = option_fields(entry, &stored);
+                } else {
+                    for field in &mut row.options {
+                        if let Some(value) = stored.and_then(|m| m.get(&field.id)) {
+                            field.value = value.clone();
+                        }
+                    }
+                }
+                let _ = index;
+                row
+            })
+            .collect();
+        view.clipboard_stood_down =
+            flyclip_core::capture::clipboard::stood_down();
+        cx.notify();
+    }
+
+    fn refresh_settings_window(&self, cx: &mut gpui::Context<AppFrame>) {
+        if let Some(handle) = self.settings_window.as_ref() {
+            let _ = handle.update(cx, |view, _, cx| {
+                self.publish(view, cx);
+            });
+        }
     }
 
     fn persist(&self) {
@@ -409,10 +714,116 @@ impl App {
     }
 }
 
-/// Describe an extension for the list in the main window.
-fn describe(entry: &ExtensionEntry) -> ExtensionItem {
+struct Job {
+    actions: Arc<Vec<Offer>>,
+    options: Arc<HashMap<String, String>>,
+    index: usize,
+    text: String,
+    full_text: String,
+    deferred: Option<String>,
+    /// The source process, when known — passed through to scripts.
+    process: String,
+}
+
+/// The action thread's body, split out so the borrow on the frame ends before
+/// it starts.
+fn run_job(job: Job, modifiers: flyclip_ext::keycombo::Modifiers) {
+    let Some(action) = job.actions.get(job.index).map(|offer| &offer.action) else {
+        return;
+    };
+
+    // A deferred selection's text is read here and nowhere else. This is the
+    // thread to do it on: it belongs to nothing, and the wait — which can be a
+    // second when another program is sitting on the clipboard — falls after
+    // the click rather than before the bar.
+    let (full_text, matched) = match &job.deferred {
+        None => (job.full_text.clone(), job.text.clone()),
+        Some(process) => {
+            let started = std::time::Instant::now();
+            let Some(text) = flyclip_core::fetch_deferred_text(process) else {
+                tracing::warn!("{}: could not read the selection", action.title);
+                return;
+            };
+            tracing::debug!(
+                took_ms = started.elapsed().as_millis() as u64,
+                chars = text.chars().count(),
+                "read the deferred selection on click"
+            );
+
+            // The button was offered without knowing what it would act on, so
+            // the requirement it carries has not been checked yet. Checking it
+            // now is the difference between declining and doing the wrong
+            // thing confidently — opening a search for something that was
+            // never a URL, say.
+            let context = Context {
+                options: &job.options,
+                ..Context::default()
+            };
+            match action.matcher.evaluate(&text, process, &context) {
+                Some(hit) => (text, hit.matched),
+                None => {
+                    tracing::info!("{}: does not apply to this selection", action.title);
+                    return;
+                }
+            }
+        }
+    };
+
+    let invocation = flyclip_exec::Invocation {
+        full_text: &full_text,
+        matched: &matched,
+        options: &job.options,
+        modifiers,
+        // Assumed until the capture layer can report it; the cost of being
+        // wrong is a `paste-result` that only copies.
+        can_paste: true,
+        // The process the selection came from, for scripts that branch on the
+        // source app.
+        process: &job.process,
+    };
+    match flyclip_exec::run(action, &invocation) {
+        Ok(flyclip_exec::Effect::None) => {}
+        Ok(effect) => tracing::info!(?effect, "result windows are not built yet"),
+        Err(e) => tracing::warn!("{}: {e}", action.title),
+    }
+}
+
+/// The bar entry an action becomes.
+fn entry_for(action: &CompiledAction, builtin: bool) -> BarEntry {
+    // An explicit `icon` in the config wins; otherwise a guess from the kind.
+    let icon = action
+        .icon
+        .as_deref()
+        .and_then(named_icon)
+        .or_else(|| guess_icon(action));
+    BarEntry {
+        title: action.title.clone(),
+        icon,
+        builtin,
+    }
+}
+
+/// Icons for actions that did not name one.
+fn guess_icon(action: &CompiledAction) -> Option<Icon> {
+    use flyclip_ext::runtime::CompiledKind;
+    match &action.kind {
+        CompiledKind::Builtin { command } => match command.as_str() {
+            "copy" => Some(Icon::Copy),
+            "paste" => Some(Icon::Paste),
+            "mail" => Some(Icon::Mail),
+            "upper" => Some(Icon::Upper),
+            "lower" => Some(Icon::Lower),
+            _ => None,
+        },
+        CompiledKind::Url { .. } => Some(Icon::Link),
+        _ => None,
+    }
+}
+
+/// Describe an extension for the list in the settings window.
+fn describe_row(entry: &ExtensionEntry) -> flyclip_ui::ExtensionRow {
     let detail = match &entry.state {
-        ExtensionState::Failed => entry
+        flyclip_ext::registry::ExtensionState::Failed => entry
             .error
             .clone()
             .unwrap_or_else(|| "无法加载".into()),
@@ -424,231 +835,226 @@ fn describe(entry: &ExtensionEntry) -> ExtensionItem {
             detail
         }
     };
-    ExtensionItem {
-        name: entry.name.clone().into(),
-        detail: detail.into(),
+    flyclip_ui::ExtensionRow {
+        name: entry.name.clone(),
+        detail,
         enabled: entry.is_enabled(),
-        failed: matches!(entry.state, ExtensionState::Failed),
+        failed: matches!(entry.state, flyclip_ext::registry::ExtensionState::Failed),
+        options: option_fields(entry, &None),
     }
 }
 
-fn wire_main_window(window: &MainWindow) {
-    window.on_navigate({
-        let weak = window.as_weak();
-        move |page| {
-            if let Some(window) = weak.upgrade() {
-                window.set_page(page);
-            }
-        }
-    });
-    window.on_toggle_enabled(|| {
-        APP.with(|slot| {
-            let mut borrow = slot.borrow_mut();
-            if let Some(app) = borrow.as_mut() {
-                app.set_auto_trigger(!app.settings.auto_trigger);
-            }
-        });
-    });
-    window.on_toggle_clipboard_fallback(|| {
-        APP.with(|slot| {
-            let mut borrow = slot.borrow_mut();
-            if let Some(app) = borrow.as_mut() {
-                app.set_clipboard_fallback(!app.settings.clipboard_fallback);
-            }
-        });
-    });
-    window.on_toggle_start_with_windows(|| {
-        APP.with(|slot| {
-            let mut borrow = slot.borrow_mut();
-            if let Some(app) = borrow.as_mut() {
-                app.set_start_with_windows(!app.settings.start_with_windows);
-            }
-        });
-    });
-    window.on_toggle_extension(|index| {
-        tracing::info!(index, "enabling and disabling extensions is not wired up yet");
-    });
-    window.on_import_extension(|| {
-        APP.with(|slot| {
-            if let Some(app) = slot.borrow().as_ref() {
-                app.open_extensions_dir();
-            }
-        });
-    });
-}
+/// The option controls an extension's panel shows, current values resolved
+/// against what the user has set (falling back to declared defaults).
+fn option_fields(
+    entry: &ExtensionEntry,
+    stored: &Option<&std::collections::HashMap<String, String>>,
+) -> Vec<flyclip_ui::OptionField> {
+    use flyclip_ext::model::OptionType;
+    use flyclip_ui::OptionFieldKind;
 
-/// A bar button was clicked.
-///
-/// Lifts everything the action needs into owned values, then leaves the UI
-/// thread. Running here would freeze the bar — and if the target app happened
-/// to be flyclip itself, deadlock outright.
-fn on_bar_click(index: i32) {
-    let job = APP.with(|slot| {
-        let borrow = slot.borrow();
-        let app = borrow.as_ref()?;
-        let button = app.live.get(index as usize)?;
-        let action = app.actions.get(button.action)?;
-        if !action.stay_visible {
-            app.bar.hide();
-        }
-        Some(Job {
-            actions: Arc::clone(&app.actions),
-            options: Arc::clone(&app.options),
-            index: button.action,
-            text: button.text.clone(),
-            full_text: button.full_text.clone(),
-            deferred: button.deferred.clone(),
+    let Some(extension) = &entry.extension else {
+        return Vec::new();
+    };
+    let stored = stored.map(|m| m as &std::collections::HashMap<String, String>);
+    extension
+        .options
+        .iter()
+        .filter_map(|def| {
+            let current = stored
+                .and_then(|m| m.get(&def.identifier))
+                .cloned()
+                .or_else(|| def.default_value.clone())
+                .unwrap_or_default();
+            let kind = match &def.kind {
+                OptionType::Boolean => OptionFieldKind::Toggle,
+                OptionType::Multiple { values, labels } => OptionFieldKind::Choice {
+                    values: values.clone(),
+                    labels: labels.clone(),
+                },
+                OptionType::String { multiline } => OptionFieldKind::Text {
+                    multiline: *multiline,
+                },
+                OptionType::Secret => OptionFieldKind::Secret,
+                OptionType::Heading => return None,
+            };
+            Some(flyclip_ui::OptionField {
+                id: def.identifier.clone(),
+                label: def.label.clone().unwrap_or_else(|| def.identifier.clone()),
+                value: current,
+                kind,
+            })
         })
-    });
-    let Some(job) = job else { return };
+        .collect()
+}
 
-    // Read now, on the click: by the time the worker starts the user has let go.
-    let modifiers = flyclip_exec::current_modifiers();
-    let spawned = std::thread::Builder::new()
-        .name("flyclip-action".into())
-        .spawn(move || {
-            let Some(action) = job.actions.get(job.index) else {
-                return;
-            };
-
-            // A deferred selection's text is read here and nowhere else. This
-            // is the thread to do it on: it belongs to nothing, and the wait —
-            // which can be a second when another program is sitting on the
-            // clipboard — falls after the click rather than before the bar.
-            let (full_text, matched) = match &job.deferred {
-                None => (job.full_text.clone(), job.text.clone()),
-                Some(process) => {
-                    let started = std::time::Instant::now();
-                    let Some(text) = flyclip_core::fetch_deferred_text(process) else {
-                        tracing::warn!("{}: could not read the selection", action.title);
-                        return;
-                    };
-                    tracing::debug!(
-                        took_ms = started.elapsed().as_millis() as u64,
-                        chars = text.chars().count(),
-                        "read the deferred selection on click"
-                    );
-
-                    // The button was offered without knowing what it would act
-                    // on, so the requirement it carries has not been checked
-                    // yet. Checking it now is the difference between declining
-                    // and doing the wrong thing confidently — opening a search
-                    // for something that was never a URL, say.
-                    let context = Context {
-                        options: &job.options,
-                        ..Context::default()
-                    };
-                    match action.matcher.evaluate(&text, process, &context) {
-                        Some(hit) => (text, hit.matched),
-                        None => {
-                            tracing::info!(
-                                "{}: does not apply to this selection",
-                                action.title
-                            );
-                            return;
-                        }
-                    }
-                }
-            };
-
-            let invocation = flyclip_exec::Invocation {
-                full_text: &full_text,
-                matched: &matched,
-                options: &job.options,
-                modifiers,
-                // Assumed until the capture layer can report it; the cost of
-                // being wrong is a `paste-result` that only copies.
-                can_paste: true,
-            };
-            match flyclip_exec::run(action, &invocation) {
-                Ok(flyclip_exec::Effect::None) => {}
-                Ok(effect) => tracing::info!(?effect, "result windows are not built yet"),
-                Err(e) => tracing::warn!("{}: {e}", action.title),
-            }
-        });
-    if let Err(e) = spawned {
-        tracing::warn!("could not start the action thread: {e}");
+/// The flat options map the matcher and the URL tier see: every option of
+/// every enabled extension, stored value or declared default.
+fn flatten_options(
+    entries: &[ExtensionEntry],
+    stored: &std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+) -> HashMap<String, String> {
+    let mut flat = HashMap::new();
+    for entry in entries {
+        if !entry.is_enabled() {
+            continue;
+        }
+        let per = stored.get(&entry_id(entry));
+        for field in option_fields(entry, &per) {
+            flat.insert(field.id, field.value);
+        }
     }
+    flat
 }
 
-struct Job {
-    actions: Arc<Vec<CompiledAction>>,
-    options: Arc<HashMap<String, String>>,
-    index: usize,
-    text: String,
-    full_text: String,
-    deferred: Option<String>,
-}
-
-/// Everything the bar can offer: the built-ins, plus whatever is installed.
+/// Everything the bar can offer, assembled from the built-ins plus whatever
+/// is installed, in the user's saved order.
 ///
 /// A broken extension becomes a failed entry in the list and nothing more.
 /// Refusing to start because one config on disk is malformed would be the
 /// worst possible failure mode for a program that lives in the tray.
-fn load_actions() -> (Vec<ExtensionEntry>, Vec<CompiledAction>) {
-    let mut actions = builtin_actions();
-    let mut entries = Vec::new();
+fn load_all(settings: &Settings) -> (Vec<ExtensionEntry>, Vec<Offer>) {
+    // The built-ins come first the way PopClip's do: one entry per action,
+    // each switchable and movable on its own, not one bundled pseudo-entry.
+    let mut entries = builtin_entries();
 
     if let Some(dir) = settings::extensions_dir()
         && dir.is_dir()
     {
         match registry::scan_directory(&dir) {
-            Ok(scanned) => entries = scanned,
+            Ok(scanned) => entries.extend(scanned),
             Err(e) => tracing::warn!("could not scan {}: {e}", dir.display()),
         }
     }
 
-    for entry in &entries {
+    // Apply the user's off-switches…
+    for entry in &mut entries {
+        if !matches!(entry.state, flyclip_ext::registry::ExtensionState::Failed)
+            && settings
+                .disabled_extensions
+                .contains(&entry_id(entry))
+        {
+            entry.disable();
+        }
+    }
+    // …and their order. Anything the order does not mention keeps its place
+    // after everything it does, alphabetically as the scan sorted it.
+    let position = |entry: &ExtensionEntry| {
+        settings
+            .extension_order
+            .iter()
+            .position(|id| id == &entry_id(entry))
+    };
+    entries.sort_by_key(|entry| (position(entry), entry.name.to_lowercase()));
+
+    let actions = compose(&entries);
+    (entries, actions)
+}
+
+/// Whether an entry is one of flyclip's own: built-ins carry no path, having
+/// come from the embedded configs rather than a package on disk.
+fn is_builtin(entry: &ExtensionEntry) -> bool {
+    entry.path.as_os_str().is_empty()
+}
+
+/// Compile the enabled entries, in order, into the bar's action list.
+fn compose(entries: &[ExtensionEntry]) -> Vec<Offer> {
+    let mut actions = Vec::new();
+    for entry in entries {
         if !entry.is_enabled() {
             continue;
         }
         let Some(extension) = &entry.extension else {
             continue;
         };
-        match compile_extension(extension) {
+        // Built-ins have no package directory; `script file` references in
+        // them would be a flyclip bug, not a user's package.
+        let base = (!is_builtin(entry)).then_some(entry.path.as_path());
+        match compile_extension_in(extension, base) {
             Ok(compiled) => {
                 for warning in &compiled.warnings {
                     tracing::warn!("{}: {warning}", entry.name);
                 }
-                actions.extend(compiled.actions);
+                let builtin = is_builtin(entry);
+                actions.extend(compiled.actions.into_iter().map(|action| Offer {
+                    action,
+                    builtin,
+                }));
             }
             Err(e) => tracing::warn!("{}: {e}", entry.name),
         }
     }
-
-    (entries, actions)
+    actions
 }
 
-/// The built-in action set, built through the same model boundary a package
-/// extension goes through — so the built-ins double as a check that the model
+/// The built-in actions, one entry each — the way PopClip ships Copy, Paste
+/// and Search as individually managed extensions.
+///
+/// Each goes through the same JSON → model → compile pipeline a package
+/// extension goes through, so the built-ins double as a check that the model
 /// can express what we ask users to express.
-fn builtin_actions() -> Vec<CompiledAction> {
-    let root = serde_json::json!({
-        "name": "flyclip",
-        "actions": [
-            { "title": "复制", "command": "copy" },
-            { "title": "搜索", "url": "https://www.bing.com/search?q={flyclip text}", "clean query": true },
-            { "title": "打开链接", "url": "{flyclip text}", "requirements": ["url"] },
-            { "title": "发邮件", "command": "mail", "requirements": ["email"] },
-            { "title": "大写", "command": "upper", "after": "paste-result" },
-            { "title": "小写", "command": "lower", "after": "paste-result" }
-        ]
-    });
+///
+/// Paste leads: the long-press gesture exists to make it one hold away.
+fn builtin_entries() -> Vec<ExtensionEntry> {
+    const CONFIGS: &[(&str, &str)] = &[
+        (
+            "flyclip.paste",
+            r#"{ "name": "粘贴", "actions": [{ "title": "粘贴", "icon": "paste", "command": "paste" }] }"#,
+        ),
+        (
+            "flyclip.copy",
+            r#"{ "name": "复制", "actions": [{ "title": "复制", "icon": "copy", "command": "copy" }] }"#,
+        ),
+        (
+            "flyclip.search",
+            r#"{ "name": "搜索", "actions": [{ "title": "搜索", "icon": "search", "url": "https://www.bing.com/search?q={flyclip text}", "clean query": true }] }"#,
+        ),
+        (
+            "flyclip.open-link",
+            r#"{ "name": "打开链接", "actions": [{ "title": "打开链接", "icon": "link", "url": "{flyclip text}", "requirements": ["url"] }] }"#,
+        ),
+        (
+            "flyclip.mail",
+            r#"{ "name": "发邮件", "actions": [{ "title": "发邮件", "icon": "mail", "command": "mail", "requirements": ["email"] }] }"#,
+        ),
+        (
+            "flyclip.upper",
+            r#"{ "name": "大写", "actions": [{ "title": "大写", "icon": "upper", "command": "upper", "after": "paste-result" }] }"#,
+        ),
+        (
+            "flyclip.lower",
+            r#"{ "name": "小写", "actions": [{ "title": "小写", "icon": "lower", "command": "lower", "after": "paste-result" }] }"#,
+        ),
+    ];
 
-    let built = match Extension::from_value(&root) {
-        Ok(built) => built,
-        Err(e) => {
-            tracing::error!("the built-in actions do not build: {e}");
-            return Vec::new();
-        }
-    };
-    match compile_extension(&built.extension) {
-        Ok(compiled) => compiled.actions,
-        Err(e) => {
-            tracing::error!("the built-in actions do not compile: {e}");
-            Vec::new()
-        }
-    }
+    CONFIGS
+        .iter()
+        .filter_map(|(identifier, config)| {
+            let value: serde_json::Value = match serde_json::from_str(config) {
+                Ok(value) => value,
+                Err(e) => {
+                    tracing::error!("built-in {identifier} does not parse: {e}");
+                    return None;
+                }
+            };
+            match Extension::from_value(&value) {
+                Ok(built) => Some(ExtensionEntry {
+                    path: PathBuf::new(),
+                    identifier: Some((*identifier).into()),
+                    state: flyclip_ext::registry::ExtensionState::Enabled,
+                    warnings: built.warnings,
+                    error: None,
+                    name: built.extension.name.clone(),
+                    action_count: built.extension.actions.len(),
+                    extension: Some(built.extension),
+                }),
+                Err(e) => {
+                    tracing::error!("built-in {identifier} does not build: {e}");
+                    None
+                }
+            }
+        })
+        .collect()
 }
 
 /// Where extensions live, for the log line at startup.

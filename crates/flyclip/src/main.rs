@@ -4,11 +4,11 @@
 //!
 //! 1. claim single-instance, or hand off to the copy already running
 //! 2. load settings, reconciling them with the registry where the two overlap
-//! 3. start the event loop, and build everything else *inside* it
+//! 3. start the GPUI event loop, and build everything else *inside* it
 //!
-//! Step 3 is not stylistic. Slint creates native windows lazily, and the tray,
-//! the hotkey manager and the beacon window all need the thread that pumps
-//! their messages — which does not exist until the loop is running.
+//! Step 3 is not stylistic. GPUI owns the thread and its message pump, and the
+//! tray, the hotkey manager and the beacon window all need the thread whose
+//! pump dispatches to them — which does not exist until the loop is running.
 
 // A tray app should not flash a console window. Kept in debug builds so
 // `scripts/dev.ps1` can show the log.
@@ -68,27 +68,26 @@ fn main() -> anyhow::Result<()> {
 
     tracing::info!("extensions: {}", app::extensions_dir_display());
 
-    let shared = capture::Shared::new(settings.auto_trigger, settings.clipboard_fallback);
+    let shared = capture::Shared::new(
+        settings.auto_trigger,
+        settings.clipboard_fallback,
+        settings.hold_trigger,
+        settings.hold_trigger_ms,
+    );
     if let Err(e) = capture::spawn(shared.clone(), app::deliver) {
         anyhow::bail!("could not start the capture thread: {e}");
     }
 
-    app::build(settings, shared)?;
-
-    // The bar's native window has to wait for the loop to own the thread; see
-    // `app::build`. A one-shot timer is the earliest callback Slint will run.
-    let timer = slint::Timer::default();
-    timer.start(
-        slint::TimerMode::SingleShot,
-        std::time::Duration::from_millis(1),
-        app::realize,
-    );
-
     install_console_handler();
 
-    // Not `run_event_loop`: hiding the last window would otherwise end the
-    // process, and flyclip spends most of its life with no window shown.
-    slint::run_event_loop_until_quit()?;
+    gpui_platform::application()
+        .with_assets(flyclip_ui::assets::Assets)
+        .run(|cx| {
+            if let Err(e) = app::build(cx, settings, shared) {
+                tracing::error!("could not start the app: {e}");
+                cx.quit();
+            }
+        });
     Ok(())
 }
 
@@ -107,7 +106,7 @@ fn install_console_handler() {
     unsafe extern "system" fn handler(_event: u32) -> BOOL {
         // Returns immediately — a handler that takes more than a few seconds is
         // killed along with the process it was trying to shut down cleanly.
-        let _ = slint::quit_event_loop();
+        app::post(app::Event::Quit);
         // Handled: suppress the default, which is to terminate.
         BOOL(1)
     }

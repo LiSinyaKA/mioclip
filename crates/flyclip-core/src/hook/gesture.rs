@@ -74,6 +74,10 @@ pub enum TriggerKind {
     Drag,
     DoubleClick,
     ShiftClick,
+    /// The button held still past the long-press time. Not a selection: there
+    /// is nothing selected. The capture layer reads the clipboard instead and
+    /// offers paste-flavoured actions — PopClip's "hold the button" trigger.
+    Hold,
 }
 
 /// A completed selection gesture: capture text now.
@@ -119,6 +123,15 @@ pub struct GestureDetector {
 
     down_cursor: isize,
     clipboard_sequence: u32,
+
+    /// Long-press tracking. The button is down between `LeftDown` and `LeftUp`.
+    button_down: bool,
+    /// Whether this press already produced its [`TriggerKind::Hold`], so the
+    /// eventual release is not also classified.
+    hold_fired: bool,
+    /// Furthest the pointer has strayed from the press point while held. A
+    /// press that turns into a drag must not fire a hold halfway through.
+    hold_travel_sq: i64,
 }
 
 impl GestureDetector {
@@ -137,6 +150,9 @@ impl GestureDetector {
             last_click_was_quick: false,
             down_cursor: 0,
             clipboard_sequence: 0,
+            button_down: false,
+            hold_fired: false,
+            hold_travel_sq: 0,
         }
     }
 
@@ -149,10 +165,14 @@ impl GestureDetector {
                 self.last_window_rect = ev.window_rect;
                 self.down_cursor = ev.cursor;
                 self.clipboard_sequence = ev.clipboard_sequence;
+                self.button_down = true;
+                self.hold_fired = false;
+                self.hold_travel_sq = 0;
                 Some(Event::Dismiss)
             }
 
             MouseEventKind::LeftUp => {
+                self.button_down = false;
                 let kind = self.classify_release(&ev);
 
                 // History updates happen unconditionally, after classification,
@@ -165,12 +185,66 @@ impl GestureDetector {
                 kind.map(|kind| Event::Trigger(self.build_trigger(kind, &ev)))
             }
 
-            MouseEventKind::Wheel | MouseEventKind::OtherDown => Some(Event::Dismiss),
-            MouseEventKind::Move => None,
+            MouseEventKind::Wheel | MouseEventKind::OtherDown => {
+                // Another button while the left is held is not our gesture;
+                // cancel any pending long press along with everything else.
+                self.button_down = false;
+                self.hold_fired = false;
+                Some(Event::Dismiss)
+            }
+            MouseEventKind::Move => {
+                if self.button_down {
+                    self.hold_travel_sq = self
+                        .hold_travel_sq
+                        .max(ev.point.distance_sq(self.last_down_pos));
+                }
+                None
+            }
         }
     }
 
+    /// Time-based half of the recognizer.
+    ///
+    /// A long press is defined by the *absence* of events: the button goes
+    /// down, nothing moves, and the only thing that changes is the clock. So
+    /// the consumer polls this between events — every 40 ms in flyclip — and
+    /// the press crosses the threshold here.
+    ///
+    /// Fires at most once per press, and never for a press that has travelled
+    /// beyond the drag threshold: that one is on its way to being a selection.
+    pub fn tick(&mut self, now_ms: u32, hold_ms: u32) -> Option<Event> {
+        if !self.button_down || self.hold_fired {
+            return None;
+        }
+        if self.hold_travel_sq >= (MIN_DRAG_DISTANCE as i64).pow(2) {
+            return None;
+        }
+        let held_ms = now_ms.wrapping_sub(self.last_down_time);
+        if held_ms < hold_ms {
+            return None;
+        }
+
+        self.hold_fired = true;
+        tracing::debug!(held_ms, "gesture kind=Hold");
+        Some(Event::Trigger(Trigger {
+            kind: TriggerKind::Hold,
+            mouse_start: self.last_down_pos,
+            mouse_end: self.last_down_pos,
+            fallback_pos_level: PosLevel::MouseSingle,
+            hwnd: self.last_hwnd,
+            down_cursor: self.down_cursor,
+            up_cursor: self.down_cursor,
+            clipboard_sequence: self.clipboard_sequence,
+        }))
+    }
+
     fn classify_release(&mut self, ev: &RawMouseEvent) -> Option<TriggerKind> {
+        // A press that already fired its hold has shown its bar; the release
+        // is just the tail of that gesture, not the start of a new one.
+        if self.hold_fired {
+            self.last_click_was_quick = false;
+            return None;
+        }
         let held_ms = ev.time_ms.wrapping_sub(self.last_down_time);
         let this_click_quick = held_ms <= self.double_click_time_ms;
         let travel_sq = ev.point.distance_sq(self.last_down_pos);
@@ -248,6 +322,9 @@ impl GestureDetector {
             // Spans from the previous click to this one, which is the range the
             // user just extended over.
             TriggerKind::ShiftClick => (self.prev_up_pos, self.last_up_pos, PosLevel::MouseDual),
+            // Holds never reach this constructor — `tick` builds theirs — but
+            // the arm keeps the match honest about the enum it lives over.
+            TriggerKind::Hold => (self.last_down_pos, self.last_down_pos, PosLevel::MouseSingle),
         };
 
         Trigger {
@@ -305,6 +382,53 @@ mod tests {
     fn click(d: &mut GestureDetector, down: RawMouseEvent, up: RawMouseEvent) -> Option<Trigger> {
         d.on_event(down);
         trigger(d.on_event(up))
+    }
+
+    #[test]
+    fn hold_fires_once_after_the_threshold() {
+        let mut d = detector();
+        assert!(matches!(d.on_event(ev(MouseEventKind::LeftDown, 100, 100, 1_000)), Some(Event::Dismiss)));
+
+        // Below the threshold: nothing, however often the poll ticks.
+        assert!(d.tick(1_400, 500).is_none());
+        // At it: a hold, anchored on the press point.
+        let t = trigger(d.tick(1_500, 500)).expect("fires at the threshold");
+        assert_eq!(t.kind, TriggerKind::Hold);
+        assert_eq!(t.mouse_start, Point::new(100, 100));
+        assert_eq!(t.mouse_end, Point::new(100, 100));
+        // And never twice for the same press.
+        assert!(d.tick(1_800, 500).is_none());
+    }
+
+    #[test]
+    fn hold_release_does_not_classify() {
+        let mut d = detector();
+        d.on_event(ev(MouseEventKind::LeftDown, 100, 100, 1_000));
+        assert!(trigger(d.tick(1_600, 500)).is_some());
+        // The release must be inert: no drag, no shift-click capture.
+        assert!(d.on_event(ev(MouseEventKind::LeftUp, 105, 100, 1_700)).is_none());
+    }
+
+    #[test]
+    fn a_press_that_drags_never_fires_a_hold() {
+        let mut d = detector();
+        d.on_event(ev(MouseEventKind::LeftDown, 100, 100, 1_000));
+        // Strays past the drag threshold while held…
+        d.on_event(ev(MouseEventKind::Move, 120, 100, 1_200));
+        // …so the clock alone must not fire a hold.
+        assert!(d.tick(1_600, 500).is_none());
+        // And the release still classifies as the drag it became.
+        let t = trigger(d.on_event(ev(MouseEventKind::LeftUp, 130, 100, 1_300)))
+            .expect("drag as usual");
+        assert_eq!(t.kind, TriggerKind::Drag);
+    }
+
+    #[test]
+    fn a_quick_press_never_reaches_the_hold_threshold() {
+        let mut d = detector();
+        d.on_event(ev(MouseEventKind::LeftDown, 100, 100, 1_000));
+        d.on_event(ev(MouseEventKind::LeftUp, 100, 100, 1_100));
+        assert!(d.tick(1_200, 500).is_none());
     }
 
     #[test]

@@ -74,7 +74,7 @@ pub struct Beacon(#[allow(dead_code)] HWND);
 
 impl Beacon {
     /// Create it. Must be called on the thread that runs the message loop —
-    /// Slint's event loop pumps every window on its thread, this one included.
+    /// GPUI's event loop pumps every window on its thread, this one included.
     pub fn create(on_raise: fn()) -> anyhow::Result<Self> {
         let _ = ON_RAISE.set(on_raise);
 
@@ -116,9 +116,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     if msg == raise_message() {
         if let Some(handler) = ON_RAISE.get() {
             let handler = *handler;
-            // Posted rather than called: this runs inside a window procedure,
-            // and re-entering the UI from there is how event loops deadlock.
-            let _ = slint::invoke_from_event_loop(handler);
+            // The handler only posts to a channel: safe to call from inside a
+            // window procedure, where re-entering the UI would deadlock.
+            handler();
         }
         return LRESULT(0);
     }

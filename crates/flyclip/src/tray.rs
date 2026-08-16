@@ -4,13 +4,14 @@
 //!
 //! It shares the UI thread's message pump rather than running one of its own.
 //! `tray-icon` and `muda` both create ordinary windows on the calling thread,
-//! and Slint's event loop dispatches messages for every window on its thread —
-//! so building the tray from inside that loop is all the integration needed. A
-//! second pump was the thing to avoid, and this is how it is avoided.
+//! and GPUI's event loop dispatches messages for every window on its thread —
+//! so building the tray from inside that loop is all the integration needed.
+//! A second pump was the thing to avoid, and this is how it is avoided.
 
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+use crate::app;
 use crate::icon;
 
 /// What a menu entry asks the app to do.
@@ -58,10 +59,7 @@ pub struct Tray {
 
 impl Tray {
     /// Build the tray. Call from inside the event loop.
-    ///
-    /// `on_command` runs on the UI thread; it is a plain function pointer
-    /// because the handler `muda` installs is global and must be `Send + Sync`.
-    pub fn create(auto_trigger: bool, on_command: fn(Command)) -> anyhow::Result<Self> {
+    pub fn create(auto_trigger: bool) -> anyhow::Result<Self> {
         let menu = Menu::new();
         let show = MenuItem::with_id(Command::ShowMain.id(), "显示主界面", true, None);
         let auto = CheckMenuItem::with_id(
@@ -92,8 +90,9 @@ impl Tray {
                 return;
             };
             // Posted, never run here: this fires from inside a window
-            // procedure, where re-entering the UI would deadlock.
-            let _ = slint::invoke_from_event_loop(move || on_command(command));
+            // procedure, where re-entering the UI would deadlock. `post` is a
+            // non-blocking try_send.
+            app::post(app::Event::Command(command));
         }));
 
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
@@ -104,7 +103,7 @@ impl Tray {
                 ..
             } = event
             {
-                let _ = slint::invoke_from_event_loop(move || on_command(Command::ShowMain));
+                app::post(app::Event::Raise);
             }
         }));
 

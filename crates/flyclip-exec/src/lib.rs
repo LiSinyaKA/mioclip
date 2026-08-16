@@ -14,6 +14,7 @@
 //! event loop.
 
 pub mod builtin;
+pub mod shell;
 pub mod steps;
 
 #[cfg(windows)]
@@ -50,6 +51,10 @@ pub struct Invocation<'a> {
     /// Whether the source app can accept a paste. Governs whether
     /// `paste-result` pastes or falls back to copying.
     pub can_paste: bool,
+    /// Foreground process the selection came from, lowercased basename
+    /// (`"chrome.exe"`). PopClip calls the equivalent the bundle identifier;
+    /// scripts receive it as an environment variable.
+    pub process: &'a str,
 }
 
 /// What the UI must do once the action has run.
@@ -84,6 +89,18 @@ pub enum ExecError {
     OpenFailed(String),
     #[error("could not put text on the clipboard")]
     ClipboardWrite,
+    #[error("could not start {program:?}: {detail}")]
+    Spawn { program: String, detail: String },
+    #[error("a script file was named but the action has no package directory")]
+    MissingBase,
+    #[error("script file {name:?} is missing from the package")]
+    MissingScript { name: String },
+    #[error("the script exited with status {code}")]
+    ScriptStatus { code: i32 },
+    #[error("the script did not finish within its timeout")]
+    ScriptTimeout,
+    #[error("{0}")]
+    Io(String),
 }
 
 /// Run an action: `before` step, the action itself, `after` step.
@@ -134,7 +151,19 @@ fn perform(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Option<Strin
         // a value, so this is a legitimate action, not a stub.
         CompiledKind::Display => Ok(None),
 
-        CompiledKind::Shell { .. } => Err(ExecError::NotImplemented("Shell script")),
+        CompiledKind::Shell {
+            source,
+            interpreter,
+            stdin,
+        } => shell::run(
+            source,
+            interpreter.as_deref(),
+            stdin.as_deref(),
+            action.base.as_deref(),
+            action.identifier.as_deref(),
+            inv,
+        ),
+
         CompiledKind::JavaScript { .. } => Err(ExecError::NotImplemented("JavaScript")),
         CompiledKind::Module { .. } => Err(ExecError::NotImplemented("JavaScript module")),
 
