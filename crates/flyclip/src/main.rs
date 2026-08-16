@@ -18,6 +18,7 @@ mod app;
 mod autostart;
 mod capture;
 mod icon;
+mod protocol;
 mod settings;
 mod single;
 mod tray;
@@ -30,13 +31,28 @@ fn main() -> anyhow::Result<()> {
         tracing::info!("log: {}", path.display());
     }
 
+    let args: Vec<String> = std::env::args().collect();
+    let url_arg = args.iter().skip(1).find(|arg| arg.starts_with("flyclip://") || arg.contains("install-extension"));
+
     let Some(_claim) = single::claim() else {
-        // Not an error: double-clicking the icon of a program already running
-        // should show its window, and that is what this does.
-        tracing::info!("flyclip is already running; raising its window");
-        single::raise_existing();
+        if let Some(url) = url_arg {
+            tracing::info!("forwarding URL scheme invocation to running instance: {url}");
+            single::forward_to_existing(url);
+        } else {
+            tracing::info!("flyclip is already running; raising its window");
+            single::raise_existing();
+        }
         return Ok(());
     };
+
+    // Auto-register flyclip:// protocol in Windows registry
+    if let Err(e) = protocol::register() {
+        tracing::warn!("could not register flyclip:// URL scheme in registry: {e}");
+    }
+
+    if let Some(url) = url_arg {
+        protocol::handle_url(url);
+    }
 
     let (mut settings, warnings) = load_settings();
     for warning in &warnings {

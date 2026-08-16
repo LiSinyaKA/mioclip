@@ -1,25 +1,37 @@
-//! One flyclip at a time.
+//! One flyclip at a time, plus IPC forwarding for URL Scheme invocations.
 //!
 //! Two parts that have to work together: a named mutex proves whether anyone
 //! else is already running, and a hidden window gives that first instance a
 //! way to hear about it. Starting flyclip twice should raise the window that
-//! already exists, not put a second icon in the tray.
+//! already exists or pass incoming `flyclip://` URLs via `WM_COPYDATA`.
 
 use std::sync::OnceLock;
 
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, HWND_BROADCAST, PostMessageW, RegisterClassW,
-    RegisterWindowMessageW, WINDOW_EX_STYLE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    CreateWindowExW, DefWindowProcW, FindWindowW, HWND_BROADCAST, PostMessageW, RegisterClassW,
+    RegisterWindowMessageW, SendMessageW, WINDOW_EX_STYLE, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WS_OVERLAPPED, WM_COPYDATA,
 };
 use windows::core::{HSTRING, PCWSTR, w};
+
+/// Standard Win32 COPYDATASTRUCT layout for cross-process string passing.
+#[repr(C)]
+struct CopyData {
+    dw_data: usize,
+    cb_data: u32,
+    lp_data: *mut std::ffi::c_void,
+}
 
 /// Session-scoped, not `Global\`: flyclip is a per-user tray app, and two users
 /// signed in at once should each get their own.
 const MUTEX_NAME: PCWSTR = w!(r"Local\flyclip-single-instance");
 const WINDOW_CLASS: PCWSTR = w!("FlyclipBeacon");
+const WINDOW_TITLE: &str = "flyclip-beacon-window";
 
 /// A cross-process message id, the same number in every instance because it is
 /// derived from a string the whole system agrees on.
@@ -39,7 +51,7 @@ unsafe impl Send for Claim {}
 /// Try to become *the* flyclip.
 ///
 /// `None` means another instance already holds the claim; the caller should
-/// [`raise_existing`] and exit.
+/// [`raise_existing`] or forward arguments and exit.
 pub fn claim() -> Option<Claim> {
     // SAFETY: creates or opens the named mutex; the handle is ours to close.
     let handle = unsafe { CreateMutexW(None, true, MUTEX_NAME) }.ok()?;
@@ -51,34 +63,48 @@ pub fn claim() -> Option<Claim> {
     Some(Claim(handle))
 }
 
+/// Forward incoming command line arguments (e.g. `flyclip://...`) to the running instance.
+pub fn forward_to_existing(payload: &str) {
+    let window_title = HSTRING::from(WINDOW_TITLE);
+    let target = unsafe { FindWindowW(WINDOW_CLASS, PCWSTR(window_title.as_ptr())) };
+
+    if let Ok(hwnd) = target && !hwnd.is_invalid() {
+        let bytes = payload.as_bytes();
+        let copy_data = CopyData {
+            dw_data: 0x464C5943, // 'FLYC'
+            cb_data: bytes.len() as u32,
+            lp_data: bytes.as_ptr() as *mut _,
+        };
+
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_COPYDATA,
+                Some(WPARAM(0)),
+                Some(LPARAM(&copy_data as *const _ as isize)),
+            );
+        }
+    } else {
+        raise_existing();
+    }
+}
+
 /// Ask the running instance to show its window.
-///
-/// Broadcast rather than addressed, because finding the other process's window
-/// would mean guessing at a title. A registered message id is the supported way
-/// to do this: no other application will have the same number.
 pub fn raise_existing() {
-    // SAFETY: posting a registered message with no pointer payload is safe to
-    // broadcast; receivers that do not know the id ignore it.
     let _ = unsafe { PostMessageW(Some(HWND_BROADCAST), raise_message(), WPARAM(0), LPARAM(0)) };
 }
 
 /// What to run, on the UI thread, when a second instance asks to be let in.
 static ON_RAISE: OnceLock<fn()> = OnceLock::new();
 
-/// A hidden top-level window that exists only to hear the raise message.
-///
-/// Top-level and not message-only: `HWND_MESSAGE` windows are excluded from
-/// broadcasts, which is the one thing this window is for. `WS_EX_TOOLWINDOW`
-/// and never being shown keep it out of the taskbar and Alt-Tab.
+/// A hidden top-level window that exists only to hear the raise message and WM_COPYDATA.
 pub struct Beacon(#[allow(dead_code)] HWND);
 
 impl Beacon {
-    /// Create it. Must be called on the thread that runs the message loop —
-    /// GPUI's event loop pumps every window on its thread, this one included.
+    /// Create it. Must be called on the thread that runs the message loop.
     pub fn create(on_raise: fn()) -> anyhow::Result<Self> {
         let _ = ON_RAISE.set(on_raise);
 
-        // SAFETY: the module handle of the running executable.
         let instance = unsafe { GetModuleHandleW(None) }?;
 
         let class = WNDCLASSW {
@@ -87,16 +113,14 @@ impl Beacon {
             lpszClassName: WINDOW_CLASS,
             ..Default::default()
         };
-        // SAFETY: every pointer in the class outlives the call. Re-registering
-        // the same class fails harmlessly, which is why the result is ignored.
         unsafe { RegisterClassW(&class) };
 
-        // SAFETY: creating a window from a registered class with no parent.
+        let window_title = HSTRING::from(WINDOW_TITLE);
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 WINDOW_CLASS,
-                PCWSTR(HSTRING::from("flyclip").as_ptr()),
+                PCWSTR(window_title.as_ptr()),
                 WS_OVERLAPPED,
                 0,
                 0,
@@ -113,20 +137,30 @@ impl Beacon {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_COPYDATA {
+        let cds = unsafe { &*(l.0 as *const CopyData) };
+        if !cds.lp_data.is_null() && cds.cb_data > 0 {
+            let slice = unsafe { std::slice::from_raw_parts(cds.lp_data as *const u8, cds.cb_data as usize) };
+            if let Ok(text) = std::str::from_utf8(slice) {
+                crate::protocol::handle_url(text);
+            }
+        }
+        if let Some(handler) = ON_RAISE.get() {
+            (*handler)();
+        }
+        return LRESULT(1);
+    }
+
     if msg == raise_message() {
         if let Some(handler) = ON_RAISE.get() {
-            let handler = *handler;
-            // The handler only posts to a channel: safe to call from inside a
-            // window procedure, where re-entering the UI would deadlock.
-            handler();
+            (*handler)();
         }
         return LRESULT(0);
     }
-    // SAFETY: the default handler for a window we own.
+
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
 const _: () = {
-    // WS_EX_TOOLWINDOW must survive the cast the API signature asks for.
     assert!(WS_EX_TOOLWINDOW.0 == WINDOW_EX_STYLE(0x0000_0080).0);
 };
