@@ -176,14 +176,51 @@ pub struct OptionDef {
     pub kind: OptionType,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Platform {
+    Windows,
+    MacOS,
+    Linux,
+}
+
+impl Platform {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "windows" | "win" | "win32" => Some(Self::Windows),
+            "macos" | "mac" | "darwin" | "osx" => Some(Self::MacOS),
+            "linux" => Some(Self::Linux),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Extension {
     pub name: String,
     pub identifier: Option<String>,
     pub icon: Option<String>,
     pub description: Option<String>,
+    pub platforms: Vec<Platform>,
     pub options: Vec<OptionDef>,
     pub actions: Vec<Action>,
+}
+
+impl Extension {
+    /// Whether this extension is supported on the current compiling / running OS.
+    /// If `platforms` is empty, it is considered universal (all platforms).
+    pub fn is_supported_on_current_os(&self) -> bool {
+        if self.platforms.is_empty() {
+            return true;
+        }
+        #[cfg(target_os = "windows")]
+        return self.platforms.contains(&Platform::Windows);
+        #[cfg(target_os = "macos")]
+        return self.platforms.contains(&Platform::MacOS);
+        #[cfg(target_os = "linux")]
+        return self.platforms.contains(&Platform::Linux);
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        return true;
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -209,6 +246,8 @@ impl Extension {
         let name = localized(root.get("name"))
             .ok_or(ModelError::MissingName)?;
 
+        let platforms = build_platforms(root.get("platforms"));
+
         let action_values = collect_action_values(root, &mut warnings);
         let mut actions = Vec::new();
         for (index, value) in action_values.iter().enumerate() {
@@ -228,11 +267,24 @@ impl Extension {
                 identifier: root.get("identifier").and_then(as_string),
                 icon: root.get("icon").and_then(as_string),
                 description: localized(root.get("description")),
+                platforms,
                 options: build_options(root, &mut warnings),
                 actions,
             },
             warnings,
         })
+    }
+}
+
+fn build_platforms(val: Option<&Value>) -> Vec<Platform> {
+    match val {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(as_string)
+            .filter_map(|s| Platform::parse(&s))
+            .collect(),
+        Some(Value::String(s)) => Platform::parse(s).into_iter().collect(),
+        _ => Vec::new(),
     }
 }
 

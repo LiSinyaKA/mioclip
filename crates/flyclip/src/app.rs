@@ -865,6 +865,11 @@ fn option_fields(
                 .and_then(|m| m.get(&def.identifier))
                 .cloned()
                 .or_else(|| def.default_value.clone())
+                .or_else(|| match &def.kind {
+                    OptionType::Multiple { values, .. } => values.first().cloned(),
+                    OptionType::Boolean => Some("0".to_string()),
+                    _ => None,
+                })
                 .unwrap_or_default();
             let kind = match &def.kind {
                 OptionType::Boolean => OptionFieldKind::Toggle,

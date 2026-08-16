@@ -32,6 +32,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("mac os version", "macos version"),
     ("params", "parameters"),
     ("pass html", "capture html"),
+    ("platform", "platforms"),
     ("pop clip version", "popclip version"),
     ("preserve image color", "preserve color"),
     ("regular expression", "regex"),

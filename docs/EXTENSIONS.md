@@ -81,21 +81,58 @@ actions:
 
 ---
 
-### 示例 4：JavaScript 发起异步 HTTP 网络请求 (`flyclip.fetch`)
+### 示例 4：调用本地/远程 HTTP 服务（以 Pot Desktop 与 STranslate 为例）
 
 ```yaml
-name: 单词释义查询
-identifier: com.flyclip.extension.dict-lookup
-icon: iconify:mdi:book-open-page-variant
+name: Pot 划词翻译
+identifier: com.flyclip.extension.pot-desktop
+icon: Pot
+options:
+  - identifier: port
+    label: Pot 本地服务端口
+    type: string
+    default value: "60828"
 actions:
-  - title: 查词释义
+  - title: Pot 翻译
     javascript: |
-      const word = encodeURIComponent(flyclip.input.text.trim());
-      const res = await flyclip.fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${word}`);
-      const data = await res.json();
-      return data[0]?.meanings[0]?.definitions[0]?.definition || "未找到释义";
+      const text = flyclip.input.text.trim();
+      const port = flyclip.options.port || "60828";
+      // 发送本地 HTTP 请求到 Pot Desktop API
+      await flyclip.fetch(`http://127.0.0.1:${port}/api/translate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text })
+      });
     requirements: [text]
-    after: show-result
+```
+
+---
+
+### 示例 5：平台标记与 WebDAV 跨设备同步友好规范（STranslate 示例）
+
+> 💡 **WebDAV 同步哲学**：
+> 当用户在 Windows 上配置了仅支持 Windows 的专属扩展（如 STranslate），通过 WebDAV / 网盘将配置同步至 macOS / Linux 时：
+> - **允许无损安装并保留所有用户配置与插件文件**（不会报错阻断同步流程）。
+> - 运行引擎根据 `platforms: [windows]` 发现当前不在目标平台时，**自动在 UI 中置灰并静默禁用该动作**。
+> - 一旦配置同步回 Windows 设备，自动无缝恢复可用！
+
+```yaml
+name: STranslate 翻译
+identifier: com.flyclip.extension.stranslate
+icon: ST
+platforms: [windows] # 标记仅在 Windows 下激活，多端同步自动静默适配
+options:
+  - identifier: port
+    label: HTTP 端口
+    type: string
+    default value: "50020"
+actions:
+  - title: STranslate
+    javascript: |
+      const text = flyclip.input.text.trim();
+      const port = flyclip.options.port || "50020";
+      await flyclip.fetch(`http://127.0.0.1:${port}/text?content=${encodeURIComponent(text)}`);
+    requirements: [text]
 ```
 
 ---
