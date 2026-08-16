@@ -54,6 +54,7 @@ MSAA 捕获层、应用黑白名单界面、打包与签名。
 
 ## 文档
 
+- [`docs/EXTENSIONS.md`](docs/EXTENSIONS.md) —— **扩展规范与开发指南**：动作分类优先级、内嵌 JS 引擎、跨平台调用 CLI / 本地 HTTP 服务（Pot & STranslate）、WebDAV 多端同步兼容
 - [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) —— 需求与技术方案：做什么、怎么做、为什么这么定
 - [`docs/ROADMAP.md`](docs/ROADMAP.md) —— 计划与进度，含踩过的坑和被推翻的结论
 

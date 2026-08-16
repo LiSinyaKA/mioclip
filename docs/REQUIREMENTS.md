@@ -114,6 +114,8 @@ OLE 要求 STA，而捕获线程是 MTA（`uiautomation` 决定的，不可改�
 
 第 ③ 项不强求，但格式设计要为它留路——所以下面几乎全盘沿用 PopClip 的语义，这套东西经过了 217 个扩展的验证，自创一套只会更差。
 
+> 📖 **完整开发者实战指南与扩展规范**：请参阅 [`docs/EXTENSIONS.md`](EXTENSIONS.md)（含动作分类优先级、嵌入式 QuickJS 引擎规范、跨平台调用 CLI / 本地 HTTP 联动（Pot / STranslate）及 WebDAV 多端同步降级规范）。
+
 ### 5.1 打包形态
 
 | 形态 | 说明 |
