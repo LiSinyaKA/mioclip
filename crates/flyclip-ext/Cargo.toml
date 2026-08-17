@@ -11,11 +11,10 @@ repository.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde.workspace = true
+serde_json.workspace = true
 yaml_serde = "0.10"
 # Lookbehind and backreferences: PopClip's string regexes are ICU, which has
 # both, and the plain `regex` crate has neither.
 fancy-regex = "0.19"
-plist = "1.10.0"
 zip = { version = "8.6.0", default-features = false, features = ["deflate"] }

@@ -13,6 +13,9 @@ flyclip-ext.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+rquickjs = "0.12.2"
+ureq.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [

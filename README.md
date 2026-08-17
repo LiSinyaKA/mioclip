@@ -34,11 +34,11 @@ scripts\dev.bat             # 调试版，带控制台看日志
 - **选区捕获**：UI Automation（含坐标）→ 鼠标下的元素 → OLE 剪贴板兜底
 - **触发**：拖拽、双击、三击、Shift+点击；关掉自动划词即被动模式，按热键取词
 - **动作栏**：不抢焦点、多显示器、跨 DPI 定位
-- **扩展模型**：JSON / YAML / plist 配置，requirements 收窄、regex 匹配、before/after 步骤
+- **扩展模型**：YAML / JSON 配置（弃用旧版 plist，提供在线迁移转换工具），requirements 收窄、regex 匹配、before/after 步骤
 - **内置动作**：复制 / 剪切 / 粘贴 / 打开链接 / 发邮件 / 大小写转换 / trim
 - **系统集成**：托盘、单实例、开机自启、全局热键、配置持久化
 
-PopClip 官方的 217 个扩展里，**171 个非模块配置全部解析并编译通过**：
+PopClip 官方语料中 **86 个现代配置（YAML/JSON）全部解析并编译通过**（131 个旧版 plist 扩展已提供一键转 YAML 工具）：
 
 ```
 cargo run -p flyclip-ext --example corpus

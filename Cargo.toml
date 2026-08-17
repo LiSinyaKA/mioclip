@@ -20,6 +20,9 @@ anyhow = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs"] }
 
 # GPUI community edition, pinned to a commit like navop does. The crates.io
 # `gpui-ce` publish does not include `gpui_platform`, which is the entry point

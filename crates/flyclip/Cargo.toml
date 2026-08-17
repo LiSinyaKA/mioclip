@@ -20,11 +20,11 @@ flyclip-ui.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-serde_json = "1"
+serde_json.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 async-channel.workspace = true
-ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs"] }
+ureq.workspace = true
 
 # Default features pull in gtk and libxdo, which are Linux-only and would only
 # slow the build down here.

@@ -10,7 +10,6 @@
 //! script that names none gets PowerShell on Windows, for the same reason
 //! PopClip's default is `sh`: it is the shell that is simply *there*.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -76,39 +75,68 @@ pub(super) fn run(
         detail: e.to_string(),
     })?;
 
-    // The stdin pipe must be closed one way or the other before waiting: a
-    // child that reads stdin would otherwise block against an open pipe we
-    // never intend to write to, and the timeout below would kill it.
-    if let Some(template) = stdin_template {
-        let bytes = flyclip_ext::url::expand(
-            template,
-            inv.matched,
-            inv.options,
-            flyclip_ext::UrlFlags::default(),
-        );
-        if let Some(mut stdin) = child.stdin.take() {
-            // Errors ignored on purpose: the script may exit without reading,
-            // and a broken pipe at this point is not ours to report.
-            let _ = stdin.write_all(bytes.as_bytes());
-        }
-    } else {
-        drop(child.stdin.take());
-    }
+    // Concurrently drain stdout and stderr so large outputs never fill the OS pipe buffer
+    let stdout_handle = child.stdout.take().map(|mut out| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut b = Vec::new();
+            let _ = out.read_to_end(&mut b);
+            b
+        })
+    });
+
+    let stderr_handle = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut b = Vec::new();
+            let _ = err.read_to_end(&mut b);
+            b
+        })
+    });
+
+    // Write to stdin asynchronously in a separate thread so writing large inputs
+    // never blocks against a streaming child process that writes to stdout before finishing reading.
+    let stdin_handle = child.stdin.take().map(|mut stdin| {
+        let bytes = if let Some(template) = stdin_template {
+            flyclip_ext::url::expand(
+                template,
+                inv.matched,
+                inv.options,
+                flyclip_ext::UrlFlags::default(),
+            )
+            .into_bytes()
+        } else {
+            Vec::new()
+        };
+        std::thread::spawn(move || {
+            if !bytes.is_empty() {
+                use std::io::Write;
+                let _ = stdin.write_all(&bytes);
+            }
+            drop(stdin);
+        })
+    });
 
     let status = wait(&mut child)?;
 
+    let stdout = stdout_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let _ = stdin_handle.and_then(|h| h.join().ok());
+
     if !status.success() {
+        let stderr_text = String::from_utf8_lossy(&stderr).trim().to_string();
+        let detail = if stderr_text.is_empty() {
+            None
+        } else {
+            Some(stderr_text)
+        };
         return Err(crate::ExecError::ScriptStatus {
             code: status.code().unwrap_or(-1),
+            detail,
         });
     }
 
-    // Drains the pipes now that the child has exited; the inner wait returns
-    // immediately.
-    let output = child
-        .wait_with_output()
-        .map_err(|e| crate::ExecError::Io(e.to_string()))?;
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = String::from_utf8_lossy(&stdout);
     let trimmed = text.trim();
     Ok((!trimmed.is_empty()).then(|| trimmed.to_string()))
 }
@@ -267,6 +295,30 @@ mod tests {
         let options = HashMap::new();
         let err =
             run(&source, None, None, None, None, &invocation("x", &options)).unwrap_err();
-        assert!(matches!(err, crate::ExecError::ScriptStatus { code: 3 }));
+        assert!(matches!(err, crate::ExecError::ScriptStatus { code: 3, .. }));
+    }
+
+    #[test]
+    fn a_large_stdin_streams_without_deadlock() {
+        // Create 128KB payload to exceed the OS pipe buffer capacity.
+        // Note: Payload is ASCII so UTF-16 code units in PowerShell ($txt.Length) match Rust byte count (.len()).
+        let large_text = "line with some text content\r\n".repeat(4500);
+        let options = HashMap::new();
+        let expected_len = flyclip_ext::url::expand(
+            "{popclip text}",
+            &large_text,
+            &options,
+            flyclip_ext::UrlFlags::default(),
+        )
+        .len()
+        .to_string();
+
+        let source = ScriptSource::Inline(
+            "$txt = [Console]::In.ReadToEnd(); Write-Output $txt.Length".into(),
+        );
+        let inv = invocation(&large_text, &options);
+        let result = run(&source, None, Some("{popclip text}"), None, None, &inv)
+            .expect("large stdin stream completes without pipe deadlock");
+        assert_eq!(result.as_deref(), Some(expected_len.as_str()));
     }
 }

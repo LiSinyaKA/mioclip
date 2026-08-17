@@ -124,7 +124,7 @@ OLE 要求 STA，而捕获线程是 MTA（`uiautomation` 决定的，不可改�
 | **包（Package）** | 名为 `X.flyclipext` 的目录，含配置文件 + 任意资源。保留文件名：`Config[.*]`、`_Signature.plist` |
 | **压缩包** | `.flyclipextz` |
 
-配置文件按基名 `Config` 解析（**大小写敏感**），扩展名决定格式：`.json` / `.yaml` / `.plist`（仅为导入 PopClip）/ `.js` / `.ts`（模块）/ 其他或无扩展名 → 按片段解析。
+配置文件按基名 `Config` 解析（**大小写敏感**），扩展名决定格式：`.yaml` / `.json`（推荐标准）/ `.plist`（已弃用，导入时明确提示转为 Config.yaml）/ `.js` / `.ts`（模块）/ 其他或无扩展名 → 按片段解析。
 
 > ⚠️ PopClip 文档未定义**多个 `Config.*` 并存时的优先级**，官方 217 个扩展里也没有实例。flyclip 明确规定：按上表顺序取第一个存在的，并在加载日志里告警。
 

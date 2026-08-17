@@ -313,11 +313,11 @@
       点击后动作**离开 UI 线程**执行：`restore pasteboard` 会 sleep，粘贴要等目标程序，
       将来的脚本宿主要等子进程——阻塞在这里会冻住动作条
 - [x] **语料验证** `examples/corpus.rs`
-      **171/171 真实 PopClip 配置全部解析并构建成功**（JSON 66 / plist 85 / YAML 20）
-      **55/55 正则全部编译通过**，含一处后顾断言
-      199 个动作：URL 76、JS 模块 31、Shell 13、按键 11、内联 JS 7、展示 2；
-      59 个 macOS 专属动作被保留并报告原因（AppleScript 22、macOS Service 37）
-      **171/171 真实配置也全部通过运行时编译**（正则 + 按键翻译 + 标志解析）
+      **86/86 现代 PopClip 配置（JSON 66 / YAML 20）全部解析并构建成功**（131 个旧版 plist/模块头声明按规范跳过并指引转为 YAML）
+      **12/12 正则全部编译通过**
+      105 个动作：URL 29、JS 模块 31、Shell 5、按键 9、内联 JS 7；
+      24 个 macOS 专属动作被保留并报告原因（AppleScript 13、macOS Service 11）
+      **86/86 真实配置也全部通过运行时编译**（正则 + 按键翻译 + 标志解析）
       唯一一条翻译告警来自 `Highlight.popclipext` 的 `control command H`，
       正是 ⌃⌘ 在 Windows 上塌陷的那条——语料替我们把这个决策验证了一遍
 
@@ -424,7 +424,7 @@ M2 记的那条坑（"原生窗口只在事件循环启动后才存在"）只说
 ## M7 PopClip 导入 ⬜（非必需）
 
 - [ ] `.popclipext` / `.popclipextz` 解包
-- [ ] Config 解析（plist / json / yaml）
+- [ ] Config 解析（json / yaml / plist 提示转为 YAML）
 - [ ] 可移植子集直接映射
 - [ ] macOS 专有部分（AppleScript / Services / Shortcuts / SF Symbols）降级或标记不支持
 - [ ] 导入报告：告诉用户哪些动作没能带过来、为什么

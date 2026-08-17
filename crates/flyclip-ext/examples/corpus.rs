@@ -233,7 +233,7 @@ fn main() {
 }
 
 fn has_supported_config(dir: &std::path::Path) -> bool {
-    ["Config.json", "Config.yaml", "Config.yml", "Config.plist"]
+    ["Config.json", "Config.yaml", "Config.yml"]
         .iter()
         .any(|n| dir.join(n).is_file())
 }
@@ -242,7 +242,7 @@ fn guess_format(dir: &std::path::Path) -> String {
     for (name, format) in [
         ("Config.json", Format::Json),
         ("Config.yaml", Format::Yaml),
-        ("Config.plist", Format::Plist),
+        ("Config.yml", Format::Yaml),
     ] {
         if dir.join(name).is_file() {
             return format!("{format:?}");
@@ -310,7 +310,7 @@ fn report(
         ok += tally.ok;
         failed += tally.failed;
     }
-    println!("{:<8} {unsupported:>6}   (js/ts module headers, not yet supported)", "skipped");
+    println!("{:<8} {unsupported:>6}   (deprecated Config.plist + module headers)", "skipped");
     println!("\nparsed {ok} of {} attempted", ok + failed);
 
     for tally in by_format.values() {

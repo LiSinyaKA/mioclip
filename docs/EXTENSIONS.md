@@ -160,7 +160,7 @@ actions:
     javascript: |
       const text = flyclip.input.text;
       const mode = flyclip.options.mode;
-      const urlSafe = flyclip.options.url_safe === "1";
+      const urlSafe = flyclip.options.url_safe === true || flyclip.options.url_safe === "1";
 
       if (mode === "encode") {
         let b64 = btoa(unescape(encodeURIComponent(text)));
@@ -197,18 +197,33 @@ actions:
 
 ---
 
-## 📌 Host API 全局对象速查表
+## 📌 Host API 与标准内置函数速查表
 
-在 JavaScript 扩展环境中，FlyClip 注入了以下跨平台标准 API：
+### 1. FlyClip 宿主特权能力 (`flyclip.*`)
 
 | API | 类型 | 说明 |
 | :--- | :--- | :--- |
-| `flyclip.input.text` | `String` | 当前选中的文本字符串 |
-| `flyclip.options.<id>` | `String` | 读取在设置中配置的参数选项值 |
+| `flyclip.input.text` | `String` | 当前选中的文本字符串（经过正则/规则收窄） |
+| `flyclip.input.fullText` | `String` | 原始完整选中文本 |
+| `flyclip.options.<id>` | `String \| Boolean` | 读取在设置中配置的参数选项值（布尔选项为 `true`/`false`，字符串/单选为 `String`） |
+| `flyclip.readClipboard()` | `Function` | 读取当前系统剪贴板纯文本内容 |
+| `flyclip.copy(text)` / `copyText(text)` | `Function` | 将指定文本写入系统剪贴板 |
+| `flyclip.paste(text?)` / `pasteText(text?)` | `Function` | 写入剪贴板并模拟 Ctrl+V 粘贴到焦点光标处 |
+| `flyclip.openUrl(url)` | `Function` | 使用默认浏览器打开指定 URL |
+| `flyclip.pressKey(combo)` | `Function` | 硬件级模拟键盘快捷键（如 `"ctrl c"`） |
+| `flyclip.showText(text)` | `Function` | 在 FlyClip 悬浮栏上展示提示字符串 |
 | `flyclip.run(command, args)` | `Function` | 调用本地外部命令行程序，返回 `{ stdout, stderr, code }` |
-| `flyclip.fetch(url, options)` | `Async Function` | 原生异步 HTTP 网络请求，返回类似 Web Fetch 的 Response 对象 |
-| `flyclip.clipboard.read()` | `Async Function` | 读取当前剪贴板纯文本内容 |
-| `flyclip.clipboard.write(text)` | `Async Function` | 将文本写入系统剪贴板 |
+| `flyclip.fetch(url, options)` | `Async Function` | 原生 HTTP 网络请求，返回包含 `.ok`, `.status`, `.text()`, `.json()` 的响应对象 |
+
+### 2. 标准内置全局函数（直接裸调用，无需前缀）
+
+| 全局函数 | 示例 | 说明 |
+| :--- | :--- | :--- |
+| `sleep(ms)` / `wait(ms)` | `await sleep(100);` | 异步延时等待指定毫秒数 |
+| `btoa(str)` | `btoa("hello")` | 标准 Base64 编码 |
+| `atob(b64)` | `atob("aGVsbG8=")` | 标准 Base64 解码 |
+| `JSON.parse` / `stringify` | `JSON.parse(str)` | 标准 JSON 序列化与解析 |
+| `console.log` / `print` | `console.log("val")` | 调试日志输出 |
 
 ---
 

@@ -14,6 +14,7 @@
 //! event loop.
 
 pub mod builtin;
+pub mod javascript;
 pub mod shell;
 pub mod steps;
 
@@ -95,10 +96,14 @@ pub enum ExecError {
     MissingBase,
     #[error("script file {name:?} is missing from the package")]
     MissingScript { name: String },
-    #[error("the script exited with status {code}")]
-    ScriptStatus { code: i32 },
+    #[error("script path {0:?} was rejected (forbidden traversal or absolute path)")]
+    InvalidScriptPath(String),
+    #[error("the script exited with status {code}{}", .detail.as_ref().map(|d| format!(": {d}")).unwrap_or_default())]
+    ScriptStatus { code: i32, detail: Option<String> },
     #[error("the script did not finish within its timeout")]
     ScriptTimeout,
+    #[error("JavaScript error: {0}")]
+    JavaScript(String),
     #[error("{0}")]
     Io(String),
 }
@@ -123,9 +128,9 @@ pub fn run(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Effect, Exec
 fn perform(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Option<String>, ExecError> {
     match &action.kind {
         CompiledKind::Url { template, flags } => {
+            // Holding Alt asks for an exact-phrase search; the config
+            // cannot know, so it is filled in here.
             let flags = url::UrlFlags {
-                // Holding Alt asks for an exact-phrase search; the config
-                // cannot know, so it is filled in here.
                 verbatim: inv.modifiers.alt,
                 ..*flags
             };
@@ -164,7 +169,12 @@ fn perform(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Option<Strin
             inv,
         ),
 
-        CompiledKind::JavaScript { .. } => Err(ExecError::NotImplemented("JavaScript")),
+        CompiledKind::JavaScript { source } => javascript::run(
+            source,
+            action.base.as_deref(),
+            action.identifier.as_deref(),
+            inv,
+        ),
         CompiledKind::Module { .. } => Err(ExecError::NotImplemented("JavaScript module")),
 
         CompiledKind::Unsupported { kind, reason } => Err(ExecError::Unsupported { kind, reason }),

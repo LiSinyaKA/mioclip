@@ -21,22 +21,20 @@ const CANDIDATES: &[(&str, Format)] = &[
     ("Config.json", Format::Json),
     ("Config.yaml", Format::Yaml),
     ("Config.yml", Format::Yaml),
-    ("Config.plist", Format::Plist),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Json,
     Yaml,
-    /// Apple XML property list. Supported for importing PopClip extensions,
-    /// where it is the most common format by some margin.
-    Plist,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("no Config file found in {0}")]
     NotFound(String),
+    #[error("{path}: Config.plist is a macOS property list format no longer supported by FlyClip, please convert to Config.yaml or Config.json")]
+    UnsupportedFormat { path: String },
     #[error("reading {path}: {source}")]
     Io {
         path: String,
@@ -71,6 +69,11 @@ pub fn load_package(dir: &Path) -> Result<LoadedConfig, ConfigError> {
         .collect();
 
     let Some((name, format)) = present.first().copied() else {
+        if dir.join("Config.plist").is_file() {
+            return Err(ConfigError::UnsupportedFormat {
+                path: dir.join("Config.plist").display().to_string(),
+            });
+        }
         return Err(ConfigError::NotFound(dir.display().to_string()));
     };
 
@@ -111,17 +114,6 @@ pub fn load_file(path: &Path, format: Format) -> Result<LoadedConfig, ConfigErro
                 format,
                 message: e.to_string(),
             })?
-        }
-        Format::Plist => {
-            let value =
-                plist::Value::from_reader_xml(std::io::Cursor::new(&text_or_bytes)).map_err(
-                    |e| ConfigError::Parse {
-                        path: display.clone(),
-                        format,
-                        message: e.to_string(),
-                    },
-                )?;
-            plist_to_json(value)
         }
     };
 
@@ -167,35 +159,6 @@ pub fn normalize_keys(value: Value) -> Value {
 
 /// Convert a property list into the common JSON value tree.
 ///
-/// `Data`, `Date` and `Uid` have no JSON counterpart. None of them can appear
-/// in a meaningful config field, so they degrade to strings rather than
-/// failing the whole file — `_Signature.plist` aside, they show up only in
-/// stray metadata.
-fn plist_to_json(value: plist::Value) -> Value {
-    match value {
-        plist::Value::String(s) => Value::String(s),
-        plist::Value::Boolean(b) => Value::Bool(b),
-        plist::Value::Integer(i) => i
-            .as_signed()
-            .map(Value::from)
-            .or_else(|| i.as_unsigned().map(Value::from))
-            .unwrap_or(Value::Null),
-        plist::Value::Real(f) => serde_json::Number::from_f64(f)
-            .map(Value::Number)
-            .unwrap_or(Value::Null),
-        plist::Value::Array(items) => Value::Array(items.into_iter().map(plist_to_json).collect()),
-        plist::Value::Dictionary(dict) => Value::Object(
-            dict.into_iter()
-                .map(|(k, v)| (k, plist_to_json(v)))
-                .collect(),
-        ),
-        plist::Value::Data(bytes) => Value::String(format!("<{} bytes>", bytes.len())),
-        plist::Value::Date(d) => Value::String(format!("{d:?}")),
-        plist::Value::Uid(u) => Value::String(u.get().to_string()),
-        _ => Value::Null,
-    }
-}
-
 fn type_name(v: &Value) -> &'static str {
     match v {
         Value::Null => "null",
@@ -279,27 +242,6 @@ mod tests {
         assert_eq!(loaded.format, Format::Yaml);
         assert_eq!(loaded.value["name"], "Say");
         assert_eq!(loaded.value["shell script"], "echo hi");
-    }
-
-    #[test]
-    fn parses_plist_and_normalises() {
-        let dir = tempdir();
-        std::fs::write(
-            dir.join("Config.plist"),
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-  <key>Extension Name</key><string>Wikipedia</string>
-  <key>Required Software Version</key><integer>693</integer>
-  <key>Preserve Aspect</key><true/>
-</dict></plist>"#,
-        )
-        .unwrap();
-
-        let loaded = load_package(&dir).unwrap();
-        assert_eq!(loaded.format, Format::Plist);
-        assert_eq!(loaded.value["name"], "Wikipedia");
-        assert_eq!(loaded.value["popclip version"], 693);
-        assert_eq!(loaded.value["preserve aspect"], true);
     }
 
     #[test]
