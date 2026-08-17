@@ -17,6 +17,7 @@
 mod app;
 mod autostart;
 mod capture;
+mod downloader;
 mod icon;
 mod protocol;
 mod settings;

@@ -51,6 +51,8 @@ pub struct Settings {
     /// Option values the user has set, by extension identifier then option
     /// identifier. Anything absent uses the option's declared default.
     pub extension_options: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    /// Online update source URLs for extensions installed via online packages.
+    pub extension_sources: std::collections::HashMap<String, String>,
     /// Every key we did not recognise, preserved as-is.
     pub extra: Map<String, Value>,
 }
@@ -74,6 +76,7 @@ impl Default for Settings {
             extension_order: Vec::new(),
             disabled_extensions: Vec::new(),
             extension_options: std::collections::HashMap::new(),
+            extension_sources: std::collections::HashMap::new(),
             extra: Map::new(),
         }
     }
@@ -92,6 +95,7 @@ const KNOWN: &[&str] = &[
     "extension order",
     "disabled extensions",
     "extension options",
+    "extension sources",
 ];
 
 /// How far the bar may be pushed from the selection, either way.
@@ -188,6 +192,20 @@ impl Settings {
             )),
         }
 
+        match map.get("extension sources") {
+            None => {}
+            Some(Value::Object(sources)) => {
+                for (id, url_val) in sources {
+                    if let Some(url_str) = url_val.as_str() {
+                        settings.extension_sources.insert(id.clone(), url_str.to_string());
+                    }
+                }
+            }
+            Some(other) => warnings.push(format!(
+                "\"extension sources\" should be an object of strings, found {other}"
+            )),
+        }
+
         match map.get("hotkey") {
             None => {}
             Some(Value::String(s)) if !s.trim().is_empty() => settings.hotkey = s.clone(),
@@ -259,6 +277,7 @@ impl Settings {
             "extension order": self.extension_order,
             "disabled extensions": self.disabled_extensions,
             "extension options": self.extension_options,
+            "extension sources": self.extension_sources,
         }) {
             Value::Object(map) => map,
             _ => unreachable!("json! of an object literal"),
@@ -462,6 +481,7 @@ mod tests {
             extension_order: vec!["flyclip.paste".into(), "a.popclipext".into()],
             disabled_extensions: vec!["b.popclipext".into()],
             extension_options: [("com.flyclip.search".into(), [("engine".into(), "google".into())].into())].into(),
+            extension_sources: std::collections::HashMap::new(),
             extra: Map::new(),
         };
         original.extra.insert("scratch".into(), json!(7));

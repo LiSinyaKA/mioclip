@@ -7,7 +7,7 @@
 //! app state directly.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use flyclip_core::{Anchor, Place, Selection, win as core_win};
@@ -510,6 +510,13 @@ impl AppFrame {
                                 weak.update(cx, |frame, cx| frame.delete_extension(index, cx));
                         }
                     }),
+                    update_extension: Box::new({
+                        let weak = weak.clone();
+                        move |index, cx: &mut App| {
+                            let _ =
+                                weak.update(cx, |frame, cx| frame.update_extension(index, cx));
+                        }
+                    }),
                 },
             )
         });
@@ -552,24 +559,32 @@ impl AppFrame {
             "内联 YAML 代码片段".to_string()
         };
 
-        if let Some(handle) = self.settings_window.as_ref() {
-            let _ = handle.update(cx, |view, window, cx| {
-                view.set_install_dialog(
-                    Some(flyclip_ui::InstallDialog {
-                        name: req.name.clone(),
-                        id: req.id.clone(),
-                        source: source_desc,
-                        is_snippet,
-                    }),
-                    cx,
-                );
-                window.activate_window();
+        let weak = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = weak.update(cx, |frame, cx| {
+                if let Some(handle) = frame.settings_window.as_ref() {
+                    let _ = handle.update(cx, |view, window, cx| {
+                        view.set_install_dialog(
+                            Some(flyclip_ui::InstallDialog {
+                                name: req.name.clone(),
+                                id: req.id.clone(),
+                                source: source_desc,
+                                is_snippet,
+                                is_installing: false,
+                                progress: None,
+                                progress_label: String::new(),
+                            }),
+                            cx,
+                        );
+                        window.activate_window();
+                    });
+                }
             });
-        }
+        });
     }
 
     fn confirm_install(&mut self, cx: &mut gpui::Context<AppFrame>) {
-        let Some(req) = self.pending_install.take() else {
+        let Some(req) = self.pending_install.clone() else {
             return;
         };
 
@@ -578,62 +593,174 @@ impl AppFrame {
         };
         let _ = std::fs::create_dir_all(&ext_dir);
 
+        let ext_name = req.name.clone();
+        let ext_id = req.id.clone().unwrap_or_else(|| req.name.clone());
+
         if let Some(url) = req.url {
             let filename = format!("{}.flyclipextz", req.name);
             let dest = ext_dir.join(&filename);
-            let dest_str = dest.display().to_string();
-            tracing::info!("downloading extension package from {url} to {dest_str}");
+            let url_clone = url.clone();
+            let dest_clone = dest.clone();
 
-            let output = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-Command", &format!("Invoke-WebRequest -Uri '{url}' -OutFile '{dest_str}'")])
-                .output();
+            let (tx, rx) = async_channel::unbounded::<crate::downloader::DownloadProgress>();
 
-            match output {
-                Ok(res) if res.status.success() => {
-                    tracing::info!("extension package downloaded successfully: {dest_str}");
+            // Spawn native Rust streaming download thread
+            std::thread::spawn(move || {
+                let res = crate::downloader::download_file_streaming(
+                    &url_clone,
+                    &dest_clone,
+                    move |p| {
+                        let _ = tx.send_blocking(p);
+                    },
+                );
+                if let Err(e) = res {
+                    tracing::error!("download failed: {e}");
                 }
-                Ok(res) => {
-                    tracing::error!("download error: {}", String::from_utf8_lossy(&res.stderr));
+            });
+
+            // Listen to progress on UI thread
+            cx.spawn(async move |weak, cx| {
+                while let Ok(progress) = rx.recv().await {
+                    let _ = cx.update(|cx| {
+                        let _ = weak.update(cx, |frame, cx| {
+                            if let Some(handle) = frame.settings_window.as_ref() {
+                                let _ = handle.update(cx, |view, _, cx| {
+                                    if let Some(d) = view.install_dialog.as_mut() {
+                                        d.is_installing = true;
+                                        d.progress = progress.percent;
+                                        d.progress_label = progress.status.clone();
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                        });
+                    });
                 }
-                Err(e) => {
-                    tracing::error!("download invoke failed: {e}");
-                }
-            }
+
+                // Download finished, complete installation
+                let _ = cx.update(|cx| {
+                    let _ = weak.update(cx, |frame, cx| {
+                        frame.pending_install = None;
+                        let success = dest.exists();
+                        if success {
+                            frame.settings.extension_sources.insert(ext_id.clone(), url.clone());
+                            frame.persist();
+                        }
+
+                        // Reload all extensions into runtime and UI
+                        let (extensions, actions) = load_all(&frame.settings);
+                        let options = flatten_options(&extensions, &frame.settings.extension_options);
+                        frame.extensions = extensions;
+                        frame.actions = Arc::new(actions);
+                        frame.options = Arc::new(options);
+                        frame.reload_actions();
+
+                        if let Some(handle) = frame.settings_window.as_ref() {
+                            let banner = if success {
+                                flyclip_ui::Banner {
+                                    message: format!("扩展【{}】已成功安装并启用！", ext_name),
+                                    is_error: false,
+                                }
+                            } else {
+                                flyclip_ui::Banner {
+                                    message: format!("扩展【{}】安装失败，请检查网络连接或扩展源。", ext_name),
+                                    is_error: true,
+                                }
+                            };
+
+                            let _ = handle.update(cx, |view, window, cx| {
+                                view.set_install_dialog(None, cx);
+                                view.set_banner(Some(banner), cx);
+                                view.set_page(flyclip_ui::Page::Extensions, cx);
+                                frame.publish(view, cx);
+                                window.activate_window();
+                            });
+                        }
+                    });
+                });
+            })
+            .detach();
         } else if let Some(content) = req.data {
+            self.pending_install = None;
             let folder = ext_dir.join(format!("{}.flyclipext", req.name));
             let _ = std::fs::create_dir_all(&folder);
             let config_file = folder.join("Config.yaml");
-            if let Err(e) = std::fs::write(&config_file, content) {
+            let install_success = if let Err(e) = std::fs::write(&config_file, content) {
                 tracing::error!("could not write snippet to {}: {e}", config_file.display());
+                false
             } else {
                 tracing::info!("extension snippet installed successfully at {}", config_file.display());
-            }
-        }
+                true
+            };
 
-        // Reload all extensions into runtime and UI
-        let (extensions, actions) = load_all(&self.settings);
-        let options = flatten_options(&extensions, &self.settings.extension_options);
-        self.extensions = extensions;
-        self.actions = Arc::new(actions);
-        self.options = Arc::new(options);
+            // Reload all extensions into runtime and UI
+            let (extensions, actions) = load_all(&self.settings);
+            let options = flatten_options(&extensions, &self.settings.extension_options);
+            self.extensions = extensions;
+            self.actions = Arc::new(actions);
+            self.options = Arc::new(options);
+            self.reload_actions();
 
-        if let Some(handle) = self.settings_window.as_ref() {
-            let _ = handle.update(cx, |view, window, cx| {
-                view.set_install_dialog(None, cx);
-                view.set_page(flyclip_ui::Page::Extensions, cx);
-                self.publish(view, cx);
-                window.activate_window();
+            let weak = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = weak.update(cx, |frame, cx| {
+                    if let Some(handle) = frame.settings_window.as_ref() {
+                        let banner = if install_success {
+                            flyclip_ui::Banner {
+                                message: format!("扩展【{}】已成功安装并启用！", ext_name),
+                                is_error: false,
+                            }
+                        } else {
+                            flyclip_ui::Banner {
+                                message: format!("扩展【{}】安装失败，请检查文件写入权限。", ext_name),
+                                is_error: true,
+                            }
+                        };
+
+                        let _ = handle.update(cx, |view, window, cx| {
+                            view.set_install_dialog(None, cx);
+                            view.set_banner(Some(banner), cx);
+                            view.set_page(flyclip_ui::Page::Extensions, cx);
+                            frame.publish(view, cx);
+                            window.activate_window();
+                        });
+                    }
+                });
             });
         }
     }
 
+    fn update_extension(&mut self, index: usize, cx: &mut gpui::Context<AppFrame>) {
+        let Some(entry) = self.extensions.get(index) else {
+            return;
+        };
+        let id = entry_id(entry);
+        let Some(source_url) = self.settings.extension_sources.get(&id).cloned() else {
+            return;
+        };
+
+        let req = crate::protocol::InstallRequest {
+            name: entry.name.clone(),
+            url: Some(source_url),
+            data: None,
+            id: Some(id),
+        };
+
+        self.show_install_dialog(req, cx);
+    }
+
     fn cancel_install(&mut self, cx: &mut gpui::Context<AppFrame>) {
         self.pending_install = None;
-        if let Some(handle) = self.settings_window.as_ref() {
-            let _ = handle.update(cx, |view, _, cx| {
-                view.set_install_dialog(None, cx);
+        let weak = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = weak.update(cx, |frame, cx| {
+                if let Some(handle) = frame.settings_window.as_ref() {
+                    let _ = handle.update(cx, |view, _, cx| {
+                        view.set_install_dialog(None, cx);
+                    });
+                }
             });
-        }
+        });
     }
 
     fn delete_extension(&mut self, index: usize, cx: &mut gpui::Context<AppFrame>) {
@@ -647,24 +774,45 @@ impl AppFrame {
 
         let path = entry.path.clone();
         let id = entry_id(entry);
+        let ext_name = entry.name.clone();
 
-        tracing::info!("uninstalling extension: {} ({})", entry.name, path.display());
+        tracing::info!("uninstalling extension: {} ({})", ext_name, path.display());
 
-        if path.is_dir() {
-            if let Err(e) = std::fs::remove_dir_all(&path) {
-                tracing::error!("could not remove extension directory {}: {e}", path.display());
+        let remove_res = remove_path_recursive(&path);
+        let mut deletion_ok = remove_res.is_ok();
+
+        // Also clean up any lingering archive files or matching directories in the same folder
+        if let Some(parent) = path.parent() {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                let _ = std::fs::remove_file(parent.join(format!("{stem}.flyclipextz")));
+                let _ = std::fs::remove_file(parent.join(format!("{stem}.popclipextz")));
+                let _ = remove_path_recursive(&parent.join(format!("{stem}.flyclipext")));
+                let _ = remove_path_recursive(&parent.join(format!("{stem}.popclipext")));
             }
-        } else if path.is_file() {
-            if let Err(e) = std::fs::remove_file(&path) {
-                tracing::error!("could not remove extension file {}: {e}", path.display());
+            let _ = std::fs::remove_file(parent.join(format!("{}.flyclipextz", entry.name)));
+            let _ = std::fs::remove_file(parent.join(format!("{}.popclipextz", entry.name)));
+            let _ = remove_path_recursive(&parent.join(format!("{}.flyclipext", entry.name)));
+            let _ = remove_path_recursive(&parent.join(format!("{}.popclipext", entry.name)));
+            if let Some(ref ext_id) = entry.identifier {
+                let _ = std::fs::remove_file(parent.join(format!("{ext_id}.flyclipextz")));
+                let _ = std::fs::remove_file(parent.join(format!("{ext_id}.popclipextz")));
+                let _ = remove_path_recursive(&parent.join(format!("{ext_id}.flyclipext")));
+                let _ = remove_path_recursive(&parent.join(format!("{ext_id}.popclipext")));
             }
         }
 
-        // Clean up settings references
-        self.settings.disabled_extensions.retain(|x| x != &id);
-        self.settings.extension_order.retain(|x| x != &id);
-        self.settings.extension_options.remove(&id);
-        self.persist();
+        if path.exists() {
+            deletion_ok = false;
+        }
+
+        if deletion_ok {
+            // Clean up settings references
+            self.settings.disabled_extensions.retain(|x| x != &id);
+            self.settings.extension_order.retain(|x| x != &id);
+            self.settings.extension_options.remove(&id);
+            self.settings.extension_sources.remove(&id);
+            self.persist();
+        }
 
         // Reload extensions
         let (extensions, actions) = load_all(&self.settings);
@@ -672,8 +820,34 @@ impl AppFrame {
         self.extensions = extensions;
         self.actions = Arc::new(actions);
         self.options = Arc::new(options);
+        self.reload_actions();
 
-        self.refresh_settings_window(cx);
+        let weak = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = weak.update(cx, |frame, cx| {
+                if let Some(handle) = frame.settings_window.as_ref() {
+                    let banner = if deletion_ok {
+                        flyclip_ui::Banner {
+                            message: format!("扩展【{}】已彻底卸载。", ext_name),
+                            is_error: false,
+                        }
+                    } else {
+                        flyclip_ui::Banner {
+                            message: format!("扩展【{}】卸载失败，文件可能被占用或无删除权限。", ext_name),
+                            is_error: true,
+                        }
+                    };
+
+                    let _ = handle.update(cx, |view, window, cx| {
+                        view.delete_dialog = None;
+                        view.set_banner(Some(banner), cx);
+                        view.set_page(flyclip_ui::Page::Extensions, cx);
+                        frame.publish(view, cx);
+                        window.activate_window();
+                    });
+                }
+            });
+        });
     }
 
     fn set_auto_trigger(&mut self, enabled: bool, cx: &mut gpui::Context<AppFrame>) {
@@ -825,9 +999,20 @@ impl AppFrame {
             .extensions
             .iter()
             .enumerate()
-            .map(|(index, entry)| {
-                let stored = self.settings.extension_options.get(&entry_id(entry));
-                let mut row = describe_row(entry);
+            .map(|(_index, entry)| {
+                let id = entry_id(entry);
+                let kind = if is_builtin(entry) {
+                    flyclip_ui::ExtensionKind::Builtin
+                } else if let Some(url) = self.settings.extension_sources.get(&id) {
+                    flyclip_ui::ExtensionKind::Online {
+                        source_url: url.clone(),
+                    }
+                } else {
+                    flyclip_ui::ExtensionKind::Local
+                };
+
+                let stored = self.settings.extension_options.get(&id);
+                let mut row = describe_row(entry, kind);
                 // Fill the current option values in place; describe_row alone
                 // cannot see the settings.
                 if row.options.is_empty() {
@@ -839,7 +1024,6 @@ impl AppFrame {
                         }
                     }
                 }
-                let _ = index;
                 row
             })
             .collect();
@@ -849,11 +1033,16 @@ impl AppFrame {
     }
 
     fn refresh_settings_window(&self, cx: &mut gpui::Context<AppFrame>) {
-        if let Some(handle) = self.settings_window.as_ref() {
-            let _ = handle.update(cx, |view, _, cx| {
-                self.publish(view, cx);
+        let weak = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = weak.update(cx, |frame, cx| {
+                if let Some(handle) = frame.settings_window.as_ref() {
+                    let _ = handle.update(cx, |view, _, cx| {
+                        frame.publish(view, cx);
+                    });
+                }
             });
-        }
+        });
     }
 
     fn persist(&self) {
@@ -974,7 +1163,7 @@ fn guess_icon(action: &CompiledAction) -> Option<Icon> {
 }
 
 /// Describe an extension for the list in the settings window.
-fn describe_row(entry: &ExtensionEntry) -> flyclip_ui::ExtensionRow {
+fn describe_row(entry: &ExtensionEntry, kind: flyclip_ui::ExtensionKind) -> flyclip_ui::ExtensionRow {
     let detail = match &entry.state {
         flyclip_ext::registry::ExtensionState::Failed => entry
             .error
@@ -993,7 +1182,7 @@ fn describe_row(entry: &ExtensionEntry) -> flyclip_ui::ExtensionRow {
         detail,
         enabled: entry.is_enabled(),
         failed: matches!(entry.state, flyclip_ext::registry::ExtensionState::Failed),
-        is_builtin: is_builtin(entry),
+        kind,
         options: option_fields(entry, &None),
     }
 }
@@ -1223,4 +1412,40 @@ pub fn extensions_dir_display() -> String {
         .map(PathBuf::from)
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "<APPDATA not set>".into())
+}
+
+/// Recursively removes a file or directory, clearing read-only permissions if needed on Windows.
+fn remove_path_recursive(path: &Path) -> std::io::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    if path.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if let Ok(metadata) = std::fs::metadata(&p) {
+                    let mut perms = metadata.permissions();
+                    if perms.readonly() {
+                        perms.set_readonly(false);
+                        let _ = std::fs::set_permissions(&p, perms);
+                    }
+                }
+                if p.is_dir() {
+                    let _ = remove_path_recursive(&p);
+                } else {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+        std::fs::remove_dir(path)
+    } else {
+        if let Ok(metadata) = std::fs::metadata(path) {
+            let mut perms = metadata.permissions();
+            if perms.readonly() {
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(path, perms);
+            }
+        }
+        std::fs::remove_file(path)
+    }
 }

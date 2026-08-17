@@ -113,6 +113,10 @@ fn unpack_archives(root: &Path) {
         if let Err(e) = unpack(&archive, &target) {
             tracing::warn!("could not unpack {}: {e}", archive.display());
             let _ = std::fs::remove_dir_all(&target);
+        } else {
+            // Once unpacked, remove the installer archive file so it doesn't duplicate storage
+            // or re-extract upon user deletion.
+            let _ = std::fs::remove_file(&archive);
         }
     }
 }

@@ -28,6 +28,13 @@ pub enum Page {
     About,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExtensionKind {
+    Builtin,
+    Local,
+    Online { source_url: String },
+}
+
 /// One row of the extension list.
 #[derive(Clone, Debug)]
 pub struct ExtensionRow {
@@ -35,9 +42,19 @@ pub struct ExtensionRow {
     pub detail: String,
     pub enabled: bool,
     pub failed: bool,
-    pub is_builtin: bool,
+    pub kind: ExtensionKind,
     /// The options this extension declares, resolved to their current values.
     pub options: Vec<OptionField>,
+}
+
+impl ExtensionRow {
+    pub fn is_builtin(&self) -> bool {
+        matches!(self.kind, ExtensionKind::Builtin)
+    }
+
+    pub fn is_online(&self) -> bool {
+        matches!(self.kind, ExtensionKind::Online { .. })
+    }
 }
 
 /// One option control, mirroring the extension's declared option type.
@@ -68,6 +85,13 @@ pub enum OptionFieldKind {
 
 type Callback = Box<dyn Fn(&mut App) + 'static>;
 
+/// A top-level notification banner shown inside the settings view.
+#[derive(Clone, Debug)]
+pub struct Banner {
+    pub message: String,
+    pub is_error: bool,
+}
+
 /// An extension install request to present as an interactive confirmation dialog.
 #[derive(Clone, Debug)]
 pub struct InstallDialog {
@@ -75,6 +99,9 @@ pub struct InstallDialog {
     pub id: Option<String>,
     pub source: String,
     pub is_snippet: bool,
+    pub is_installing: bool,
+    pub progress: Option<f32>,
+    pub progress_label: String,
 }
 
 pub struct SettingsView {
@@ -91,6 +118,7 @@ pub struct SettingsView {
     pub extensions: Vec<ExtensionRow>,
     pub install_dialog: Option<InstallDialog>,
     pub delete_dialog: Option<usize>,
+    pub banner: Option<Banner>,
     page: Page,
     on_toggle_auto: Callback,
     on_toggle_fallback: Callback,
@@ -104,6 +132,7 @@ pub struct SettingsView {
     on_confirm_install: Callback,
     on_cancel_install: Callback,
     on_delete_extension: Box<dyn Fn(usize, &mut App) + 'static>,
+    on_update_extension: Box<dyn Fn(usize, &mut App) + 'static>,
     /// The row whose options panel is open, if any.
     expanded_options: Option<usize>,
     /// Text inputs already subscribed for changes — one subscription per
@@ -125,6 +154,7 @@ pub struct SettingsCallbacks {
     pub confirm_install: Callback,
     pub cancel_install: Callback,
     pub delete_extension: Box<dyn Fn(usize, &mut App) + 'static>,
+    pub update_extension: Box<dyn Fn(usize, &mut App) + 'static>,
 }
 
 impl SettingsView {
@@ -143,6 +173,7 @@ impl SettingsView {
             extensions: Vec::new(),
             install_dialog: None,
             delete_dialog: None,
+            banner: None,
             page: Page::Overview,
             on_toggle_auto: callbacks.toggle_auto,
             on_toggle_fallback: callbacks.toggle_fallback,
@@ -155,6 +186,7 @@ impl SettingsView {
             on_confirm_install: callbacks.confirm_install,
             on_cancel_install: callbacks.cancel_install,
             on_delete_extension: callbacks.delete_extension,
+            on_update_extension: callbacks.update_extension,
             expanded_options: None,
             subscribed_text: std::collections::HashSet::new(),
         }
@@ -162,6 +194,11 @@ impl SettingsView {
 
     pub fn set_install_dialog(&mut self, dialog: Option<InstallDialog>, cx: &mut Context<Self>) {
         self.install_dialog = dialog;
+        cx.notify();
+    }
+
+    pub fn set_banner(&mut self, banner: Option<Banner>, cx: &mut Context<Self>) {
+        self.banner = banner;
         cx.notify();
     }
 
@@ -189,8 +226,10 @@ impl Render for SettingsView {
                     .flex_1()
                     .flex()
                     .flex_col()
+                    .gap(px(14.0))
                     .overflow_y_scroll()
                     .p(px(28.0))
+                    .children(self.banner_element(cx))
                     .child(self.content(window, cx)),
             );
 
@@ -220,14 +259,22 @@ impl SettingsView {
         let is_snippet = dialog.is_snippet;
 
         div()
+            .id("install-dialog-backdrop")
             .absolute()
             .inset_0()
             .bg(rgba_const(0x0a0b0daa))
             .flex()
             .items_center()
             .justify_center()
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
+                cx.stop_propagation();
+            }))
             .child(
                 div()
+                    .id("install-dialog-modal")
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
+                        cx.stop_propagation();
+                    }))
                     .w(px(460.0))
                     .bg(CARD)
                     .border_1()
@@ -253,15 +300,25 @@ impl SettingsView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(svg().path("icons/grid.svg").size(px(20.0)).text_color(ACCENT))
+                                    .child(svg().path("icons/grid.svg").size(px(20.0)).text_color(ACCENT)),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .child(div().text_size(px(16.0)).font_weight(gpui::FontWeight::BOLD).child("安装扩展确认"))
-                                    .child(div().text_size(px(12.0)).text_color(SECONDARY).child("检测到来自浏览器的扩展一键安装请求"))
-                            )
+                                    .child(
+                                        div()
+                                            .text_size(px(16.0))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .child("安装扩展确认"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(SECONDARY)
+                                            .child("检测到来自浏览器的扩展一键安装请求"),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
@@ -279,7 +336,12 @@ impl SettingsView {
                                     .justify_between()
                                     .text_size(px(13.0))
                                     .child(div().text_color(MUTED).child("扩展名称"))
-                                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(TEXT).child(name))
+                                    .child(
+                                        div()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(TEXT)
+                                            .child(name),
+                                    ),
                             )
                             .child(
                                 div()
@@ -287,7 +349,7 @@ impl SettingsView {
                                     .justify_between()
                                     .text_size(px(12.0))
                                     .child(div().text_color(MUTED).child("扩展 ID"))
-                                    .child(div().text_color(SECONDARY).child(id_label))
+                                    .child(div().text_color(SECONDARY).child(id_label)),
                             )
                             .child(
                                 div()
@@ -295,8 +357,8 @@ impl SettingsView {
                                     .justify_between()
                                     .text_size(px(12.0))
                                     .child(div().text_color(MUTED).child("安装来源"))
-                                    .child(div().text_color(ACCENT).child(source_label))
-                            )
+                                    .child(div().text_color(ACCENT).child(source_label)),
+                            ),
                     )
                     .child(
                         div()
@@ -306,9 +368,48 @@ impl SettingsView {
                                 "确认后将把该扩展写入本地扩展目录，并在划词工具栏中即时生效。"
                             } else {
                                 "确认后将从官方源下载最新包并自动配置更新源，在划词工具栏中即时生效。"
-                            })
+                            }),
                     )
-                    .child(
+                    .child(if dialog.is_installing {
+                        let pct = dialog.progress.unwrap_or(0.0).clamp(0.0, 1.0);
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .pt(px(6.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .text_size(px(12.5))
+                                    .child(
+                                        div()
+                                            .text_color(ACCENT)
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .child(dialog.progress_label.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(SECONDARY)
+                                            .child(format!("{:.0}%", pct * 100.0)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(7.0))
+                                    .bg(rgba_const(0x2d303aff))
+                                    .rounded(px(4.0))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .bg(ACCENT)
+                                            .rounded(px(4.0))
+                                            .w(px(pct * 412.0)),
+                                    ),
+                            )
+                    } else {
                         div()
                             .flex()
                             .justify_end()
@@ -325,10 +426,14 @@ impl SettingsView {
                                     .text_size(px(13.0))
                                     .text_color(TEXT)
                                     .cursor_pointer()
-                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                                        (this.on_cancel_install)(cx);
-                                    }))
-                                    .child("取消")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            (this.on_cancel_install)(cx);
+                                        }),
+                                    )
+                                    .child("取消"),
                             )
                             .child(
                                 div()
@@ -342,13 +447,85 @@ impl SettingsView {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgba_const(0xffffffff))
                                     .cursor_pointer()
-                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                                        (this.on_confirm_install)(cx);
-                                    }))
-                                    .child("确认安装")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(d) = this.install_dialog.as_mut() {
+                                                d.is_installing = true;
+                                                d.progress = Some(0.0);
+                                                d.progress_label = "正在连接下载源...".to_string();
+                                                cx.notify();
+                                            }
+                                            (this.on_confirm_install)(cx);
+                                        }),
+                                    )
+                                    .child("确认安装"),
                             )
-                    )
+                    }),
             )
+    }
+
+    fn banner_element(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let banner = self.banner.as_ref()?;
+        let bg_color = if banner.is_error {
+            rgba_const(0xe5534b25)
+        } else {
+            rgba_const(0x2da44e25)
+        };
+        let border_color = if banner.is_error {
+            DANGER
+        } else {
+            rgba_const(0x2da44eff)
+        };
+        let icon_text = if banner.is_error { "⚠️" } else { "✅" };
+        let msg = banner.message.clone();
+
+        Some(
+            div()
+                .id("settings-banner")
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(16.0))
+                .py(px(12.0))
+                .bg(bg_color)
+                .border_1()
+                .border_color(border_color)
+                .rounded(px(10.0))
+                .shadow_sm()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().text_size(px(15.0)).child(icon_text))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(TEXT)
+                                .child(msg),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("close-banner")
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
+                        .text_size(px(12.0))
+                        .text_color(SECONDARY)
+                        .hover(|h| h.bg(HOVER).text_color(TEXT))
+                        .cursor_pointer()
+                        .child("关闭")
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.banner = None;
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     fn delete_dialog_overlay(&self, index: usize, cx: &Context<Self>) -> impl IntoElement {
@@ -359,14 +536,28 @@ impl SettingsView {
             .unwrap_or_else(|| "扩展".into());
 
         div()
+            .id("delete-dialog-backdrop")
             .absolute()
             .inset_0()
             .bg(rgba_const(0x0a0b0daa))
             .flex()
             .items_center()
             .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                }),
+            )
             .child(
                 div()
+                    .id("delete-dialog-modal")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
                     .w(px(420.0))
                     .bg(CARD)
                     .border_1()
@@ -446,6 +637,7 @@ impl SettingsView {
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
                                             this.delete_dialog = None;
                                             cx.notify();
                                         }),
@@ -467,7 +659,10 @@ impl SettingsView {
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
                                             this.delete_dialog = None;
+                                            this.expanded_options = None;
+                                            cx.notify();
                                             (this.on_delete_extension)(index, cx);
                                         }),
                                     )
@@ -802,22 +997,65 @@ impl SettingsView {
                     }))
             });
 
-            // Delete / Uninstall button for user-installed extensions (not built-in)
-            let trash = (!row.is_builtin).then(|| {
+            let badge = match &row.kind {
+                ExtensionKind::Builtin => div()
+                    .px(px(6.0))
+                    .py(px(1.5))
+                    .rounded(px(4.0))
+                    .bg(rgba_const(0xffffff0d))
+                    .text_size(px(10.5))
+                    .text_color(MUTED)
+                    .child("内置"),
+                ExtensionKind::Local => div()
+                    .px(px(6.0))
+                    .py(px(1.5))
+                    .rounded(px(4.0))
+                    .bg(rgba_const(0x6e768122))
+                    .text_size(px(10.5))
+                    .text_color(SECONDARY)
+                    .child("本地"),
+                ExtensionKind::Online { .. } => div()
+                    .px(px(6.0))
+                    .py(px(1.5))
+                    .rounded(px(4.0))
+                    .bg(rgba_const(0x2da44e20))
+                    .text_size(px(10.5))
+                    .text_color(rgba_const(0x3fb950ff))
+                    .child("在线"),
+            };
+
+            // Update button for online extensions
+            let update_btn = row.is_online().then(|| {
                 div()
-                    .id(("ext-del", index))
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
-                    .text_size(px(11.5))
-                    .text_color(DANGER)
-                    .bg(rgba_const(0xe5534b18))
-                    .hover(|h| h.bg(rgba_const(0xe5534b35)))
+                    .id(("ext-update", index))
+                    .w(px(26.0))
+                    .h(px(26.0))
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
-                    .child(svg().path("icons/trash.svg").size(px(12.0)).text_color(DANGER))
-                    .child("卸载")
+                    .justify_center()
+                    .rounded(px(6.0))
+                    .bg(rgba_const(0x2da44e18))
+                    .hover(|h| h.bg(rgba_const(0x2da44e35)))
+                    .child(svg().path("icons/refresh.svg").size(px(13.0)).text_color(rgba_const(0x3fb950ff)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        (this.on_update_extension)(index, cx);
+                    }))
+            });
+
+            // Delete / Uninstall button for user-installed extensions (not built-in)
+            let trash = (!row.is_builtin()).then(|| {
+                div()
+                    .id(("ext-del", index))
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.0))
+                    .bg(rgba_const(0xe5534b1a))
+                    .hover(|h| h.bg(rgba_const(0xe5534b35)))
+                    .child(svg().path("icons/trash.svg").size(px(14.0)).text_color(DANGER))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.delete_dialog = Some(index);
@@ -854,10 +1092,17 @@ impl SettingsView {
                             .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(13.5))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(if row.failed { DANGER } else { TEXT })
-                                    .child(row.name.clone()),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.5))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(if row.failed { DANGER } else { TEXT })
+                                            .child(row.name.clone()),
+                                    )
+                                    .child(badge),
                             )
                             .child(
                                 div()
@@ -867,6 +1112,7 @@ impl SettingsView {
                             ),
                     )
                     .children(gear)
+                    .children(update_btn)
                     .children(trash)
                     .child(if row.failed {
                         div().child("")

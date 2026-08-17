@@ -10,7 +10,8 @@ pub mod win;
 pub use bar::Bar;
 pub use bar_view::{BarEntry, BarView, Icon, named_icon};
 pub use settings_view::{
-    ExtensionRow, InstallDialog, OptionField, OptionFieldKind, Page, SettingsCallbacks, SettingsView,
+    Banner, ExtensionKind, ExtensionRow, InstallDialog, OptionField, OptionFieldKind, Page,
+    SettingsCallbacks, SettingsView,
 };
 pub use tooltip::Tooltip;
 
