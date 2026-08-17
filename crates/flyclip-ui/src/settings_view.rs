@@ -35,6 +35,7 @@ pub struct ExtensionRow {
     pub detail: String,
     pub enabled: bool,
     pub failed: bool,
+    pub is_builtin: bool,
     /// The options this extension declares, resolved to their current values.
     pub options: Vec<OptionField>,
 }
@@ -89,6 +90,7 @@ pub struct SettingsView {
     pub action_count: usize,
     pub extensions: Vec<ExtensionRow>,
     pub install_dialog: Option<InstallDialog>,
+    pub delete_dialog: Option<usize>,
     page: Page,
     on_toggle_auto: Callback,
     on_toggle_fallback: Callback,
@@ -101,6 +103,7 @@ pub struct SettingsView {
     on_set_option: Box<dyn Fn(usize, String, String, &mut App) + 'static>,
     on_confirm_install: Callback,
     on_cancel_install: Callback,
+    on_delete_extension: Box<dyn Fn(usize, &mut App) + 'static>,
     /// The row whose options panel is open, if any.
     expanded_options: Option<usize>,
     /// Text inputs already subscribed for changes — one subscription per
@@ -121,6 +124,7 @@ pub struct SettingsCallbacks {
     pub set_option: Box<dyn Fn(usize, String, String, &mut App) + 'static>,
     pub confirm_install: Callback,
     pub cancel_install: Callback,
+    pub delete_extension: Box<dyn Fn(usize, &mut App) + 'static>,
 }
 
 impl SettingsView {
@@ -138,6 +142,7 @@ impl SettingsView {
             action_count: 0,
             extensions: Vec::new(),
             install_dialog: None,
+            delete_dialog: None,
             page: Page::Overview,
             on_toggle_auto: callbacks.toggle_auto,
             on_toggle_fallback: callbacks.toggle_fallback,
@@ -149,6 +154,7 @@ impl SettingsView {
             on_set_option: callbacks.set_option,
             on_confirm_install: callbacks.confirm_install,
             on_cancel_install: callbacks.cancel_install,
+            on_delete_extension: callbacks.delete_extension,
             expanded_options: None,
             subscribed_text: std::collections::HashSet::new(),
         }
@@ -194,6 +200,12 @@ impl Render for SettingsView {
                 .size_full()
                 .child(base)
                 .child(self.install_dialog_overlay(&dialog, cx))
+        } else if let Some(index) = self.delete_dialog {
+            div()
+                .relative()
+                .size_full()
+                .child(base)
+                .child(self.delete_dialog_overlay(index, cx))
         } else {
             div().size_full().child(base)
         }
@@ -336,6 +348,132 @@ impl SettingsView {
                                     .child("确认安装")
                             )
                     )
+            )
+    }
+
+    fn delete_dialog_overlay(&self, index: usize, cx: &Context<Self>) -> impl IntoElement {
+        let name = self
+            .extensions
+            .get(index)
+            .map(|r| r.name.clone())
+            .unwrap_or_else(|| "扩展".into());
+
+        div()
+            .absolute()
+            .inset_0()
+            .bg(rgba_const(0x0a0b0daa))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(420.0))
+                    .bg(CARD)
+                    .border_1()
+                    .border_color(CARD_BORDER)
+                    .rounded(px(16.0))
+                    .p(px(24.0))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .size(px(42.0))
+                                    .rounded(px(10.0))
+                                    .bg(rgba_const(0xe5534b22))
+                                    .border_1()
+                                    .border_color(DANGER)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(svg().path("icons/trash.svg").size(px(20.0)).text_color(DANGER)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(16.0))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .child("卸载扩展"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(SECONDARY)
+                                            .child("此操作将永久删除本地扩展文件"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p(px(14.0))
+                            .bg(rgba_const(0x1a1b20ff))
+                            .border_1()
+                            .border_color(rgba_const(0x2d303aff))
+                            .rounded(px(10.0))
+                            .text_size(px(13.0))
+                            .text_color(TEXT)
+                            .child(format!(
+                                "确定要彻底卸载扩展【{}】吗？卸载后该扩展的划词动作将立即移除。",
+                                name
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(10.0))
+                            .pt(px(6.0))
+                            .child(
+                                div()
+                                    .id("cancel-delete-btn")
+                                    .px(px(16.0))
+                                    .py(px(8.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgba_const(0x2a2c35ff))
+                                    .hover(|s| s.bg(rgba_const(0x353844ff)))
+                                    .text_size(px(13.0))
+                                    .text_color(TEXT)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.delete_dialog = None;
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child("取消"),
+                            )
+                            .child(
+                                div()
+                                    .id("confirm-delete-btn")
+                                    .px(px(18.0))
+                                    .py(px(8.0))
+                                    .rounded(px(8.0))
+                                    .bg(DANGER)
+                                    .hover(|s| s.bg(rgba_const(0xf0655dff)))
+                                    .text_size(px(13.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgba_const(0xffffffff))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.delete_dialog = None;
+                                            (this.on_delete_extension)(index, cx);
+                                        }),
+                                    )
+                                    .child("确认卸载"),
+                            ),
+                    ),
             )
     }
 }
@@ -664,6 +802,29 @@ impl SettingsView {
                     }))
             });
 
+            // Delete / Uninstall button for user-installed extensions (not built-in)
+            let trash = (!row.is_builtin).then(|| {
+                div()
+                    .id(("ext-del", index))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .text_size(px(11.5))
+                    .text_color(DANGER)
+                    .bg(rgba_const(0xe5534b18))
+                    .hover(|h| h.bg(rgba_const(0xe5534b35)))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(svg().path("icons/trash.svg").size(px(12.0)).text_color(DANGER))
+                    .child("卸载")
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.delete_dialog = Some(index);
+                        cx.notify();
+                    }))
+            });
+
             list = list.child(
                 div()
                     .id(("extension", index))
@@ -706,6 +867,7 @@ impl SettingsView {
                             ),
                     )
                     .children(gear)
+                    .children(trash)
                     .child(if row.failed {
                         div().child("")
                     } else {

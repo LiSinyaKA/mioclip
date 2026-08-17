@@ -503,6 +503,13 @@ impl AppFrame {
                     cancel_install: Box::new(reenter(weak.clone(), |frame, cx| {
                         frame.cancel_install(cx)
                     })),
+                    delete_extension: Box::new({
+                        let weak = weak.clone();
+                        move |index, cx: &mut App| {
+                            let _ =
+                                weak.update(cx, |frame, cx| frame.delete_extension(index, cx));
+                        }
+                    }),
                 },
             )
         });
@@ -627,6 +634,46 @@ impl AppFrame {
                 view.set_install_dialog(None, cx);
             });
         }
+    }
+
+    fn delete_extension(&mut self, index: usize, cx: &mut gpui::Context<AppFrame>) {
+        let Some(entry) = self.extensions.get(index) else {
+            return;
+        };
+
+        if is_builtin(entry) {
+            return;
+        }
+
+        let path = entry.path.clone();
+        let id = entry_id(entry);
+
+        tracing::info!("uninstalling extension: {} ({})", entry.name, path.display());
+
+        if path.is_dir() {
+            if let Err(e) = std::fs::remove_dir_all(&path) {
+                tracing::error!("could not remove extension directory {}: {e}", path.display());
+            }
+        } else if path.is_file() {
+            if let Err(e) = std::fs::remove_file(&path) {
+                tracing::error!("could not remove extension file {}: {e}", path.display());
+            }
+        }
+
+        // Clean up settings references
+        self.settings.disabled_extensions.retain(|x| x != &id);
+        self.settings.extension_order.retain(|x| x != &id);
+        self.settings.extension_options.remove(&id);
+        self.persist();
+
+        // Reload extensions
+        let (extensions, actions) = load_all(&self.settings);
+        let options = flatten_options(&extensions, &self.settings.extension_options);
+        self.extensions = extensions;
+        self.actions = Arc::new(actions);
+        self.options = Arc::new(options);
+
+        self.refresh_settings_window(cx);
     }
 
     fn set_auto_trigger(&mut self, enabled: bool, cx: &mut gpui::Context<AppFrame>) {
@@ -946,6 +993,7 @@ fn describe_row(entry: &ExtensionEntry) -> flyclip_ui::ExtensionRow {
         detail,
         enabled: entry.is_enabled(),
         failed: matches!(entry.state, flyclip_ext::registry::ExtensionState::Failed),
+        is_builtin: is_builtin(entry),
         options: option_fields(entry, &None),
     }
 }
