@@ -31,11 +31,15 @@ fn entry_id(entry: &ExtensionEntry) -> String {
         .unwrap_or_else(|| entry.name.clone())
 }
 
-/// One action on offer, plus where it came from. The flag is what the bar
-/// uses to draw its separator between the built-in group and the rest.
+fn is_separator(entry: &ExtensionEntry) -> bool {
+    entry_id(entry).starts_with("flyclip.separator")
+}
+
+/// One action on offer, plus where it came from.
 struct Offer {
     action: CompiledAction,
     builtin: bool,
+    is_separator: bool,
 }
 
 /// Everything the UI thread owns, as one GPUI entity.
@@ -373,8 +377,7 @@ impl AppFrame {
             ..Context::default()
         };
 
-        let mut entries = Vec::new();
-        self.live.clear();
+        let mut raw_entries: Vec<(BarEntry, Option<LiveButton>)> = Vec::new();
 
         if selection.deferred {
             // No text, so nothing can be narrowed. Every action is offered and
@@ -384,35 +387,50 @@ impl AppFrame {
             // selected in an app like this would silently lose its "open"
             // button, which is exactly the button wanted.
             for (index, offer) in self.actions.iter().enumerate() {
-                entries.push(entry_for(&offer.action, offer.builtin));
-                self.live.push(LiveButton {
-                    action: index,
-                    text: String::new(),
-                    full_text: String::new(),
-                    process: selection.process.clone(),
-                    deferred: Some(selection.process.clone()),
-                });
+                if offer.is_separator {
+                    raw_entries.push((BarEntry::separator(), None));
+                } else {
+                    raw_entries.push((
+                        entry_for(&offer.action, offer.builtin),
+                        Some(LiveButton {
+                            action: index,
+                            text: String::new(),
+                            full_text: String::new(),
+                            process: selection.process.clone(),
+                            deferred: Some(selection.process.clone()),
+                        }),
+                    ));
+                }
             }
         } else {
             for (index, offer) in self.actions.iter().enumerate() {
-                let Some(hit) =
-                    offer
-                        .action
-                        .matcher
-                        .evaluate(&selection.text, &selection.process, &context)
-                else {
-                    continue;
-                };
-                entries.push(entry_for(&offer.action, offer.builtin));
-                self.live.push(LiveButton {
-                    action: index,
-                    text: hit.matched,
-                    full_text: selection.text.clone(),
-                    process: selection.process.clone(),
-                    deferred: None,
-                });
+                if offer.is_separator {
+                    raw_entries.push((BarEntry::separator(), None));
+                } else {
+                    let Some(hit) = offer.action.matcher.evaluate(
+                        &selection.text,
+                        &selection.process,
+                        &context,
+                    ) else {
+                        continue;
+                    };
+                    raw_entries.push((
+                        entry_for(&offer.action, offer.builtin),
+                        Some(LiveButton {
+                            action: index,
+                            text: hit.matched,
+                            full_text: selection.text.clone(),
+                            process: selection.process.clone(),
+                            deferred: None,
+                        }),
+                    ));
+                }
             }
         }
+
+        // Collapse adjacent, leading, and trailing separators
+        let (entries, live) = collapse_separators(raw_entries);
+        self.live = live;
 
         if entries.is_empty() {
             tracing::debug!("no action matched this selection; nothing to show");
@@ -565,6 +583,9 @@ impl AppFrame {
                             let _ = weak.update(cx, |frame, cx| frame.update_extension(index, cx));
                         }
                     }),
+                    add_separator: Box::new(reenter(weak.clone(), |frame, cx| {
+                        frame.add_separator(cx)
+                    })),
                     set_theme: Box::new({
                         let weak = weak.clone();
                         move |mode, cx: &mut App| {
@@ -885,10 +906,47 @@ impl AppFrame {
         });
     }
 
+    /// Add a separator item into the extensions list.
+    fn add_separator(&mut self, cx: &mut gpui::Context<AppFrame>) {
+        static SEPARATOR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = SEPARATOR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let unique_id = format!("flyclip.separator.{nanos}_{seq}");
+        let entry = ExtensionEntry {
+            path: std::path::PathBuf::new(),
+            name: "Separator".into(),
+            identifier: Some(unique_id.clone()),
+            state: flyclip_ext::registry::ExtensionState::Enabled,
+            action_count: 0,
+            warnings: Vec::new(),
+            error: None,
+            extension: None,
+        };
+        self.extensions.push(entry);
+        self.settings.extension_order = self.extensions.iter().map(entry_id).collect();
+        self.persist();
+        self.reload_actions();
+        self.refresh_settings_window(cx);
+    }
+
     fn delete_extension(&mut self, index: usize, cx: &mut gpui::Context<AppFrame>) {
         let Some(entry) = self.extensions.get(index) else {
             return;
         };
+
+        let id = entry_id(entry);
+
+        if is_separator(entry) {
+            self.extensions.remove(index);
+            self.settings.extension_order.retain(|x| x != &id);
+            self.persist();
+            self.reload_actions();
+            self.refresh_settings_window(cx);
+            return;
+        }
 
         if is_builtin(entry) {
             return;
@@ -1261,6 +1319,10 @@ impl AppFrame {
     fn publish(&self, view: &mut SettingsView, cx: &mut gpui::Context<SettingsView>) {
         let sys_dark = flyclip_core::system_is_dark();
         let sys_zh = flyclip_core::system_is_chinese();
+        let i18n = flyclip_ui::I18n::new(
+            flyclip_ui::Language::from_u8(self.settings.language),
+            sys_zh,
+        );
         let is_zh = flyclip_ui::Language::from_u8(self.settings.language).is_chinese(sys_zh);
 
         view.auto_trigger = self.settings.auto_trigger;
@@ -1288,7 +1350,9 @@ impl AppFrame {
             .iter()
             .map(|entry| {
                 let id = entry_id(entry);
-                let kind = if is_builtin(entry) {
+                let kind = if is_separator(entry) {
+                    flyclip_ui::ExtensionKind::Separator
+                } else if is_builtin(entry) {
                     flyclip_ui::ExtensionKind::Builtin
                 } else if let Some(url) = self.settings.extension_sources.get(&id) {
                     flyclip_ui::ExtensionKind::Online {
@@ -1299,7 +1363,7 @@ impl AppFrame {
                 };
 
                 let stored = self.settings.extension_options.get(&id);
-                let mut row = describe_row(entry, kind, is_zh);
+                let mut row = describe_row(entry, kind, &i18n, is_zh);
                 // Fill the current option values in place; describe_row alone
                 // cannot see the settings.
                 if row.options.is_empty() {
@@ -1446,11 +1510,7 @@ fn entry_for(action: &CompiledAction, builtin: bool) -> BarEntry {
         .as_deref()
         .and_then(named_icon)
         .or_else(|| guess_icon(action));
-    BarEntry {
-        title: action.title.clone(),
-        icon,
-        builtin,
-    }
+    BarEntry::action(action.title.clone(), icon, builtin)
 }
 
 /// Icons for actions that did not name one.
@@ -1474,8 +1534,22 @@ fn guess_icon(action: &CompiledAction) -> Option<Icon> {
 fn describe_row(
     entry: &ExtensionEntry,
     kind: flyclip_ui::ExtensionKind,
+    i18n: &flyclip_ui::I18n,
     is_zh: bool,
 ) -> flyclip_ui::ExtensionRow {
+    if is_separator(entry) {
+        return flyclip_ui::ExtensionRow {
+            id: entry_id(entry),
+            name: i18n.separator_title(),
+            detail: i18n.separator_desc(),
+            enabled: true,
+            failed: false,
+            kind: flyclip_ui::ExtensionKind::Separator,
+            options: Vec::new(),
+            actions: Vec::new(),
+        };
+    }
+
     let mut detail = match &entry.state {
         flyclip_ext::registry::ExtensionState::Failed => entry.error.clone().unwrap_or_else(|| {
             if is_zh {
@@ -1657,6 +1731,22 @@ fn load_all(settings: &Settings) -> (Vec<ExtensionEntry>, Vec<Offer>) {
         }
     }
 
+    // Restore user-saved separators from settings.extension_order
+    for id in &settings.extension_order {
+        if id.starts_with("flyclip.separator.") {
+            entries.push(ExtensionEntry {
+                path: std::path::PathBuf::new(),
+                name: "Separator".into(),
+                identifier: Some(id.clone()),
+                state: flyclip_ext::registry::ExtensionState::Enabled,
+                action_count: 0,
+                warnings: Vec::new(),
+                error: None,
+                extension: None,
+            });
+        }
+    }
+
     // Apply the user's off-switches…
     for entry in &mut entries {
         if !matches!(entry.state, flyclip_ext::registry::ExtensionState::Failed)
@@ -1682,13 +1772,21 @@ fn load_all(settings: &Settings) -> (Vec<ExtensionEntry>, Vec<Offer>) {
 /// Whether an entry is one of flyclip's own: built-ins carry no path, having
 /// come from the embedded configs rather than a package on disk.
 fn is_builtin(entry: &ExtensionEntry) -> bool {
-    entry.path.as_os_str().is_empty()
+    entry.path.as_os_str().is_empty() && !is_separator(entry)
 }
 
 /// Compile the enabled entries, in order, into the bar's action list.
 fn compose(entries: &[ExtensionEntry]) -> Vec<Offer> {
     let mut actions = Vec::new();
     for entry in entries {
+        if is_separator(entry) {
+            actions.push(Offer {
+                action: CompiledAction::separator(),
+                builtin: false,
+                is_separator: true,
+            });
+            continue;
+        }
         if !entry.is_enabled() {
             continue;
         }
@@ -1704,12 +1802,11 @@ fn compose(entries: &[ExtensionEntry]) -> Vec<Offer> {
                     tracing::warn!("{}: {warning}", entry.name);
                 }
                 let builtin = is_builtin(entry);
-                actions.extend(
-                    compiled
-                        .actions
-                        .into_iter()
-                        .map(|action| Offer { action, builtin }),
-                );
+                actions.extend(compiled.actions.into_iter().map(|action| Offer {
+                    action,
+                    builtin,
+                    is_separator: false,
+                }));
             }
             Err(e) => tracing::warn!("{}: {e}", entry.name),
         }
@@ -1829,5 +1926,123 @@ fn remove_path_recursive(path: &Path) -> std::io::Result<()> {
             }
         }
         std::fs::remove_file(path)
+    }
+}
+
+/// Collapse adjacent, leading, and trailing separators from a sequence of raw entries.
+fn collapse_separators(
+    raw_entries: Vec<(BarEntry, Option<LiveButton>)>,
+) -> (Vec<BarEntry>, Vec<LiveButton>) {
+    let mut entries = Vec::new();
+    let mut live = Vec::new();
+    let mut prev_was_separator = true; // Drop leading separators
+
+    for (entry, live_btn) in raw_entries {
+        if entry.is_separator {
+            if !prev_was_separator {
+                entries.push(entry);
+                prev_was_separator = true;
+            }
+        } else if let Some(btn) = live_btn {
+            entries.push(entry);
+            live.push(btn);
+            prev_was_separator = false;
+        }
+    }
+
+    if let Some(last) = entries.last() {
+        if last.is_separator {
+            entries.pop();
+        }
+    }
+
+    (entries, live)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_btn(title: &str, action_idx: usize) -> (BarEntry, Option<LiveButton>) {
+        (
+            BarEntry::action(title.into(), None, false),
+            Some(LiveButton {
+                action: action_idx,
+                text: title.into(),
+                full_text: title.into(),
+                process: "test.exe".into(),
+                deferred: None,
+            }),
+        )
+    }
+
+    fn dummy_sep() -> (BarEntry, Option<LiveButton>) {
+        (BarEntry::separator(), None)
+    }
+
+    #[test]
+    fn test_collapse_adjacent_separators() {
+        let raw = vec![
+            dummy_sep(),
+            dummy_sep(),
+            dummy_btn("Copy", 0),
+            dummy_sep(),
+            dummy_sep(),
+            dummy_sep(),
+            dummy_btn("Paste", 1),
+            dummy_sep(),
+            dummy_sep(),
+        ];
+
+        let (entries, live) = collapse_separators(raw);
+        assert_eq!(entries.len(), 3);
+        assert!(!entries[0].is_separator);
+        assert_eq!(entries[0].title, "Copy");
+        assert!(entries[1].is_separator);
+        assert!(!entries[2].is_separator);
+        assert_eq!(entries[2].title, "Paste");
+
+        assert_eq!(live.len(), 2);
+        assert_eq!(live[0].action, 0);
+        assert_eq!(live[1].action, 1);
+    }
+
+    #[test]
+    fn test_collapse_only_separators() {
+        let raw = vec![dummy_sep(), dummy_sep(), dummy_sep()];
+        let (entries, live) = collapse_separators(raw);
+        assert!(entries.is_empty());
+        assert!(live.is_empty());
+    }
+
+    #[test]
+    fn test_collapse_no_separators() {
+        let raw = vec![
+            dummy_btn("Copy", 0),
+            dummy_btn("Search", 1),
+            dummy_btn("Paste", 2),
+        ];
+        let (entries, live) = collapse_separators(raw);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(live.len(), 3);
+    }
+
+    #[test]
+    fn test_collapse_interspersed_separators() {
+        let raw = vec![
+            dummy_btn("A", 0),
+            dummy_sep(),
+            dummy_btn("B", 1),
+            dummy_sep(),
+            dummy_btn("C", 2),
+        ];
+        let (entries, live) = collapse_separators(raw);
+        assert_eq!(entries.len(), 5);
+        assert!(!entries[0].is_separator);
+        assert!(entries[1].is_separator);
+        assert!(!entries[2].is_separator);
+        assert!(entries[3].is_separator);
+        assert!(!entries[4].is_separator);
+        assert_eq!(live.len(), 3);
     }
 }

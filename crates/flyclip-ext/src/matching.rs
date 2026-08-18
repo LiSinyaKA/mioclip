@@ -48,12 +48,21 @@ pub struct Matcher {
     regex: Option<Regex>,
     required_apps: Vec<String>,
     excluded_apps: Vec<String>,
+    never: bool,
 }
 
 impl Matcher {
     pub fn new(requirements: Requirements) -> Self {
         Self {
             requirements,
+            ..Default::default()
+        }
+    }
+
+    /// A matcher that never matches any input.
+    pub fn never() -> Self {
+        Self {
+            never: true,
             ..Default::default()
         }
     }
@@ -100,7 +109,7 @@ impl Matcher {
 
     /// Decide whether the action appears, and what text it gets.
     pub fn evaluate(&self, full_text: &str, process: &str, ctx: &Context) -> Option<Match> {
-        if !self.app_allows(process) {
+        if self.never || !self.app_allows(process) {
             return None;
         }
 

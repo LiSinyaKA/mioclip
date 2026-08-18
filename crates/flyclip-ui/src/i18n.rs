@@ -236,6 +236,21 @@ impl I18n {
     pub fn tag_local(&self) -> String {
         self.t("extensions.tag_local")
     }
+    pub fn tag_separator(&self) -> String {
+        self.t("extensions.tag_separator")
+    }
+    pub fn add_separator(&self) -> String {
+        self.t("extensions.add_separator")
+    }
+    pub fn separator_title(&self) -> String {
+        self.t("extensions.separator_title")
+    }
+    pub fn separator_desc(&self) -> String {
+        self.t("extensions.separator_desc")
+    }
+    pub fn delete_separator(&self) -> String {
+        self.t("extensions.delete_separator")
+    }
     pub fn move_up(&self) -> String {
         self.t("extensions.move_up")
     }

@@ -10,11 +10,7 @@ use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
 
 fn entries(variant: usize) -> Vec<BarEntry> {
-    let e = |title: &str, icon: Option<Icon>| BarEntry {
-        title: title.into(),
-        icon,
-        builtin: true,
-    };
+    let e = |title: &str, icon: Option<Icon>| BarEntry::action(title.into(), icon, true);
     match variant % 3 {
         0 => vec![
             e("复制", Some(Icon::Copy)),
@@ -27,16 +23,8 @@ fn entries(variant: usize) -> Vec<BarEntry> {
         1 => vec![e("复制", Some(Icon::Copy))],
         _ => {
             let mut v = vec![e("复制", Some(Icon::Copy)), e("搜索", Some(Icon::Search))];
-            v.push(BarEntry {
-                title: "翻译成英文".into(),
-                icon: None,
-                builtin: false,
-            });
-            v.push(BarEntry {
-                title: "查快递".into(),
-                icon: None,
-                builtin: false,
-            });
+            v.push(BarEntry::action("翻译成英文".into(), None, false));
+            v.push(BarEntry::action("查快递".into(), None, false));
             v
         }
     }

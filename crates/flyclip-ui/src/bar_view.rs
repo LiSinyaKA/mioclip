@@ -72,6 +72,28 @@ pub struct BarEntry {
     /// Built-in actions are drawn as icons and grouped before extension ones;
     /// extensions get text buttons, set off by a separator.
     pub builtin: bool,
+    /// A visual separator line between buttons on the bar.
+    pub is_separator: bool,
+}
+
+impl BarEntry {
+    pub fn action(title: String, icon: Option<Icon>, builtin: bool) -> Self {
+        Self {
+            title,
+            icon,
+            builtin,
+            is_separator: false,
+        }
+    }
+
+    pub fn separator() -> Self {
+        Self {
+            title: String::new(),
+            icon: None,
+            builtin: false,
+            is_separator: true,
+        }
+    }
 }
 
 /// Resolve an action's `icon` DSL string, if it names something we can draw.
@@ -136,8 +158,20 @@ impl Render for BarView {
             .border_1()
             .border_color(PILL_BORDER);
 
-        for (index, entry) in self.entries.clone().iter().enumerate() {
-            pill = pill.child(self.button(index, entry, cx));
+        let mut btn_idx = 0;
+        for entry in self.entries.clone().iter() {
+            if entry.is_separator {
+                pill = pill.child(
+                    div()
+                        .h(px(18.0))
+                        .w(px(1.0))
+                        .bg(rgba_const(0xffffff28))
+                        .mx(px(2.0)),
+                );
+            } else {
+                pill = pill.child(self.button(btn_idx, entry, cx));
+                btn_idx += 1;
+            }
         }
 
         pill
@@ -145,9 +179,20 @@ impl Render for BarView {
 }
 
 impl BarView {
-    fn button(&self, index: usize, entry: &BarEntry, cx: &Context<Self>) -> impl IntoElement {
+    /// Render one clickable action button.
+    ///
+    /// `button_index` represents the zero-based index among active clickable buttons
+    /// (excluding visual separators), which maps 1:1 to the live button action handlers.
+    fn button(
+        &self,
+        button_index: usize,
+        entry: &BarEntry,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let title = entry.title.clone();
+        let hover_title = title.clone();
         let base = div()
-            .id(("bar-button", index))
+            .id(("bar-button", button_index))
             .h(px(BUTTON))
             .rounded(px(BUTTON_RADIUS))
             .flex()
@@ -157,15 +202,15 @@ impl BarView {
             .active(|s| s.bg(PRESSED))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if let Some(on_hover) = &this.on_hover {
-                    let title = hovered.then(|| this.entries[index].title.clone());
-                    on_hover(title, cx);
+                    let t = hovered.then(|| hover_title.clone());
+                    on_hover(t, cx);
                 }
             }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
                     if let Some(on_click) = &this.on_click {
-                        on_click(index, window, cx);
+                        on_click(button_index, window, cx);
                     }
                 }),
             );
@@ -193,7 +238,7 @@ impl BarView {
                 .px(px(9.0))
                 .text_size(px(13.0))
                 .text_color(TEXT)
-                .child(entry.title.clone()),
+                .child(title),
         }
     }
 }
@@ -208,10 +253,14 @@ pub fn estimate_width(entries: &[BarEntry]) -> f32 {
         if i > 0 {
             width += GAP;
         }
-        width += match entry.icon {
-            Some(_) => BUTTON,
-            None => text_width(&entry.title),
-        };
+        if entry.is_separator {
+            width += 5.0;
+        } else {
+            width += match entry.icon {
+                Some(_) => BUTTON,
+                None => text_width(&entry.title),
+            };
+        }
     }
     width.max(48.0)
 }
@@ -224,4 +273,33 @@ fn text_width(label: &str) -> f32 {
         .map(|c| if (c as u32) > 0x2E80 { 2.0 } else { 1.0 })
         .sum();
     units * 7.0 + 18.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_separator_bar_entry() {
+        let sep = BarEntry::separator();
+        assert!(sep.is_separator);
+        assert_eq!(sep.title, "");
+        assert_eq!(sep.icon, None);
+
+        let act = BarEntry::action("Copy".into(), Some(Icon::Copy), true);
+        assert!(!act.is_separator);
+        assert_eq!(act.title, "Copy");
+    }
+
+    #[test]
+    fn test_estimate_width_with_separator() {
+        let entries = vec![
+            BarEntry::action("Copy".into(), Some(Icon::Copy), true),
+            BarEntry::separator(),
+            BarEntry::action("Paste".into(), Some(Icon::Paste), true),
+        ];
+        let width = estimate_width(&entries);
+        let expected = PADDING * 2.0 + BUTTON + GAP + 5.0 + GAP + BUTTON;
+        assert_eq!(width, expected);
+    }
 }

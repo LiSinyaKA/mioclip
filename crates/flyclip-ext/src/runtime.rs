@@ -35,6 +35,23 @@ pub struct CompiledAction {
     pub base: Option<std::path::PathBuf>,
 }
 
+impl CompiledAction {
+    pub fn separator() -> Self {
+        Self {
+            title: String::new(),
+            identifier: None,
+            icon: None,
+            matcher: Matcher::never(),
+            kind: CompiledKind::Display,
+            before: None,
+            after: None,
+            stay_visible: false,
+            restore_pasteboard: false,
+            base: None,
+        }
+    }
+}
+
 /// Executable action kinds currently supported by the runtime.
 #[derive(Debug)]
 pub enum CompiledKind {

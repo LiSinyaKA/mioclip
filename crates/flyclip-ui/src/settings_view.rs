@@ -37,6 +37,7 @@ pub enum ExtensionKind {
     Builtin,
     Local,
     Online { source_url: String },
+    Separator,
 }
 
 /// Information about one action inside an extension, used for dynamic live preview and execution.
@@ -69,6 +70,10 @@ impl ExtensionRow {
 
     pub fn is_online(&self) -> bool {
         matches!(self.kind, ExtensionKind::Online { .. })
+    }
+
+    pub fn is_separator(&self) -> bool {
+        matches!(self.kind, ExtensionKind::Separator)
     }
 }
 
@@ -197,6 +202,7 @@ pub struct SettingsView {
     on_cancel_install: Callback,
     on_delete_extension: Box<dyn Fn(usize, &mut App) + 'static>,
     on_update_extension: Box<dyn Fn(usize, &mut App) + 'static>,
+    on_add_separator: Callback,
     on_add_excluded_app: Box<dyn Fn(String, &mut App) + 'static>,
     on_remove_excluded_app: Box<dyn Fn(usize, &mut App) + 'static>,
     on_add_excluded_url: Box<dyn Fn(String, &mut App) + 'static>,
@@ -221,6 +227,7 @@ pub struct SettingsCallbacks {
     pub cancel_install: Callback,
     pub delete_extension: Box<dyn Fn(usize, &mut App) + 'static>,
     pub update_extension: Box<dyn Fn(usize, &mut App) + 'static>,
+    pub add_separator: Callback,
     pub add_excluded_app: Box<dyn Fn(String, &mut App) + 'static>,
     pub remove_excluded_app: Box<dyn Fn(usize, &mut App) + 'static>,
     pub add_excluded_url: Box<dyn Fn(String, &mut App) + 'static>,
@@ -332,6 +339,7 @@ impl SettingsView {
             on_cancel_install: callbacks.cancel_install,
             on_delete_extension: callbacks.delete_extension,
             on_update_extension: callbacks.update_extension,
+            on_add_separator: callbacks.add_separator,
             on_add_excluded_app: callbacks.add_excluded_app,
             on_remove_excluded_app: callbacks.remove_excluded_app,
             on_add_excluded_url: callbacks.add_excluded_url,
@@ -1070,6 +1078,15 @@ impl SettingsView {
                 .child(label)
         };
 
+        let mock_separator = || {
+            div()
+                .h(px(18.0))
+                .w(px(1.0))
+                .bg(rgba_const(0xffffff28))
+                .mx(px(2.0))
+                .into_any_element()
+        };
+
         let render_preview_btn = |act: &ExtensionActionInfo| -> gpui::AnyElement {
             if let Some(icon_str) = act.icon_name.as_deref() {
                 if let Some(icon) = crate::bar_view::named_icon(icon_str) {
@@ -1083,23 +1100,64 @@ impl SettingsView {
             mock_text_btn(act.title.clone()).into_any_element()
         };
 
-        // 1. Collect all enabled actions in their EXACT live user-configured order
-        let mut selection_buttons = Vec::new();
-        for ext in self.extensions.iter().filter(|e| e.enabled && !e.failed) {
-            for act in &ext.actions {
-                selection_buttons.push(render_preview_btn(act));
+        let collapse_preview = |raw: Vec<Option<gpui::AnyElement>>| -> Vec<gpui::AnyElement> {
+            let mut result = Vec::new();
+            let mut prev_was_sep = true;
+            for item in raw {
+                match item {
+                    None => {
+                        if !prev_was_sep {
+                            result.push(mock_separator());
+                            prev_was_sep = true;
+                        }
+                    }
+                    Some(btn) => {
+                        result.push(btn);
+                        prev_was_sep = false;
+                    }
+                }
             }
-        }
+            if prev_was_sep && !result.is_empty() {
+                result.pop();
+            }
+            result
+        };
 
-        // 2. Collect paste actions in their EXACT live user-configured order
-        let mut hold_buttons = Vec::new();
-        for ext in self.extensions.iter().filter(|e| e.enabled && !e.failed) {
-            for act in &ext.actions {
-                if act.is_paste {
-                    hold_buttons.push(render_preview_btn(act));
+        // 1. Collect all enabled actions and separators in their EXACT live user-configured order
+        let mut raw_selection = Vec::new();
+        for ext in self
+            .extensions
+            .iter()
+            .filter(|e| (e.enabled || e.is_separator()) && !e.failed)
+        {
+            if ext.is_separator() {
+                raw_selection.push(None);
+            } else {
+                for act in &ext.actions {
+                    raw_selection.push(Some(render_preview_btn(act)));
                 }
             }
         }
+        let selection_buttons = collapse_preview(raw_selection);
+
+        // 2. Collect paste actions and separators in their EXACT live user-configured order
+        let mut raw_hold = Vec::new();
+        for ext in self
+            .extensions
+            .iter()
+            .filter(|e| (e.enabled || e.is_separator()) && !e.failed)
+        {
+            if ext.is_separator() {
+                raw_hold.push(None);
+            } else {
+                for act in &ext.actions {
+                    if act.is_paste {
+                        raw_hold.push(Some(render_preview_btn(act)));
+                    }
+                }
+            }
+        }
+        let hold_buttons = collapse_preview(raw_hold);
 
         div()
             .flex()
@@ -1324,6 +1382,31 @@ impl SettingsView {
                             .gap(px(8.0))
                             .child(
                                 div()
+                                    .id("btn-add-separator")
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(7.0))
+                                    .bg(t.card_bg)
+                                    .border_1()
+                                    .border_color(t.card_border)
+                                    .hover(|h| h.border_color(t.card_border_hover))
+                                    .cursor_pointer()
+                                    .text_size(px(12.0))
+                                    .text_color(t.text_primary)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            (this.on_add_separator)(cx);
+                                        }),
+                                    )
+                                    .child("➕")
+                                    .child(i.add_separator()),
+                            )
+                            .child(
+                                div()
                                     .id("btn-open-ext-folder")
                                     .px(px(12.0))
                                     .py(px(6.0))
@@ -1474,11 +1557,13 @@ impl SettingsView {
         let enabled = row.enabled;
         let is_builtin = row.is_builtin();
         let is_online = row.is_online();
+        let is_sep = row.is_separator();
 
         let tag_label = match row.kind {
             ExtensionKind::Builtin => i.tag_builtin(),
             ExtensionKind::Online { .. } => i.tag_online(),
             ExtensionKind::Local => i.tag_local(),
+            ExtensionKind::Separator => i.tag_separator(),
         };
 
         let initial_char = row.name.chars().next().unwrap_or('★');
@@ -1515,7 +1600,8 @@ impl SettingsView {
             );
 
         let top_row = div()
-            .p(px(14.0))
+            .h(px(56.0))
+            .px(px(14.0))
             .flex()
             .items_center()
             .justify_between()
@@ -1531,7 +1617,7 @@ impl SettingsView {
                         cx.new(|_| SettingsTooltip::new(label)).into()
                     })
                     .flex_shrink_0()
-                    .size(px(32.0))
+                    .size(px(28.0))
                     .rounded(px(6.0))
                     .hover(|h| h.bg(t.hover_overlay))
                     .cursor_grab()
@@ -1539,7 +1625,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(14.0))
+                    .text_size(px(13.5))
                     .text_color(if is_dragging { t.accent } else { t.text_muted })
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1560,20 +1646,34 @@ impl SettingsView {
                     .min_w(px(0.0))
                     .child(
                         // Extension Icon Badge
-                        div()
-                            .size(px(36.0))
-                            .flex_shrink_0()
-                            .rounded(px(8.0))
-                            .bg(t.accent_subtle)
-                            .border_1()
-                            .border_color(t.accent)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_size(px(15.0))
-                            .text_color(t.accent)
-                            .child(initial_char.to_string()),
+                        if is_sep {
+                            div()
+                                .size(px(32.0))
+                                .flex_shrink_0()
+                                .rounded(px(7.0))
+                                .bg(t.bg)
+                                .border_1()
+                                .border_color(t.card_border)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(div().w(px(2.0)).h(px(16.0)).bg(t.accent).rounded(px(1.0)))
+                        } else {
+                            div()
+                                .size(px(32.0))
+                                .flex_shrink_0()
+                                .rounded(px(7.0))
+                                .bg(t.accent_subtle)
+                                .border_1()
+                                .border_color(t.accent)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_size(px(14.0))
+                                .text_color(t.accent)
+                                .child(initial_char.to_string())
+                        },
                     )
                     .child(
                         // Extension name and tag
@@ -1588,7 +1688,11 @@ impl SettingsView {
                                     .text_size(px(13.5))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(t.text_primary)
-                                    .child(row.name.clone()),
+                                    .child(if is_sep {
+                                        i.separator_title()
+                                    } else {
+                                        row.name.clone()
+                                    }),
                             )
                             .child(
                                 div()
@@ -1607,70 +1711,17 @@ impl SettingsView {
             )
             .child(
                 // Right controls
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .children(if has_options {
-                        Some(
-                            div()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .rounded(px(6.0))
-                                .bg(t.bg)
-                                .border_1()
-                                .border_color(t.card_border)
-                                .hover(|h| h.border_color(t.card_border_hover))
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .text_color(t.text_secondary)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.options_dialog = Some(index);
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(format!("⚙ {}", i.options())),
-                        )
-                    } else {
-                        None
-                    })
-                    .children(if is_online {
-                        Some(
-                            div()
-                                .id(gpui::SharedString::from(format!("update-btn-{index}")))
-                                .tooltip(move |_window, cx| {
-                                    let label = i.update_extension();
-                                    cx.new(|_| SettingsTooltip::new(label)).into()
-                                })
-                                .size(px(26.0))
-                                .rounded(px(6.0))
-                                .hover(|h| h.bg(t.hover_overlay))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(12.0))
-                                .text_color(t.accent)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        (this.on_update_extension)(index, cx);
-                                    }),
-                                )
-                                .child("🔄"),
-                        )
-                    } else {
-                        None
-                    })
-                    .children(if !is_builtin {
-                        Some(
+                if is_sep {
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
                             div()
                                 .id(gpui::SharedString::from(format!("delete-btn-{index}")))
                                 .tooltip(move |_window, cx| {
-                                    let label = i.delete_extension();
+                                    let label = i.delete_separator();
                                     cx.new(|_| SettingsTooltip::new(label)).into()
                                 })
                                 .size(px(26.0))
@@ -1685,56 +1736,142 @@ impl SettingsView {
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, _, _, cx| {
-                                        this.delete_dialog = Some(index);
-                                        cx.notify();
+                                        cx.stop_propagation();
+                                        (this.on_delete_extension)(index, cx);
                                     }),
                                 )
                                 .child("🗑"),
                         )
-                    } else {
-                        None
-                    })
-                    .child(
-                        // Info button (shows description tooltip) - moved before toggle switch
-                        div()
-                            .id(gpui::SharedString::from(format!("info-btn-{index}")))
-                            .tooltip(move |_window, cx| {
-                                let label = i.view_details();
-                                cx.new(|_| SettingsTooltip::new(label)).into()
-                            })
-                            .size(px(28.0))
-                            .flex_shrink_0()
-                            .rounded(px(6.0))
-                            .hover(|h| h.bg(t.hover_overlay))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(14.0))
-                            .text_color(t.text_muted)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.showing_description_index = Some(index);
-                                    cx.notify();
-                                }),
+                } else {
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .children(if has_options {
+                            Some(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(6.0))
+                                    .bg(t.bg)
+                                    .border_1()
+                                    .border_color(t.card_border)
+                                    .hover(|h| h.border_color(t.card_border_hover))
+                                    .cursor_pointer()
+                                    .text_size(px(11.5))
+                                    .text_color(t.text_secondary)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.options_dialog = Some(index);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(format!("⚙ {}", i.options())),
                             )
-                            .child("ⓘ"),
-                    )
-                    .child(
-                        // Toggle switch - moved to rightmost position
-                        div()
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    (this.on_toggle_extension)(index, cx);
-                                }),
+                        } else {
+                            None
+                        })
+                        .children(if is_online {
+                            Some(
+                                div()
+                                    .id(gpui::SharedString::from(format!("update-btn-{index}")))
+                                    .tooltip(move |_window, cx| {
+                                        let label = i.update_extension();
+                                        cx.new(|_| SettingsTooltip::new(label)).into()
+                                    })
+                                    .size(px(26.0))
+                                    .rounded(px(6.0))
+                                    .hover(|h| h.bg(t.hover_overlay))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(12.0))
+                                    .text_color(t.accent)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            (this.on_update_extension)(index, cx);
+                                        }),
+                                    )
+                                    .child("🔄"),
                             )
-                            .child(self.render_switch(enabled)),
-                    ),
+                        } else {
+                            None
+                        })
+                        .children(if !is_builtin {
+                            Some(
+                                div()
+                                    .id(gpui::SharedString::from(format!("delete-btn-{index}")))
+                                    .tooltip(move |_window, cx| {
+                                        let label = i.delete_extension();
+                                        cx.new(|_| SettingsTooltip::new(label)).into()
+                                    })
+                                    .size(px(26.0))
+                                    .rounded(px(6.0))
+                                    .hover(|h| h.bg(t.danger_subtle))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(12.0))
+                                    .text_color(t.danger)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.delete_dialog = Some(index);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child("🗑"),
+                            )
+                        } else {
+                            None
+                        })
+                        .child(
+                            // Info button (shows description tooltip)
+                            div()
+                                .id(gpui::SharedString::from(format!("info-btn-{index}")))
+                                .tooltip(move |_window, cx| {
+                                    let label = i.view_details();
+                                    cx.new(|_| SettingsTooltip::new(label)).into()
+                                })
+                                .size(px(28.0))
+                                .flex_shrink_0()
+                                .rounded(px(6.0))
+                                .hover(|h| h.bg(t.hover_overlay))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(14.0))
+                                .text_color(t.text_muted)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.showing_description_index = Some(index);
+                                        cx.notify();
+                                    }),
+                                )
+                                .child("ⓘ"),
+                        )
+                        .child(
+                            // Toggle switch - moved to rightmost position
+                            div()
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        (this.on_toggle_extension)(index, cx);
+                                    }),
+                                )
+                                .child(self.render_switch(enabled)),
+                        )
+                },
             );
 
         card_container.child(top_row).into_any_element()
