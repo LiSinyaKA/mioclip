@@ -639,13 +639,13 @@ globalThis.sleep = function(ms) {{
                 let err_msg = ctx
                     .catch()
                     .as_exception()
-                    .and_then(|exc| {
+                    .map(|exc| {
                         let msg = exc.message().unwrap_or_default();
                         let stack = exc.stack().unwrap_or_default();
                         if stack.is_empty() {
-                            Some(msg)
+                            msg
                         } else {
-                            Some(format!("{msg}\n{stack}"))
+                            format!("{msg}\n{stack}")
                         }
                     })
                     .unwrap_or_else(|| e.to_string());
@@ -667,13 +667,13 @@ globalThis.sleep = function(ms) {{
                     let err_msg = ctx
                         .catch()
                         .as_exception()
-                        .and_then(|exc| {
+                        .map(|exc| {
                             let msg = exc.message().unwrap_or_default();
                             let stack = exc.stack().unwrap_or_default();
                             if stack.is_empty() {
-                                Some(msg)
+                                msg
                             } else {
-                                Some(format!("{msg}\n{stack}"))
+                                format!("{msg}\n{stack}")
                             }
                         })
                         .unwrap_or_else(|| e.to_string());

@@ -270,10 +270,10 @@ fn match_single_url_rule(
         if target_host.eq_ignore_ascii_case(bare) {
             return true;
         }
-    } else if let Some(target_bare) = target_host.strip_prefix("www.") {
-        if target_bare.eq_ignore_ascii_case(domain_rule) {
-            return true;
-        }
+    } else if let Some(target_bare) = target_host.strip_prefix("www.")
+        && target_bare.eq_ignore_ascii_case(domain_rule)
+    {
+        return true;
     }
 
     false
@@ -291,10 +291,7 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
         let mut match_idx = 0;
 
         while t_idx < t.len() {
-            if p_idx < p.len()
-                && (p[p_idx] == b'?'
-                    || p[p_idx].to_ascii_lowercase() == t[t_idx].to_ascii_lowercase())
-            {
+            if p_idx < p.len() && (p[p_idx] == b'?' || p[p_idx].eq_ignore_ascii_case(&t[t_idx])) {
                 p_idx += 1;
                 t_idx += 1;
             } else if p_idx < p.len() && p[p_idx] == b'*' {

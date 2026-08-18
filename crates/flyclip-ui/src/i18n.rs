@@ -260,6 +260,48 @@ impl I18n {
     pub fn view_details(&self) -> String {
         self.t("extensions.view_details")
     }
+    pub fn customize_appearance(&self) -> String {
+        self.t("extensions.customize_appearance")
+    }
+    pub fn customize_appearance_tooltip(&self) -> String {
+        self.t("extensions.customize_appearance_tooltip")
+    }
+    pub fn dialog_appearance_title(&self) -> String {
+        self.t("extensions.dialog_appearance_title")
+    }
+    pub fn dialog_appearance_subtitle(&self) -> String {
+        self.t("extensions.dialog_appearance_subtitle")
+    }
+    pub fn dialog_display_mode(&self) -> String {
+        self.t("extensions.dialog_display_mode")
+    }
+    pub fn dialog_mode_text(&self) -> String {
+        self.t("extensions.dialog_mode_text")
+    }
+    pub fn dialog_mode_text_desc(&self) -> String {
+        self.t("extensions.dialog_mode_text_desc")
+    }
+    pub fn dialog_mode_icon(&self) -> String {
+        self.t("extensions.dialog_mode_icon")
+    }
+    pub fn dialog_mode_icon_desc(&self) -> String {
+        self.t("extensions.dialog_mode_icon_desc")
+    }
+    pub fn dialog_icon_library(&self) -> String {
+        self.t("extensions.dialog_icon_library")
+    }
+    pub fn dialog_preview(&self) -> String {
+        self.t("extensions.dialog_preview")
+    }
+    pub fn dialog_reset(&self) -> String {
+        self.t("extensions.dialog_reset")
+    }
+    pub fn dialog_save(&self) -> String {
+        self.t("extensions.dialog_save")
+    }
+    pub fn dialog_cancel(&self) -> String {
+        self.t("extensions.dialog_cancel")
+    }
 
     // General Page
     pub fn gen_title(&self) -> String {

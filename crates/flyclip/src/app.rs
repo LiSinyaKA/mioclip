@@ -40,6 +40,7 @@ struct Offer {
     action: CompiledAction,
     builtin: bool,
     is_separator: bool,
+    custom_icon: Option<String>,
 }
 
 /// Everything the UI thread owns, as one GPUI entity.
@@ -391,7 +392,7 @@ impl AppFrame {
                     raw_entries.push((BarEntry::separator(), None));
                 } else {
                     raw_entries.push((
-                        entry_for(&offer.action, offer.builtin),
+                        entry_for(&offer.action, offer.builtin, offer.custom_icon.as_deref()),
                         Some(LiveButton {
                             action: index,
                             text: String::new(),
@@ -415,7 +416,7 @@ impl AppFrame {
                         continue;
                     };
                     raw_entries.push((
-                        entry_for(&offer.action, offer.builtin),
+                        entry_for(&offer.action, offer.builtin, offer.custom_icon.as_deref()),
                         Some(LiveButton {
                             action: index,
                             text: hit.matched,
@@ -563,6 +564,14 @@ impl AppFrame {
                         move |index, option, value, cx: &mut App| {
                             let _ = weak
                                 .update(cx, |frame, cx| frame.set_option(index, option, value, cx));
+                        }
+                    }),
+                    set_extension_icon: Box::new({
+                        let weak = weak.clone();
+                        move |index, icon, cx: &mut App| {
+                            let _ = weak.update(cx, |frame, cx| {
+                                frame.set_extension_icon(index, icon, cx);
+                            });
                         }
                     }),
                     confirm_install: Box::new(reenter(weak.clone(), |frame, cx| {
@@ -941,7 +950,7 @@ impl AppFrame {
 
         if is_separator(entry) {
             self.extensions.remove(index);
-            self.settings.extension_order.retain(|x| x != &id);
+            self.settings.remove_extension(&id);
             self.persist();
             self.reload_actions();
             self.refresh_settings_window(cx);
@@ -987,10 +996,7 @@ impl AppFrame {
 
         if deletion_ok {
             // Clean up settings references
-            self.settings.disabled_extensions.retain(|x| x != &id);
-            self.settings.extension_order.retain(|x| x != &id);
-            self.settings.extension_options.remove(&id);
-            self.settings.extension_sources.remove(&id);
+            self.settings.remove_extension(&id);
             self.persist();
         }
 
@@ -1125,7 +1131,7 @@ impl AppFrame {
             &self.extensions,
             &self.settings.extension_options,
         ));
-        self.actions = Arc::new(compose(&self.extensions));
+        self.actions = Arc::new(compose(&self.extensions, &self.settings.extension_icons));
         self.live.clear();
         self.tooltip.hide();
         self.bar.hide();
@@ -1149,6 +1155,29 @@ impl AppFrame {
             .entry(id)
             .or_default()
             .insert(option, value);
+        self.persist();
+        self.reload_actions();
+        self.refresh_settings_window(cx);
+    }
+
+    fn set_extension_icon(
+        &mut self,
+        index: usize,
+        icon: Option<String>,
+        cx: &mut gpui::Context<AppFrame>,
+    ) {
+        let Some(entry) = self.extensions.get(index) else {
+            return;
+        };
+        let id = entry_id(entry);
+        match icon {
+            Some(ic) if !ic.trim().is_empty() => {
+                self.settings.extension_icons.insert(id, ic);
+            }
+            _ => {
+                self.settings.extension_icons.remove(&id);
+            }
+        }
         self.persist();
         self.reload_actions();
         self.refresh_settings_window(cx);
@@ -1363,7 +1392,8 @@ impl AppFrame {
                 };
 
                 let stored = self.settings.extension_options.get(&id);
-                let mut row = describe_row(entry, kind, &i18n, is_zh);
+                let custom_icon = self.settings.extension_icons.get(&id).cloned();
+                let mut row = describe_row(entry, kind, custom_icon, &i18n, is_zh);
                 // Fill the current option values in place; describe_row alone
                 // cannot see the settings.
                 if row.options.is_empty() {
@@ -1503,13 +1533,23 @@ fn run_job(job: Job, modifiers: flyclip_ext::keycombo::Modifiers) {
 }
 
 /// The bar entry an action becomes.
-fn entry_for(action: &CompiledAction, builtin: bool) -> BarEntry {
-    // An explicit `icon` in the config wins; otherwise a guess from the kind.
-    let icon = action
-        .icon
-        .as_deref()
-        .and_then(named_icon)
-        .or_else(|| guess_icon(action));
+fn entry_for(action: &CompiledAction, builtin: bool, custom_icon: Option<&str>) -> BarEntry {
+    let icon = match custom_icon {
+        Some(crate::settings::CUSTOM_ICON_TEXT) | Some(crate::settings::CUSTOM_ICON_NONE) => None,
+        Some(name) if !name.trim().is_empty() => named_icon(name).or_else(|| {
+            tracing::warn!(
+                "custom icon '{}' not found for action '{}', falling back",
+                name,
+                action.title
+            );
+            guess_icon(action)
+        }),
+        _ => action
+            .icon
+            .as_deref()
+            .and_then(named_icon)
+            .or_else(|| guess_icon(action)),
+    };
     BarEntry::action(action.title.clone(), icon, builtin)
 }
 
@@ -1525,7 +1565,6 @@ fn guess_icon(action: &CompiledAction) -> Option<Icon> {
             "lower" => Some(Icon::Lower),
             _ => None,
         },
-        CompiledKind::Url { .. } => Some(Icon::Link),
         _ => None,
     }
 }
@@ -1534,6 +1573,7 @@ fn guess_icon(action: &CompiledAction) -> Option<Icon> {
 fn describe_row(
     entry: &ExtensionEntry,
     kind: flyclip_ui::ExtensionKind,
+    custom_icon: Option<String>,
     i18n: &flyclip_ui::I18n,
     is_zh: bool,
 ) -> flyclip_ui::ExtensionRow {
@@ -1547,6 +1587,7 @@ fn describe_row(
             kind: flyclip_ui::ExtensionKind::Separator,
             options: Vec::new(),
             actions: Vec::new(),
+            custom_icon: None,
         };
     }
 
@@ -1588,6 +1629,17 @@ fn describe_row(
         }
     }
 
+    let mut actions = action_infos(entry);
+    if let Some(ci) = &custom_icon {
+        for act in &mut actions {
+            if ci == crate::settings::CUSTOM_ICON_TEXT || ci == crate::settings::CUSTOM_ICON_NONE {
+                act.icon_name = None;
+            } else {
+                act.icon_name = Some(ci.clone());
+            }
+        }
+    }
+
     flyclip_ui::ExtensionRow {
         id: entry_id(entry),
         name: entry.name.clone(),
@@ -1596,7 +1648,8 @@ fn describe_row(
         failed: matches!(entry.state, flyclip_ext::registry::ExtensionState::Failed),
         kind,
         options: option_fields(entry, &None),
-        actions: action_infos(entry),
+        actions,
+        custom_icon,
     }
 }
 
@@ -1621,7 +1674,6 @@ fn action_infos(entry: &ExtensionEntry) -> Vec<flyclip_ui::ExtensionActionInfo> 
                     "lower" => Some("lower".into()),
                     _ => None,
                 },
-                ActionKind::Url { .. } => Some("link".into()),
                 _ => None,
             });
 
@@ -1765,7 +1817,7 @@ fn load_all(settings: &Settings) -> (Vec<ExtensionEntry>, Vec<Offer>) {
     };
     entries.sort_by_key(|entry| (position(entry), entry.name.to_lowercase()));
 
-    let actions = compose(&entries);
+    let actions = compose(&entries, &settings.extension_icons);
     (entries, actions)
 }
 
@@ -1776,7 +1828,10 @@ fn is_builtin(entry: &ExtensionEntry) -> bool {
 }
 
 /// Compile the enabled entries, in order, into the bar's action list.
-fn compose(entries: &[ExtensionEntry]) -> Vec<Offer> {
+fn compose(
+    entries: &[ExtensionEntry],
+    custom_icons: &std::collections::HashMap<String, String>,
+) -> Vec<Offer> {
     let mut actions = Vec::new();
     for entry in entries {
         if is_separator(entry) {
@@ -1784,6 +1839,7 @@ fn compose(entries: &[ExtensionEntry]) -> Vec<Offer> {
                 action: CompiledAction::separator(),
                 builtin: false,
                 is_separator: true,
+                custom_icon: None,
             });
             continue;
         }
@@ -1793,6 +1849,8 @@ fn compose(entries: &[ExtensionEntry]) -> Vec<Offer> {
         let Some(extension) = &entry.extension else {
             continue;
         };
+        let id = entry_id(entry);
+        let custom_icon = custom_icons.get(&id).cloned();
         // Built-ins have no package directory; `script file` references in
         // them would be a flyclip bug, not a user's package.
         let base = (!is_builtin(entry)).then_some(entry.path.as_path());
@@ -1806,6 +1864,7 @@ fn compose(entries: &[ExtensionEntry]) -> Vec<Offer> {
                     action,
                     builtin,
                     is_separator: false,
+                    custom_icon: custom_icon.clone(),
                 }));
             }
             Err(e) => tracing::warn!("{}: {e}", entry.name),
@@ -2044,5 +2103,45 @@ mod tests {
         assert!(entries[3].is_separator);
         assert!(!entries[4].is_separator);
         assert_eq!(live.len(), 3);
+    }
+
+    #[test]
+    fn test_entry_for_custom_icon() {
+        use flyclip_ext::runtime::{CompiledAction, CompiledKind};
+
+        let action = CompiledAction {
+            title: "Translate".into(),
+            identifier: None,
+            icon: Some("translate".into()),
+            matcher: flyclip_ext::matching::Matcher::default(),
+            kind: CompiledKind::Builtin {
+                command: "translate".into(),
+            },
+            before: None,
+            after: None,
+            stay_visible: false,
+            restore_pasteboard: false,
+            base: None,
+        };
+
+        // 1. Default (no override) -> uses action's icon
+        let entry = entry_for(&action, false, None);
+        assert_eq!(entry.title, "Translate");
+        assert_eq!(entry.icon, Some(Icon::Translate));
+
+        // 2. Custom icon "sparkles" -> overrides to Sparkles
+        let entry = entry_for(&action, false, Some("sparkles"));
+        assert_eq!(entry.title, "Translate");
+        assert_eq!(entry.icon, Some(Icon::Sparkles));
+
+        // 3. Custom override "text" -> forces icon to None (text mode)
+        let entry = entry_for(&action, false, Some("text"));
+        assert_eq!(entry.title, "Translate");
+        assert_eq!(entry.icon, None);
+
+        // 4. Custom override "none" -> forces icon to None
+        let entry = entry_for(&action, false, Some("none"));
+        assert_eq!(entry.title, "Translate");
+        assert_eq!(entry.icon, None);
     }
 }

@@ -174,7 +174,7 @@ fn plan(
         ScriptSource::File(name) => {
             let path = base
                 .map(|base| base.join(name))
-                .ok_or_else(|| crate::ExecError::MissingBase)?;
+                .ok_or(crate::ExecError::MissingBase)?;
             if !path.is_file() {
                 return Err(crate::ExecError::MissingScript {
                     name: name.to_string(),

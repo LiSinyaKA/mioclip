@@ -21,12 +21,17 @@ pub const BUTTON_RADIUS: f32 = 8.0;
 pub const PADDING: f32 = 4.0;
 pub const GAP: f32 = 2.0;
 
-const PILL_BG: gpui::Rgba = rgba_const(0x2b2b2ef2);
-const PILL_BORDER: gpui::Rgba = rgba_const(0xffffff1c);
-const ICON: gpui::Rgba = rgba_const(0xf0f0f2ff);
-const HOVER: gpui::Rgba = rgba_const(0xffffff24);
-const PRESSED: gpui::Rgba = rgba_const(0xffffff40);
-const TEXT: gpui::Rgba = rgba_const(0xeceef2f2);
+pub const PILL_BG: gpui::Rgba = rgba_const(0x2b2b2ef2);
+pub const PILL_BORDER: gpui::Rgba = rgba_const(0xffffff1c);
+pub const ICON: gpui::Rgba = rgba_const(0xf0f0f2ff);
+pub const HOVER: gpui::Rgba = rgba_const(0xffffff24);
+pub const PRESSED: gpui::Rgba = rgba_const(0xffffff40);
+pub const TEXT: gpui::Rgba = rgba_const(0xeceef2f2);
+
+/// Value representing text title display mode (no icon).
+pub const CUSTOM_ICON_TEXT: &str = "text";
+/// Alias for force-displaying text title (no icon).
+pub const CUSTOM_ICON_NONE: &str = "none";
 
 /// An icon the bar knows how to draw.
 ///
@@ -39,6 +44,47 @@ pub enum Icon {
     Search,
     Link,
     Mail,
+    Translate,
+    Sparkles,
+    Bot,
+    Edit,
+    FileText,
+    Chat,
+    Code,
+    Terminal,
+    Calculator,
+    Globe,
+    Compass,
+    Share,
+    Download,
+    Star,
+    Pin,
+    Tag,
+    Book,
+    Zap,
+    Rocket,
+    Lock,
+    Wrench,
+    Wand,
+    Scissors,
+    QrCode,
+    Highlighter,
+    Clock,
+    Calendar,
+    Quote,
+    ListTodo,
+    Brain,
+    Hash,
+    Send,
+    Bookmark,
+    Key,
+    Database,
+    Braces,
+    Image,
+    Shield,
+    ExternalLink,
+    Refresh,
+    Trash,
     Upper,
     Lower,
 }
@@ -51,6 +97,47 @@ impl Icon {
             Self::Search => Some("icons/search.svg"),
             Self::Link => Some("icons/link.svg"),
             Self::Mail => Some("icons/mail.svg"),
+            Self::Translate => Some("icons/translate.svg"),
+            Self::Sparkles => Some("icons/sparkles.svg"),
+            Self::Bot => Some("icons/bot.svg"),
+            Self::Edit => Some("icons/edit.svg"),
+            Self::FileText => Some("icons/file-text.svg"),
+            Self::Chat => Some("icons/chat.svg"),
+            Self::Code => Some("icons/code.svg"),
+            Self::Terminal => Some("icons/terminal.svg"),
+            Self::Calculator => Some("icons/calculator.svg"),
+            Self::Globe => Some("icons/globe.svg"),
+            Self::Compass => Some("icons/compass.svg"),
+            Self::Share => Some("icons/share.svg"),
+            Self::Download => Some("icons/download.svg"),
+            Self::Star => Some("icons/star.svg"),
+            Self::Pin => Some("icons/pin.svg"),
+            Self::Tag => Some("icons/tag.svg"),
+            Self::Book => Some("icons/book.svg"),
+            Self::Zap => Some("icons/zap.svg"),
+            Self::Rocket => Some("icons/rocket.svg"),
+            Self::Lock => Some("icons/lock.svg"),
+            Self::Wrench => Some("icons/wrench.svg"),
+            Self::Wand => Some("icons/wand.svg"),
+            Self::Scissors => Some("icons/scissors.svg"),
+            Self::QrCode => Some("icons/qr-code.svg"),
+            Self::Highlighter => Some("icons/highlighter.svg"),
+            Self::Clock => Some("icons/clock.svg"),
+            Self::Calendar => Some("icons/calendar.svg"),
+            Self::Quote => Some("icons/quote.svg"),
+            Self::ListTodo => Some("icons/list-todo.svg"),
+            Self::Brain => Some("icons/brain.svg"),
+            Self::Hash => Some("icons/hash.svg"),
+            Self::Send => Some("icons/send.svg"),
+            Self::Bookmark => Some("icons/bookmark.svg"),
+            Self::Key => Some("icons/key.svg"),
+            Self::Database => Some("icons/database.svg"),
+            Self::Braces => Some("icons/braces.svg"),
+            Self::Image => Some("icons/image.svg"),
+            Self::Shield => Some("icons/shield.svg"),
+            Self::ExternalLink => Some("icons/external-link.svg"),
+            Self::Refresh => Some("icons/refresh.svg"),
+            Self::Trash => Some("icons/trash.svg"),
             Self::Upper | Self::Lower => None,
         }
     }
@@ -63,6 +150,303 @@ impl Icon {
         }
     }
 }
+
+/// Metadata for an icon selectable in the icon library picker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LibraryIconInfo {
+    pub id: &'static str,
+    pub name_zh: &'static str,
+    pub name_en: &'static str,
+    pub icon: Icon,
+}
+
+pub const LIBRARY_ICONS: &[LibraryIconInfo] = &[
+    LibraryIconInfo {
+        id: "translate",
+        name_zh: "翻译",
+        name_en: "Translate",
+        icon: Icon::Translate,
+    },
+    LibraryIconInfo {
+        id: "sparkles",
+        name_zh: "AI / 智能",
+        name_en: "AI / Smart",
+        icon: Icon::Sparkles,
+    },
+    LibraryIconInfo {
+        id: "bot",
+        name_zh: "机器人 / 助手",
+        name_en: "Bot / Assistant",
+        icon: Icon::Bot,
+    },
+    LibraryIconInfo {
+        id: "search",
+        name_zh: "搜索",
+        name_en: "Search",
+        icon: Icon::Search,
+    },
+    LibraryIconInfo {
+        id: "edit",
+        name_zh: "编辑 / 铅笔",
+        name_en: "Edit / Pencil",
+        icon: Icon::Edit,
+    },
+    LibraryIconInfo {
+        id: "file-text",
+        name_zh: "文档 / 笔记",
+        name_en: "Document / Note",
+        icon: Icon::FileText,
+    },
+    LibraryIconInfo {
+        id: "chat",
+        name_zh: "对话 / 消息",
+        name_en: "Chat / Message",
+        icon: Icon::Chat,
+    },
+    LibraryIconInfo {
+        id: "code",
+        name_zh: "代码",
+        name_en: "Code",
+        icon: Icon::Code,
+    },
+    LibraryIconInfo {
+        id: "terminal",
+        name_zh: "终端 / 运行",
+        name_en: "Terminal",
+        icon: Icon::Terminal,
+    },
+    LibraryIconInfo {
+        id: "calculator",
+        name_zh: "计算器",
+        name_en: "Calculator",
+        icon: Icon::Calculator,
+    },
+    LibraryIconInfo {
+        id: "globe",
+        name_zh: "网页 / 浏览",
+        name_en: "Web / Globe",
+        icon: Icon::Globe,
+    },
+    LibraryIconInfo {
+        id: "compass",
+        name_zh: "指南针 / 导航",
+        name_en: "Compass / Nav",
+        icon: Icon::Compass,
+    },
+    LibraryIconInfo {
+        id: "share",
+        name_zh: "分享",
+        name_en: "Share",
+        icon: Icon::Share,
+    },
+    LibraryIconInfo {
+        id: "download",
+        name_zh: "下载",
+        name_en: "Download",
+        icon: Icon::Download,
+    },
+    LibraryIconInfo {
+        id: "link",
+        name_zh: "链接",
+        name_en: "Link",
+        icon: Icon::Link,
+    },
+    LibraryIconInfo {
+        id: "copy",
+        name_zh: "复制",
+        name_en: "Copy",
+        icon: Icon::Copy,
+    },
+    LibraryIconInfo {
+        id: "mail",
+        name_zh: "邮件",
+        name_en: "Mail",
+        icon: Icon::Mail,
+    },
+    LibraryIconInfo {
+        id: "book",
+        name_zh: "词典 / 书籍",
+        name_en: "Book / Dict",
+        icon: Icon::Book,
+    },
+    LibraryIconInfo {
+        id: "zap",
+        name_zh: "闪电 / 快捷",
+        name_en: "Fast / Zap",
+        icon: Icon::Zap,
+    },
+    LibraryIconInfo {
+        id: "rocket",
+        name_zh: "火箭 / 效率",
+        name_en: "Rocket",
+        icon: Icon::Rocket,
+    },
+    LibraryIconInfo {
+        id: "star",
+        name_zh: "收藏 / 标记",
+        name_en: "Star",
+        icon: Icon::Star,
+    },
+    LibraryIconInfo {
+        id: "pin",
+        name_zh: "固定 / 图钉",
+        name_en: "Pin",
+        icon: Icon::Pin,
+    },
+    LibraryIconInfo {
+        id: "tag",
+        name_zh: "标签",
+        name_en: "Tag",
+        icon: Icon::Tag,
+    },
+    LibraryIconInfo {
+        id: "lock",
+        name_zh: "加密 / 安全",
+        name_en: "Lock / Security",
+        icon: Icon::Lock,
+    },
+    LibraryIconInfo {
+        id: "wrench",
+        name_zh: "工具箱",
+        name_en: "Tool",
+        icon: Icon::Wrench,
+    },
+    LibraryIconInfo {
+        id: "wand",
+        name_zh: "魔法提炼 / AI",
+        name_en: "Magic / Wand",
+        icon: Icon::Wand,
+    },
+    LibraryIconInfo {
+        id: "scissors",
+        name_zh: "剪切 / 裁剪",
+        name_en: "Scissors / Cut",
+        icon: Icon::Scissors,
+    },
+    LibraryIconInfo {
+        id: "qr-code",
+        name_zh: "二维码",
+        name_en: "QR Code",
+        icon: Icon::QrCode,
+    },
+    LibraryIconInfo {
+        id: "highlighter",
+        name_zh: "高亮 / 标注",
+        name_en: "Highlighter",
+        icon: Icon::Highlighter,
+    },
+    LibraryIconInfo {
+        id: "clock",
+        name_zh: "时间 / 定时",
+        name_en: "Clock / Time",
+        icon: Icon::Clock,
+    },
+    LibraryIconInfo {
+        id: "calendar",
+        name_zh: "日历 / 日期",
+        name_en: "Calendar / Date",
+        icon: Icon::Calendar,
+    },
+    LibraryIconInfo {
+        id: "quote",
+        name_zh: "引用 / 引号",
+        name_en: "Quote",
+        icon: Icon::Quote,
+    },
+    LibraryIconInfo {
+        id: "list-todo",
+        name_zh: "待办 / 清单",
+        name_en: "Todo / List",
+        icon: Icon::ListTodo,
+    },
+    LibraryIconInfo {
+        id: "brain",
+        name_zh: "思考 / 分析",
+        name_en: "Brain / Think",
+        icon: Icon::Brain,
+    },
+    LibraryIconInfo {
+        id: "hash",
+        name_zh: "统计 / 计数",
+        name_en: "Hash / Count",
+        icon: Icon::Hash,
+    },
+    LibraryIconInfo {
+        id: "send",
+        name_zh: "发送 / 推送",
+        name_en: "Send / Push",
+        icon: Icon::Send,
+    },
+    LibraryIconInfo {
+        id: "bookmark",
+        name_zh: "书签 / 标记",
+        name_en: "Bookmark",
+        icon: Icon::Bookmark,
+    },
+    LibraryIconInfo {
+        id: "key",
+        name_zh: "密钥 / 密码",
+        name_en: "Key / Secret",
+        icon: Icon::Key,
+    },
+    LibraryIconInfo {
+        id: "database",
+        name_zh: "数据库 / 表格",
+        name_en: "Database / SQL",
+        icon: Icon::Database,
+    },
+    LibraryIconInfo {
+        id: "braces",
+        name_zh: "JSON / 括号",
+        name_en: "Braces / JSON",
+        icon: Icon::Braces,
+    },
+    LibraryIconInfo {
+        id: "image",
+        name_zh: "图片 / OCR",
+        name_en: "Image / OCR",
+        icon: Icon::Image,
+    },
+    LibraryIconInfo {
+        id: "shield",
+        name_zh: "安全 / 防护",
+        name_en: "Shield / Safe",
+        icon: Icon::Shield,
+    },
+    LibraryIconInfo {
+        id: "external-link",
+        name_zh: "外部链接 / 打开",
+        name_en: "External Link",
+        icon: Icon::ExternalLink,
+    },
+    LibraryIconInfo {
+        id: "refresh",
+        name_zh: "刷新 / 更新",
+        name_en: "Refresh / Update",
+        icon: Icon::Refresh,
+    },
+    LibraryIconInfo {
+        id: "trash",
+        name_zh: "删除 / 垃圾桶",
+        name_en: "Trash / Delete",
+        icon: Icon::Trash,
+    },
+    LibraryIconInfo {
+        id: "upper",
+        name_zh: "大写转换 (A)",
+        name_en: "Uppercase (A)",
+        icon: Icon::Upper,
+    },
+    LibraryIconInfo {
+        id: "lower",
+        name_zh: "小写转换 (a)",
+        name_en: "Lowercase (a)",
+        icon: Icon::Lower,
+    },
+];
+
+/// Default icon ID when preselecting an icon in the icon picker.
+pub const DEFAULT_LIBRARY_ICON_ID: &str = LIBRARY_ICONS[0].id;
 
 /// One button on the bar.
 #[derive(Clone, Debug)]
@@ -99,11 +483,52 @@ impl BarEntry {
 /// Resolve an action's `icon` DSL string, if it names something we can draw.
 pub fn named_icon(name: &str) -> Option<Icon> {
     match name.trim().to_ascii_lowercase().as_str() {
-        "copy" => Some(Icon::Copy),
+        "copy" | "clipboard" => Some(Icon::Copy),
         "paste" => Some(Icon::Paste),
-        "search" => Some(Icon::Search),
-        "link" | "url" | "globe" => Some(Icon::Link),
+        "search" | "find" => Some(Icon::Search),
+        "link" | "url" => Some(Icon::Link),
         "mail" | "email" => Some(Icon::Mail),
+        "translate" | "fanyi" | "language" => Some(Icon::Translate),
+        "sparkles" | "ai" | "gpt" => Some(Icon::Sparkles),
+        "bot" | "robot" | "assistant" => Some(Icon::Bot),
+        "edit" | "pencil" | "write" => Some(Icon::Edit),
+        "file-text" | "doc" | "document" | "note" => Some(Icon::FileText),
+        "chat" | "message" | "comment" => Some(Icon::Chat),
+        "code" | "script" => Some(Icon::Code),
+        "terminal" | "cmd" | "shell" | "bash" => Some(Icon::Terminal),
+        "calculator" | "calc" | "math" => Some(Icon::Calculator),
+        "globe" | "web" | "internet" | "browser" => Some(Icon::Globe),
+        "compass" | "nav" | "explore" => Some(Icon::Compass),
+        "share" => Some(Icon::Share),
+        "download" | "save" => Some(Icon::Download),
+        "star" | "favorite" => Some(Icon::Star),
+        "pin" => Some(Icon::Pin),
+        "tag" | "label" => Some(Icon::Tag),
+        "book" | "dict" | "dictionary" | "read" => Some(Icon::Book),
+        "zap" | "flash" | "bolt" | "fast" => Some(Icon::Zap),
+        "rocket" | "launch" | "speed" => Some(Icon::Rocket),
+        "lock" | "security" | "password" => Some(Icon::Lock),
+        "wrench" | "tool" | "settings" | "fix" => Some(Icon::Wrench),
+        "wand" | "magic" | "summarize" | "summary" => Some(Icon::Wand),
+        "scissors" | "cut" => Some(Icon::Scissors),
+        "qr" | "qrcode" | "qr-code" | "barcode" => Some(Icon::QrCode),
+        "highlighter" | "highlight" | "marker" => Some(Icon::Highlighter),
+        "clock" | "time" | "timer" => Some(Icon::Clock),
+        "calendar" | "date" | "schedule" => Some(Icon::Calendar),
+        "quote" | "quotes" => Some(Icon::Quote),
+        "todo" | "list" | "task" | "checklist" | "list-todo" => Some(Icon::ListTodo),
+        "brain" | "think" | "mind" => Some(Icon::Brain),
+        "hash" | "count" | "number" => Some(Icon::Hash),
+        "send" | "push" | "publish" => Some(Icon::Send),
+        "bookmark" | "mark" => Some(Icon::Bookmark),
+        "key" | "secret" | "token" => Some(Icon::Key),
+        "database" | "db" | "sql" => Some(Icon::Database),
+        "braces" | "json" | "brackets" => Some(Icon::Braces),
+        "image" | "img" | "picture" | "photo" | "ocr" => Some(Icon::Image),
+        "shield" | "safe" | "protect" => Some(Icon::Shield),
+        "open" | "external" | "external-link" => Some(Icon::ExternalLink),
+        "refresh" | "update" | "reload" | "sync" => Some(Icon::Refresh),
+        "trash" | "delete" | "remove" => Some(Icon::Trash),
         "upper" | "uppercase" => Some(Icon::Upper),
         "lower" | "lowercase" => Some(Icon::Lower),
         _ => None,
@@ -118,6 +543,12 @@ pub struct BarView {
     /// inside this window, which is exactly the size of the pill — nowhere
     /// for a tooltip to go.)
     on_hover: Option<Box<dyn Fn(Option<String>, &mut App) + 'static>>,
+}
+
+impl Default for BarView {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl BarView {

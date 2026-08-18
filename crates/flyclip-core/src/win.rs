@@ -385,6 +385,7 @@ static BROWSER_URL_CACHE: LazyLock<Mutex<HashMap<isize, BrowserUrlCacheEntry>>> 
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Tries to read the active address bar URL from a browser window via UI Automation (with 600ms per-window TTL caching).
+#[allow(clippy::collapsible_if)]
 pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
     if !is_browser_window(hwnd, process_name) {
         return None;
@@ -426,6 +427,7 @@ pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
     url
 }
 
+#[allow(clippy::collapsible_if)]
 fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
     let uia = uiautomation::UIAutomation::new().ok()?;
 

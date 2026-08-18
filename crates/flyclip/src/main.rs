@@ -13,6 +13,12 @@
 // A tray app should not flash a console window. Kept in debug builds so
 // `scripts/dev.ps1` can show the log.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![allow(
+    clippy::type_complexity,
+    clippy::collapsible_if,
+    clippy::let_unit_value,
+    clippy::permissions_set_readonly_false
+)]
 
 mod app;
 mod autostart;

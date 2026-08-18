@@ -39,6 +39,124 @@ const ICONS: &[(&str, &[u8])] = &[
         "icons/refresh.svg",
         include_bytes!("../assets/icons/refresh.svg"),
     ),
+    (
+        "icons/palette.svg",
+        include_bytes!("../assets/icons/palette.svg"),
+    ),
+    (
+        "icons/translate.svg",
+        include_bytes!("../assets/icons/translate.svg"),
+    ),
+    (
+        "icons/sparkles.svg",
+        include_bytes!("../assets/icons/sparkles.svg"),
+    ),
+    ("icons/edit.svg", include_bytes!("../assets/icons/edit.svg")),
+    ("icons/chat.svg", include_bytes!("../assets/icons/chat.svg")),
+    ("icons/code.svg", include_bytes!("../assets/icons/code.svg")),
+    (
+        "icons/terminal.svg",
+        include_bytes!("../assets/icons/terminal.svg"),
+    ),
+    (
+        "icons/calculator.svg",
+        include_bytes!("../assets/icons/calculator.svg"),
+    ),
+    (
+        "icons/globe.svg",
+        include_bytes!("../assets/icons/globe.svg"),
+    ),
+    ("icons/star.svg", include_bytes!("../assets/icons/star.svg")),
+    ("icons/pin.svg", include_bytes!("../assets/icons/pin.svg")),
+    ("icons/tag.svg", include_bytes!("../assets/icons/tag.svg")),
+    ("icons/book.svg", include_bytes!("../assets/icons/book.svg")),
+    ("icons/zap.svg", include_bytes!("../assets/icons/zap.svg")),
+    (
+        "icons/rocket.svg",
+        include_bytes!("../assets/icons/rocket.svg"),
+    ),
+    ("icons/lock.svg", include_bytes!("../assets/icons/lock.svg")),
+    (
+        "icons/wrench.svg",
+        include_bytes!("../assets/icons/wrench.svg"),
+    ),
+    ("icons/bot.svg", include_bytes!("../assets/icons/bot.svg")),
+    (
+        "icons/file-text.svg",
+        include_bytes!("../assets/icons/file-text.svg"),
+    ),
+    (
+        "icons/share.svg",
+        include_bytes!("../assets/icons/share.svg"),
+    ),
+    (
+        "icons/download.svg",
+        include_bytes!("../assets/icons/download.svg"),
+    ),
+    (
+        "icons/compass.svg",
+        include_bytes!("../assets/icons/compass.svg"),
+    ),
+    ("icons/wand.svg", include_bytes!("../assets/icons/wand.svg")),
+    (
+        "icons/scissors.svg",
+        include_bytes!("../assets/icons/scissors.svg"),
+    ),
+    (
+        "icons/qr-code.svg",
+        include_bytes!("../assets/icons/qr-code.svg"),
+    ),
+    (
+        "icons/highlighter.svg",
+        include_bytes!("../assets/icons/highlighter.svg"),
+    ),
+    (
+        "icons/clock.svg",
+        include_bytes!("../assets/icons/clock.svg"),
+    ),
+    (
+        "icons/calendar.svg",
+        include_bytes!("../assets/icons/calendar.svg"),
+    ),
+    (
+        "icons/quote.svg",
+        include_bytes!("../assets/icons/quote.svg"),
+    ),
+    (
+        "icons/list-todo.svg",
+        include_bytes!("../assets/icons/list-todo.svg"),
+    ),
+    (
+        "icons/brain.svg",
+        include_bytes!("../assets/icons/brain.svg"),
+    ),
+    ("icons/hash.svg", include_bytes!("../assets/icons/hash.svg")),
+    ("icons/send.svg", include_bytes!("../assets/icons/send.svg")),
+    (
+        "icons/bookmark.svg",
+        include_bytes!("../assets/icons/bookmark.svg"),
+    ),
+    ("icons/key.svg", include_bytes!("../assets/icons/key.svg")),
+    (
+        "icons/database.svg",
+        include_bytes!("../assets/icons/database.svg"),
+    ),
+    (
+        "icons/braces.svg",
+        include_bytes!("../assets/icons/braces.svg"),
+    ),
+    (
+        "icons/image.svg",
+        include_bytes!("../assets/icons/image.svg"),
+    ),
+    (
+        "icons/shield.svg",
+        include_bytes!("../assets/icons/shield.svg"),
+    ),
+    (
+        "icons/external-link.svg",
+        include_bytes!("../assets/icons/external-link.svg"),
+    ),
 ];
 
 pub struct Assets;

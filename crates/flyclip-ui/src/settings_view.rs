@@ -61,6 +61,20 @@ pub struct ExtensionRow {
     pub options: Vec<OptionField>,
     /// The individual actions provided by this extension.
     pub actions: Vec<ExtensionActionInfo>,
+    /// Custom icon ID or "text" override, if configured by user.
+    pub custom_icon: Option<String>,
+}
+
+/// State for the Custom Icon & Appearance Dialog.
+#[derive(Clone, Debug)]
+pub struct CustomIconDialogState {
+    pub ext_index: usize,
+    pub ext_name: String,
+    pub original_title: String,
+    /// Whether user selected "Icon" mode (true) vs "Text Title" mode (false)
+    pub use_icon: bool,
+    /// Currently selected library icon ID
+    pub selected_icon_id: String,
 }
 
 impl ExtensionRow {
@@ -176,6 +190,7 @@ pub struct SettingsView {
     pub drag_hover_index: Option<usize>,
     pub dragging_extension: Option<usize>,
     pub options_dialog: Option<usize>,
+    pub custom_icon_dialog: Option<CustomIconDialogState>,
     pub showing_description_index: Option<usize>,
     pub excluded_apps: Vec<String>,
     pub excluded_urls: Vec<String>,
@@ -198,6 +213,7 @@ pub struct SettingsView {
     on_toggle_extension: Box<dyn Fn(usize, &mut App) + 'static>,
     on_reorder_extension: Box<dyn Fn(usize, usize, &mut App) + 'static>,
     on_set_option: Box<dyn Fn(usize, String, String, &mut App) + 'static>,
+    on_set_extension_icon: Box<dyn Fn(usize, Option<String>, &mut App) + 'static>,
     on_confirm_install: Callback,
     on_cancel_install: Callback,
     on_delete_extension: Box<dyn Fn(usize, &mut App) + 'static>,
@@ -223,6 +239,7 @@ pub struct SettingsCallbacks {
     pub toggle_extension: Box<dyn Fn(usize, &mut App) + 'static>,
     pub reorder_extension: Box<dyn Fn(usize, usize, &mut App) + 'static>,
     pub set_option: Box<dyn Fn(usize, String, String, &mut App) + 'static>,
+    pub set_extension_icon: Box<dyn Fn(usize, Option<String>, &mut App) + 'static>,
     pub confirm_install: Callback,
     pub cancel_install: Callback,
     pub delete_extension: Box<dyn Fn(usize, &mut App) + 'static>,
@@ -323,6 +340,7 @@ impl SettingsView {
             drag_hover_index: None,
             dragging_extension: None,
             options_dialog: None,
+            custom_icon_dialog: None,
             showing_description_index: None,
             theme,
             i18n,
@@ -335,6 +353,7 @@ impl SettingsView {
             on_toggle_extension: callbacks.toggle_extension,
             on_reorder_extension: callbacks.reorder_extension,
             on_set_option: callbacks.set_option,
+            on_set_extension_icon: callbacks.set_extension_icon,
             on_confirm_install: callbacks.confirm_install,
             on_cancel_install: callbacks.cancel_install,
             on_delete_extension: callbacks.delete_extension,
@@ -400,6 +419,58 @@ impl SettingsView {
         cx.notify();
     }
 
+    pub fn open_custom_icon_dialog(&mut self, ext_index: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.extensions.get(ext_index) else {
+            return;
+        };
+        let default_icon_id = crate::bar_view::DEFAULT_LIBRARY_ICON_ID.to_string();
+
+        let (use_icon, selected_icon_id) = match &row.custom_icon {
+            Some(ci)
+                if ci == crate::bar_view::CUSTOM_ICON_TEXT
+                    || ci == crate::bar_view::CUSTOM_ICON_NONE =>
+            {
+                (false, default_icon_id)
+            }
+            Some(ci) => {
+                let icon_id = if crate::bar_view::named_icon(ci).is_some() {
+                    ci.clone()
+                } else {
+                    default_icon_id
+                };
+                (true, icon_id)
+            }
+            None => {
+                let declared_icon = row.actions.first().and_then(|a| a.icon_name.as_deref());
+                match declared_icon.and_then(crate::bar_view::named_icon) {
+                    Some(_) => (true, declared_icon.unwrap().to_string()),
+                    None => (false, default_icon_id),
+                }
+            }
+        };
+        let original_title = row
+            .actions
+            .first()
+            .map(|a| a.title.clone())
+            .unwrap_or_else(|| row.name.clone());
+
+        self.custom_icon_dialog = Some(CustomIconDialogState {
+            ext_index,
+            ext_name: row.name.clone(),
+            original_title,
+            use_icon,
+            selected_icon_id,
+        });
+        cx.notify();
+    }
+
+    pub fn set_on_set_extension_icon(
+        &mut self,
+        callback: Box<dyn Fn(usize, Option<String>, &mut App) + 'static>,
+    ) {
+        self.on_set_extension_icon = callback;
+    }
+
     /// Checks if a process name is already present in excluded_apps.
     pub fn is_app_excluded(&self, process_name: &str) -> bool {
         flyclip_core::contains_ignore_case(&self.excluded_apps, process_name)
@@ -452,21 +523,32 @@ impl Render for SettingsView {
                         cx.notify();
                     }
                 }),
-            )
-            .child(self.sidebar(cx))
-            .child(
-                div()
-                    .id("page-scroll")
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.0))
-                    .overflow_y_scroll()
-                    .p(px(24.0))
-                    .children(self.banner_element(cx))
-                    .child(self.content(window, cx)),
             );
+        let modal_open = self.install_dialog.is_some()
+            || self.delete_dialog.is_some()
+            || self.options_dialog.is_some()
+            || self.custom_icon_dialog.is_some()
+            || self.showing_description_index.is_some()
+            || self.app_picker_open;
+
+        let mut scroll_pane = div()
+            .id("page-scroll")
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .p(px(24.0))
+            .children(self.banner_element(cx))
+            .child(self.content(window, cx));
+
+        if !modal_open {
+            scroll_pane = scroll_pane.overflow_y_scroll();
+        } else {
+            scroll_pane = scroll_pane.overflow_hidden();
+        }
+
+        let base = base.child(self.sidebar(cx)).child(scroll_pane);
 
         if let Some(dialog) = self.install_dialog.clone() {
             div()
@@ -486,6 +568,12 @@ impl Render for SettingsView {
                 .size_full()
                 .child(base)
                 .child(self.options_dialog_overlay(index, window, cx))
+        } else if let Some(state) = self.custom_icon_dialog.clone() {
+            div()
+                .relative()
+                .size_full()
+                .child(base)
+                .child(self.custom_icon_dialog_overlay(&state, cx))
         } else if let Some(index) = self.showing_description_index {
             div()
                 .relative()
@@ -926,9 +1014,12 @@ impl SettingsView {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .text_size(px(11.5))
-                                        .text_color(t.text_muted)
-                                        .child("ⓘ"),
+                                        .child(
+                                            svg()
+                                                .path("icons/info.svg")
+                                                .size(px(12.0))
+                                                .text_color(t.text_muted),
+                                        ),
                                 ),
                         )
                         .child(
@@ -1001,12 +1092,15 @@ impl SettingsView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(11.5))
-                                    .text_color(t.text_muted)
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
-                                    .child("ⓘ"),
+                                    .child(
+                                        svg()
+                                            .path("icons/info.svg")
+                                            .size(px(12.0))
+                                            .text_color(t.text_muted),
+                                    ),
                             ),
                     )
                     // Row 2: Toggle Switch (left) + Status Text (right)
@@ -1724,15 +1818,13 @@ impl SettingsView {
                                     let label = i.delete_separator();
                                     cx.new(|_| SettingsTooltip::new(label)).into()
                                 })
-                                .size(px(26.0))
+                                .size(px(30.0))
                                 .rounded(px(6.0))
                                 .hover(|h| h.bg(t.danger_subtle))
                                 .cursor_pointer()
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(12.0))
-                                .text_color(t.danger)
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, _, _, cx| {
@@ -1740,7 +1832,12 @@ impl SettingsView {
                                         (this.on_delete_extension)(index, cx);
                                     }),
                                 )
-                                .child("🗑"),
+                                .child(
+                                    svg()
+                                        .path("icons/trash.svg")
+                                        .size(px(18.0))
+                                        .text_color(t.danger),
+                                ),
                         )
                 } else {
                     div()
@@ -1751,16 +1848,18 @@ impl SettingsView {
                         .children(if has_options {
                             Some(
                                 div()
-                                    .px(px(8.0))
-                                    .py(px(4.0))
+                                    .id(gpui::SharedString::from(format!("options-btn-{index}")))
+                                    .tooltip(move |_window, cx| {
+                                        let label = i.options();
+                                        cx.new(|_| SettingsTooltip::new(label)).into()
+                                    })
+                                    .size(px(30.0))
                                     .rounded(px(6.0))
-                                    .bg(t.bg)
-                                    .border_1()
-                                    .border_color(t.card_border)
-                                    .hover(|h| h.border_color(t.card_border_hover))
+                                    .hover(|h| h.bg(t.hover_overlay))
                                     .cursor_pointer()
-                                    .text_size(px(11.5))
-                                    .text_color(t.text_secondary)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, _, _, cx| {
@@ -1768,7 +1867,12 @@ impl SettingsView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(format!("⚙ {}", i.options())),
+                                    .child(
+                                        svg()
+                                            .path("icons/sliders.svg")
+                                            .size(px(18.0))
+                                            .text_color(t.text_secondary),
+                                    ),
                             )
                         } else {
                             None
@@ -1781,22 +1885,56 @@ impl SettingsView {
                                         let label = i.update_extension();
                                         cx.new(|_| SettingsTooltip::new(label)).into()
                                     })
-                                    .size(px(26.0))
+                                    .size(px(30.0))
                                     .rounded(px(6.0))
                                     .hover(|h| h.bg(t.hover_overlay))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(12.0))
-                                    .text_color(t.accent)
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, _, _, cx| {
                                             (this.on_update_extension)(index, cx);
                                         }),
                                     )
-                                    .child("🔄"),
+                                    .child(
+                                        svg()
+                                            .path("icons/refresh.svg")
+                                            .size(px(18.0))
+                                            .text_color(t.accent),
+                                    ),
+                            )
+                        } else {
+                            None
+                        })
+                        .children(if !is_builtin {
+                            Some(
+                                div()
+                                    .id(gpui::SharedString::from(format!("appearance-btn-{index}")))
+                                    .tooltip(move |_window, cx| {
+                                        let label = i.customize_appearance_tooltip();
+                                        cx.new(|_| SettingsTooltip::new(label)).into()
+                                    })
+                                    .size(px(30.0))
+                                    .rounded(px(6.0))
+                                    .hover(|h| h.bg(t.hover_overlay))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.open_custom_icon_dialog(index, cx);
+                                        }),
+                                    )
+                                    .child(
+                                        svg()
+                                            .path("icons/palette.svg")
+                                            .size(px(18.0))
+                                            .text_color(t.text_secondary),
+                                    ),
                             )
                         } else {
                             None
@@ -1809,15 +1947,13 @@ impl SettingsView {
                                         let label = i.delete_extension();
                                         cx.new(|_| SettingsTooltip::new(label)).into()
                                     })
-                                    .size(px(26.0))
+                                    .size(px(30.0))
                                     .rounded(px(6.0))
                                     .hover(|h| h.bg(t.danger_subtle))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(12.0))
-                                    .text_color(t.danger)
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, _, _, cx| {
@@ -1825,7 +1961,12 @@ impl SettingsView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child("🗑"),
+                                    .child(
+                                        svg()
+                                            .path("icons/trash.svg")
+                                            .size(px(18.0))
+                                            .text_color(t.danger),
+                                    ),
                             )
                         } else {
                             None
@@ -1838,7 +1979,7 @@ impl SettingsView {
                                     let label = i.view_details();
                                     cx.new(|_| SettingsTooltip::new(label)).into()
                                 })
-                                .size(px(28.0))
+                                .size(px(30.0))
                                 .flex_shrink_0()
                                 .rounded(px(6.0))
                                 .hover(|h| h.bg(t.hover_overlay))
@@ -1846,8 +1987,6 @@ impl SettingsView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(14.0))
-                                .text_color(t.text_muted)
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, _, _, cx| {
@@ -1856,7 +1995,12 @@ impl SettingsView {
                                         cx.notify();
                                     }),
                                 )
-                                .child("ⓘ"),
+                                .child(
+                                    svg()
+                                        .path("icons/info.svg")
+                                        .size(px(18.0))
+                                        .text_color(t.text_muted),
+                                ),
                         )
                         .child(
                             // Toggle switch - moved to rightmost position
@@ -4501,6 +4645,544 @@ impl SettingsView {
                                 }
                                 options_list
                             }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn custom_icon_dialog_overlay(
+        &self,
+        state: &CustomIconDialogState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = &self.theme;
+        let i = &self.i18n;
+        let ext_index = state.ext_index;
+        let use_icon = state.use_icon;
+        let selected_icon_id = state.selected_icon_id.clone();
+        let ext_name = state.ext_name.clone();
+        let original_title = state.original_title.clone();
+
+        // Live preview button
+        let preview_button: gpui::AnyElement = if use_icon {
+            let icon = crate::bar_view::named_icon(&selected_icon_id)
+                .unwrap_or(crate::bar_view::Icon::Translate);
+            let content: gpui::AnyElement = if let Some(path) = icon.path() {
+                svg()
+                    .path(path)
+                    .size(px(17.0))
+                    .text_color(crate::bar_view::ICON)
+                    .into_any_element()
+            } else {
+                div()
+                    .text_size(px(15.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(crate::bar_view::ICON)
+                    .child(icon.glyph().unwrap_or('?').to_string())
+                    .into_any_element()
+            };
+            div()
+                .size(px(crate::bar_view::BUTTON))
+                .rounded(px(crate::bar_view::BUTTON_RADIUS))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(crate::bar_view::PILL_BG)
+                .border_1()
+                .border_color(crate::bar_view::PILL_BORDER)
+                .child(content)
+                .into_any_element()
+        } else {
+            div()
+                .h(px(crate::bar_view::BUTTON))
+                .px(px(9.0))
+                .rounded(px(crate::bar_view::BUTTON_RADIUS))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(crate::bar_view::PILL_BG)
+                .border_1()
+                .border_color(crate::bar_view::PILL_BORDER)
+                .text_size(px(13.0))
+                .text_color(crate::bar_view::TEXT)
+                .child(original_title)
+                .into_any_element()
+        };
+
+        div()
+            .id("custom-icon-dialog-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgba_const(0x0a0b0dbb))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.custom_icon_dialog = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("custom-icon-dialog-modal")
+                    .w(px(520.0))
+                    .max_h(px(640.0))
+                    .bg(t.card_bg)
+                    .border_1()
+                    .border_color(t.card_border)
+                    .rounded(px(14.0))
+                    .shadow_xl()
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        // Header
+                        div()
+                            .p(px(18.0))
+                            .border_b_1()
+                            .border_color(t.card_border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .size(px(36.0))
+                                            .rounded(px(8.0))
+                                            .bg(t.accent_subtle)
+                                            .border_1()
+                                            .border_color(t.accent)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                svg()
+                                                    .path("icons/palette.svg")
+                                                    .size(px(18.0))
+                                                    .text_color(t.accent),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                div()
+                                                    .text_size(px(15.0))
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(t.text_primary)
+                                                    .child(i.dialog_appearance_title()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(t.text_muted)
+                                                    .child(ext_name),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .size(px(28.0))
+                                    .rounded(px(6.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .hover(|h| h.bg(t.hover_overlay))
+                                    .cursor_pointer()
+                                    .text_size(px(14.0))
+                                    .text_color(t.text_muted)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.custom_icon_dialog = None;
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child("✕"),
+                            ),
+                    )
+                    .child(
+                        // Body
+                        div()
+                            .p(px(16.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .child(
+                                // Compact Horizontal Live Preview Strip
+                                div()
+                                    .px(px(14.0))
+                                    .py(px(8.0))
+                                    .rounded(px(8.0))
+                                    .bg(t.bg)
+                                    .border_1()
+                                    .border_color(t.card_border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div().flex().items_center().gap(px(6.0)).child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(t.text_secondary)
+                                                .child(i.dialog_preview()),
+                                        ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .px(px(crate::bar_view::PADDING))
+                                            .h(px(crate::bar_view::BAR_H))
+                                            .rounded(px(crate::bar_view::PILL_RADIUS))
+                                            .bg(crate::bar_view::PILL_BG)
+                                            .border_1()
+                                            .border_color(crate::bar_view::PILL_BORDER)
+                                            .child(preview_button),
+                                    ),
+                            )
+                            .child(
+                                // Mode Selector Cards
+                                div()
+                                    .flex()
+                                    .gap(px(10.0))
+                                    .child(
+                                        // Text Title Mode
+                                        div()
+                                            .flex_1()
+                                            .p(px(10.0))
+                                            .rounded(px(8.0))
+                                            .bg(if !use_icon {
+                                                t.accent_subtle
+                                            } else {
+                                                t.card_bg
+                                            })
+                                            .border_1()
+                                            .border_color(if !use_icon {
+                                                t.accent
+                                            } else {
+                                                t.card_border
+                                            })
+                                            .cursor_pointer()
+                                            .hover(|h| h.border_color(t.accent))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    if let Some(state) =
+                                                        &mut this.custom_icon_dialog
+                                                    {
+                                                        state.use_icon = false;
+                                                        cx.notify();
+                                                    }
+                                                }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(if !use_icon {
+                                                        t.accent
+                                                    } else {
+                                                        t.text_primary
+                                                    })
+                                                    .child(format!("🔤 {}", i.dialog_mode_text())),
+                                            )
+                                            .child(
+                                                div()
+                                                    .mt(px(2.0))
+                                                    .text_size(px(11.0))
+                                                    .text_color(t.text_muted)
+                                                    .child(i.dialog_mode_text_desc()),
+                                            ),
+                                    )
+                                    .child(
+                                        // Icon Mode
+                                        div()
+                                            .flex_1()
+                                            .p(px(10.0))
+                                            .rounded(px(8.0))
+                                            .bg(if use_icon { t.accent_subtle } else { t.card_bg })
+                                            .border_1()
+                                            .border_color(if use_icon {
+                                                t.accent
+                                            } else {
+                                                t.card_border
+                                            })
+                                            .cursor_pointer()
+                                            .hover(|h| h.border_color(t.accent))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    if let Some(state) =
+                                                        &mut this.custom_icon_dialog
+                                                    {
+                                                        state.use_icon = true;
+                                                        cx.notify();
+                                                    }
+                                                }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(if use_icon {
+                                                        t.accent
+                                                    } else {
+                                                        t.text_primary
+                                                    })
+                                                    .child(format!("🎨 {}", i.dialog_mode_icon())),
+                                            )
+                                            .child(
+                                                div()
+                                                    .mt(px(2.0))
+                                                    .text_size(px(11.0))
+                                                    .text_color(t.text_muted)
+                                                    .child(i.dialog_mode_icon_desc()),
+                                            ),
+                                    ),
+                            )
+                            .children(if use_icon {
+                                Some(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(t.text_secondary)
+                                                .child(i.dialog_icon_library()),
+                                        )
+                                        .child(
+                                            // Icon Grid (scrollable)
+                                            div()
+                                                .id("custom-icon-library-scroll-grid")
+                                                .h(px(195.0))
+                                                .overflow_y_scroll()
+                                                .flex()
+                                                .flex_wrap()
+                                                .gap(px(8.0))
+                                                .p(px(10.0))
+                                                .rounded(px(8.0))
+                                                .bg(t.bg)
+                                                .border_1()
+                                                .border_color(t.card_border)
+                                                .children(
+                                                    crate::bar_view::LIBRARY_ICONS.iter().map(
+                                                        |lib_icon| {
+                                                            let is_selected =
+                                                                selected_icon_id == lib_icon.id;
+                                                            let icon_id = lib_icon.id.to_string();
+                                                            let icon_name =
+                                                                if self.language == Language::Zh {
+                                                                    lib_icon.name_zh
+                                                                } else {
+                                                                    lib_icon.name_en
+                                                                };
+                                                            let icon_elem: gpui::AnyElement =
+                                                                if let Some(path) =
+                                                                    lib_icon.icon.path()
+                                                                {
+                                                                    svg()
+                                                                        .path(path)
+                                                                        .size(px(18.0))
+                                                                        .text_color(
+                                                                            if is_selected {
+                                                                                t.accent
+                                                                            } else {
+                                                                                t.text_primary
+                                                                            },
+                                                                        )
+                                                                        .into_any_element()
+                                                                } else {
+                                                                    div()
+                                                                    .text_size(px(15.0))
+                                                                    .font_weight(
+                                                                        gpui::FontWeight::SEMIBOLD,
+                                                                    )
+                                                                    .text_color(if is_selected {
+                                                                        t.accent
+                                                                    } else {
+                                                                        t.text_primary
+                                                                    })
+                                                                    .child(
+                                                                        lib_icon
+                                                                            .icon
+                                                                            .glyph()
+                                                                            .unwrap_or('?')
+                                                                            .to_string(),
+                                                                    )
+                                                                    .into_any_element()
+                                                                };
+
+                                                            div()
+                                                                .id(gpui::SharedString::from(
+                                                                    format!(
+                                                                        "custom-icon-btn-{icon_id}"
+                                                                    ),
+                                                                ))
+                                                                .size(px(40.0))
+                                                                .rounded(px(8.0))
+                                                                .bg(if is_selected {
+                                                                    t.accent_subtle
+                                                                } else {
+                                                                    t.card_bg
+                                                                })
+                                                                .border_1()
+                                                                .border_color(if is_selected {
+                                                                    t.accent
+                                                                } else {
+                                                                    t.card_border
+                                                                })
+                                                                .hover(|h| {
+                                                                    h.border_color(t.accent)
+                                                                        .bg(t.card_hover)
+                                                                })
+                                                                .cursor_pointer()
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .tooltip(move |_window, cx| {
+                                                                    cx.new(|_| {
+                                                                        SettingsTooltip::new(
+                                                                            icon_name.to_string(),
+                                                                        )
+                                                                    })
+                                                                    .into()
+                                                                })
+                                                                .on_mouse_down(
+                                                                    MouseButton::Left,
+                                                                    cx.listener(
+                                                                        move |this, _, _, cx| {
+                                                                            if let Some(state) =
+                                                                            &mut this
+                                                                                .custom_icon_dialog
+                                                                        {
+                                                                            state.selected_icon_id =
+                                                                                icon_id.clone();
+                                                                            cx.notify();
+                                                                        }
+                                                                        },
+                                                                    ),
+                                                                )
+                                                                .child(icon_elem)
+                                                        },
+                                                    ),
+                                                ),
+                                        ),
+                                )
+                            } else {
+                                None
+                            }),
+                    )
+                    .child(
+                        // Footer
+                        div()
+                            .p(px(16.0))
+                            .border_t_1()
+                            .border_color(t.card_border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                // Reset button
+                                div()
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(t.bg)
+                                    .border_1()
+                                    .border_color(t.card_border)
+                                    .hover(|h| h.bg(t.hover_overlay))
+                                    .cursor_pointer()
+                                    .text_size(px(12.5))
+                                    .text_color(t.text_secondary)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.custom_icon_dialog = None;
+                                            (this.on_set_extension_icon)(ext_index, None, cx);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(i.dialog_reset()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.0))
+                                    .child(
+                                        // Cancel button
+                                        div()
+                                            .px(px(14.0))
+                                            .py(px(6.0))
+                                            .rounded(px(6.0))
+                                            .bg(t.bg)
+                                            .border_1()
+                                            .border_color(t.card_border)
+                                            .hover(|h| h.bg(t.hover_overlay))
+                                            .cursor_pointer()
+                                            .text_size(px(12.5))
+                                            .text_color(t.text_primary)
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.custom_icon_dialog = None;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(i.dialog_cancel()),
+                                    )
+                                    .child(
+                                        // Save button
+                                        div()
+                                            .px(px(16.0))
+                                            .py(px(6.0))
+                                            .rounded(px(6.0))
+                                            .bg(t.accent)
+                                            .hover(|h| h.bg(t.accent_hover))
+                                            .cursor_pointer()
+                                            .text_size(px(12.5))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(gpui::white())
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    let override_val = if use_icon {
+                                                        Some(selected_icon_id.clone())
+                                                    } else {
+                                                        Some(
+                                                            crate::bar_view::CUSTOM_ICON_TEXT
+                                                                .to_string(),
+                                                        )
+                                                    };
+                                                    this.custom_icon_dialog = None;
+                                                    (this.on_set_extension_icon)(
+                                                        ext_index,
+                                                        override_val,
+                                                        cx,
+                                                    );
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(i.dialog_save()),
+                                    ),
+                            ),
                     ),
             )
             .into_any_element()

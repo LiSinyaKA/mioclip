@@ -1,4 +1,5 @@
 //! flyclip user interface: the action bar and the settings window, on GPUI.
+#![allow(clippy::type_complexity, clippy::collapsible_if)]
 
 rust_i18n::i18n!("locales", fallback = "en");
 

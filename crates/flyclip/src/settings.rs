@@ -54,6 +54,8 @@ pub struct Settings {
         std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     /// Online update source URLs for extensions installed via online packages.
     pub extension_sources: std::collections::HashMap<String, String>,
+    /// Custom icon or display overrides for extensions (ext_id -> icon_name or "text").
+    pub extension_icons: std::collections::HashMap<String, String>,
     /// List of application process names excluded from automatic selection popup.
     pub excluded_apps: Vec<String>,
     /// List of website / domain rules excluded from automatic selection popup.
@@ -86,6 +88,7 @@ impl Default for Settings {
             disabled_extensions: Vec::new(),
             extension_options: std::collections::HashMap::new(),
             extension_sources: std::collections::HashMap::new(),
+            extension_icons: std::collections::HashMap::new(),
             excluded_apps: Vec::new(),
             excluded_urls: Vec::new(),
             theme: 0,
@@ -109,6 +112,7 @@ const KNOWN: &[&str] = &[
     "disabled extensions",
     "extension options",
     "extension sources",
+    "extension icons",
     "excluded apps",
     "excluded urls",
     "theme",
@@ -121,6 +125,22 @@ const MAX_BAR_OFFSET: i64 = 200;
 /// ordinary pauses, above 2 s nobody would wait for it.
 const MIN_HOLD_MS: u32 = 150;
 const MAX_HOLD_MS: u32 = 2_000;
+
+/// Special value indicating an extension should force-display its text title.
+pub const CUSTOM_ICON_TEXT: &str = "text";
+/// Alias for force-displaying text title (no icon).
+pub const CUSTOM_ICON_NONE: &str = "none";
+
+impl Settings {
+    /// Cleanly remove all persisted configurations associated with an extension ID.
+    pub fn remove_extension(&mut self, id: &str) {
+        self.extension_order.retain(|x| x != id);
+        self.disabled_extensions.retain(|x| x != id);
+        self.extension_options.remove(id);
+        self.extension_sources.remove(id);
+        self.extension_icons.remove(id);
+    }
+}
 
 impl Settings {
     /// Read settings out of a parsed JSON object.
@@ -227,6 +247,22 @@ impl Settings {
             }
             Some(other) => warnings.push(format!(
                 "\"extension sources\" should be an object of strings, found {other}"
+            )),
+        }
+
+        match map.get("extension icons") {
+            None => {}
+            Some(Value::Object(icons)) => {
+                for (id, icon_val) in icons {
+                    if let Some(icon_str) = icon_val.as_str() {
+                        settings
+                            .extension_icons
+                            .insert(id.clone(), icon_str.to_string());
+                    }
+                }
+            }
+            Some(other) => warnings.push(format!(
+                "\"extension icons\" should be an object of strings, found {other}"
             )),
         }
 
@@ -358,6 +394,7 @@ impl Settings {
             "disabled extensions": self.disabled_extensions,
             "extension options": self.extension_options,
             "extension sources": self.extension_sources,
+            "extension icons": self.extension_icons,
             "excluded apps": self.excluded_apps,
             "excluded urls": self.excluded_urls,
             "theme": self.theme,
@@ -597,6 +634,7 @@ mod tests {
             )]
             .into(),
             extension_sources: std::collections::HashMap::new(),
+            extension_icons: [("com.example.translate".into(), "translate".into())].into(),
             excluded_apps: vec!["photoshop.exe".into(), "code.exe".into()],
             excluded_urls: vec!["figma.com".into(), "*.notion.site".into()],
             theme: 1,
@@ -627,5 +665,30 @@ mod tests {
         assert!(dir.join("settings.json.bad").is_file());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_remove_extension() {
+        let mut settings = Settings::default();
+        let id = "com.test.ext";
+        settings.extension_order.push(id.into());
+        settings.disabled_extensions.push(id.into());
+        settings
+            .extension_options
+            .insert(id.into(), [("key".into(), "val".into())].into());
+        settings
+            .extension_sources
+            .insert(id.into(), "https://example.com".into());
+        settings
+            .extension_icons
+            .insert(id.into(), "translate".into());
+
+        settings.remove_extension(id);
+
+        assert!(!settings.extension_order.contains(&id.to_string()));
+        assert!(!settings.disabled_extensions.contains(&id.to_string()));
+        assert!(!settings.extension_options.contains_key(id));
+        assert!(!settings.extension_sources.contains_key(id));
+        assert!(!settings.extension_icons.contains_key(id));
     }
 }
