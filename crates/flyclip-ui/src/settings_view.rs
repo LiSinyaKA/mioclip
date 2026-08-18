@@ -151,7 +151,7 @@ pub struct SettingsView {
     on_toggle_autostart: Callback,
     on_open_extensions: Callback,
     on_toggle_extension: Box<dyn Fn(usize, &mut App) + 'static>,
-    on_move_extension: Box<dyn Fn(usize, i32, &mut App) + 'static>,
+    on_reorder_extension: Box<dyn Fn(usize, usize, &mut App) + 'static>,
     on_set_option: Box<dyn Fn(usize, String, String, &mut App) + 'static>,
     on_confirm_install: Callback,
     on_cancel_install: Callback,
@@ -169,7 +169,7 @@ pub struct SettingsCallbacks {
     pub toggle_autostart: Callback,
     pub open_extensions: Callback,
     pub toggle_extension: Box<dyn Fn(usize, &mut App) + 'static>,
-    pub move_extension: Box<dyn Fn(usize, i32, &mut App) + 'static>,
+    pub reorder_extension: Box<dyn Fn(usize, usize, &mut App) + 'static>,
     pub set_option: Box<dyn Fn(usize, String, String, &mut App) + 'static>,
     pub confirm_install: Callback,
     pub cancel_install: Callback,
@@ -241,7 +241,7 @@ impl SettingsView {
             on_toggle_autostart: callbacks.toggle_autostart,
             on_open_extensions: callbacks.open_extensions,
             on_toggle_extension: callbacks.toggle_extension,
-            on_move_extension: callbacks.move_extension,
+            on_reorder_extension: callbacks.reorder_extension,
             on_set_option: callbacks.set_option,
             on_confirm_install: callbacks.confirm_install,
             on_cancel_install: callbacks.cancel_install,
@@ -329,18 +329,12 @@ impl Render for SettingsView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if let Some(from) = this.dragging_extension {
-                        if let Some(to) = this.drag_hover_index {
+                    if let Some(from) = this.dragging_extension.take() {
+                        if let Some(to) = this.drag_hover_index.take() {
                             if from != to {
-                                let direction = if to > from {
-                                    (to - from) as i32
-                                } else {
-                                    -((from - to) as i32)
-                                };
-                                (this.on_move_extension)(from, direction, cx);
+                                (this.on_reorder_extension)(from, to, cx);
                             }
                         }
-                        this.dragging_extension = None;
                         this.drag_hover_index = None;
                         cx.notify();
                     }
@@ -1201,14 +1195,18 @@ impl SettingsView {
 
         let initial_char = row.name.chars().next().unwrap_or('★');
 
-        // Check if this card is being dragged or is the drop target
+        // Check if this card is being dragged
         let is_dragging = self.dragging_extension == Some(index);
-        let is_drop_target = self.drag_hover_index == Some(index);
 
-        let mut card_container = div()
+        let card_container = div()
             .id(gpui::SharedString::from(format!("ext-card-{index}")))
             .bg(t.card_bg)
             .border_1()
+            .border_color(if is_dragging {
+                t.accent
+            } else {
+                t.card_border
+            })
             .rounded(px(10.0))
             .flex()
             .items_center()
@@ -1217,20 +1215,20 @@ impl SettingsView {
                     this.drag_hover_index = Some(index);
                     cx.notify();
                 }
-            }));
-
-        // Apply visual feedback
-        if is_dragging {
-            card_container = card_container
-                .opacity(0.5)
-                .border_color(t.card_border);
-        } else if is_drop_target {
-            card_container = card_container
-                .bg(gpui::rgb(0x1E3A5F))  // Blue highlight
-                .border_color(t.accent);
-        } else {
-            card_container = card_container.border_color(t.card_border);
-        }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(from) = this.dragging_extension.take() {
+                        let to = this.drag_hover_index.take().unwrap_or(index);
+                        if from != to {
+                            (this.on_reorder_extension)(from, to, cx);
+                        }
+                        this.drag_hover_index = None;
+                        cx.notify();
+                    }
+                }),
+            );
 
         let top_row = div()
             .p(px(14.0))
@@ -1258,9 +1256,14 @@ impl SettingsView {
                     .items_center()
                     .justify_center()
                     .text_size(px(14.0))
-                    .text_color(t.text_muted)
+                    .text_color(if is_dragging {
+                        t.accent
+                    } else {
+                        t.text_muted
+                    })
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                         this.dragging_extension = Some(index);
+                        this.drag_hover_index = Some(index);
                         cx.notify();
                     }))
                     .child("⋮⋮"),

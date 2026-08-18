@@ -485,11 +485,11 @@ impl AppFrame {
                             let _ = weak.update(cx, |frame, cx| frame.toggle_extension(index, cx));
                         }
                     }),
-                    move_extension: Box::new({
+                    reorder_extension: Box::new({
                         let weak = weak.clone();
-                        move |index, delta, cx: &mut App| {
+                        move |from, to, cx: &mut App| {
                             let _ =
-                                weak.update(cx, |frame, cx| frame.move_extension(index, delta, cx));
+                                weak.update(cx, |frame, cx| frame.reorder_extension(from, to, cx));
                         }
                     }),
                     set_option: Box::new({
@@ -951,15 +951,18 @@ impl AppFrame {
         self.refresh_settings_window(cx);
     }
 
-    /// Move an extension one slot up (`-1`) or down (`+1`) in the order. The
-    /// order decides both the list in the settings window and the buttons on
-    /// the bar.
-    fn move_extension(&mut self, index: usize, delta: i32, cx: &mut gpui::Context<AppFrame>) {
-        let target = index as i32 + delta;
-        if target < 0 || target >= self.extensions.len() as i32 {
+    /// Reorder an extension from its current index `from` to target insertion slot `to`.
+    fn reorder_extension(&mut self, from: usize, to: usize, cx: &mut gpui::Context<AppFrame>) {
+        if from >= self.extensions.len() || to > self.extensions.len() || from == to {
             return;
         }
-        self.extensions.swap(index, target as usize);
+        let item = self.extensions.remove(from);
+        let insert_idx = if from < to {
+            (to - 1).min(self.extensions.len())
+        } else {
+            to.min(self.extensions.len())
+        };
+        self.extensions.insert(insert_idx, item);
         self.settings.extension_order = self.extensions.iter().map(entry_id).collect();
         self.persist();
         self.reload_actions();
