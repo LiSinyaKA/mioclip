@@ -1,5 +1,7 @@
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
-use flyclip_core::rules::{glob_match, is_browser_page_excluded, is_url_excluded, matches_excluded_app};
+use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use flyclip_core::rules::{
+    glob_match, is_browser_page_excluded, is_url_excluded, matches_excluded_app,
+};
 
 fn bench_url_rules(c: &mut Criterion) {
     let mut group = c.benchmark_group("url_rules");
@@ -123,21 +125,11 @@ fn bench_app_rules(c: &mut Criterion) {
     ];
 
     group.bench_function("exact_app_match", |b| {
-        b.iter(|| {
-            matches_excluded_app(
-                black_box("Code.exe"),
-                black_box(&app_rules),
-            )
-        })
+        b.iter(|| matches_excluded_app(black_box("Code.exe"), black_box(&app_rules)))
     });
 
     group.bench_function("wildcard_app_match", |b| {
-        b.iter(|| {
-            matches_excluded_app(
-                black_box("EpicGameLauncher.exe"),
-                black_box(&app_rules),
-            )
-        })
+        b.iter(|| matches_excluded_app(black_box("EpicGameLauncher.exe"), black_box(&app_rules)))
     });
 
     group.finish();

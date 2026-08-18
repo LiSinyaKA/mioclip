@@ -232,9 +232,9 @@ impl Settings {
 
         match map.get("hotkey") {
             None => {}
-            Some(Value::String(s)) if !s.trim().is_empty() => settings.hotkey = s.clone(),
+            Some(Value::String(s)) => settings.hotkey = s.trim().to_string(),
             Some(other) => warnings.push(format!(
-                "\"hotkey\" should be a non-empty string, found {other}; using {:?}",
+                "\"hotkey\" should be a string, found {other}; using {:?}",
                 settings.hotkey
             )),
         }
@@ -525,10 +525,10 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_hotkey_is_rejected_rather_than_disabling_the_hotkey() {
+    fn an_empty_hotkey_is_accepted_for_disabling_the_hotkey() {
         let (settings, warnings) = Settings::from_value(&json!({ "hotkey": "  " }));
-        assert_eq!(settings.hotkey, Settings::default().hotkey);
-        assert_eq!(warnings.len(), 1);
+        assert_eq!(settings.hotkey, "");
+        assert_eq!(warnings.len(), 0);
     }
 
     #[test]

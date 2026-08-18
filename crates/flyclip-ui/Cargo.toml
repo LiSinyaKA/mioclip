@@ -19,6 +19,7 @@ gpui_elements.workspace = true
 async-channel.workspace = true
 raw-window-handle = "0.6"
 unicode-segmentation = "1.12"
+rust-i18n.workspace = true
 
 [dev-dependencies]
 tracing-subscriber.workspace = true

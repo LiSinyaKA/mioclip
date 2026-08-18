@@ -1,6 +1,9 @@
 //! The settings window: modern, themed, bilingual, inspired by Zed / Raycast / Navop.
 
-use gpui::{App, Context, Entity, MouseButton, Render, SharedString, Window, div, prelude::*, px, svg};
+use gpui::{
+    App, Context, Entity, FocusHandle, MouseButton, Render, SharedString, Window, div, prelude::*,
+    px, svg,
+};
 
 use crate::i18n::{I18n, Language};
 use crate::rgba_const;
@@ -140,6 +143,8 @@ pub struct SettingsView {
     pub clipboard_stood_down: bool,
     pub hotkey: String,
     pub hotkey_active: bool,
+    pub hotkey_recording: bool,
+    pub hotkey_focus_handle: FocusHandle,
     pub bar_offset: i32,
     pub action_count: usize,
     pub extensions: Vec<ExtensionRow>,
@@ -190,6 +195,7 @@ pub struct SettingsView {
     on_set_theme: Box<dyn Fn(ThemeMode, &mut App) + 'static>,
     on_set_language: Box<dyn Fn(Language, &mut App) + 'static>,
     on_set_bar_offset: Box<dyn Fn(i32, &mut App) + 'static>,
+    on_set_hotkey: Box<dyn Fn(String, &mut App) + 'static>,
 }
 
 pub struct SettingsCallbacks {
@@ -213,6 +219,7 @@ pub struct SettingsCallbacks {
     pub set_theme: Box<dyn Fn(ThemeMode, &mut App) + 'static>,
     pub set_language: Box<dyn Fn(Language, &mut App) + 'static>,
     pub set_bar_offset: Box<dyn Fn(i32, &mut App) + 'static>,
+    pub set_hotkey: Box<dyn Fn(String, &mut App) + 'static>,
 }
 
 impl SettingsView {
@@ -258,9 +265,9 @@ impl SettingsView {
             input
         };
 
-        let app_input = create_text_input(i18n.add_app_placeholder(), cx);
-        let url_input = create_text_input(i18n.add_url_placeholder(), cx);
-        let app_picker_search = create_text_input(i18n.picker_search_placeholder(), cx);
+        let app_input = create_text_input(&i18n.add_app_placeholder(), cx);
+        let url_input = create_text_input(&i18n.add_url_placeholder(), cx);
+        let app_picker_search = create_text_input(&i18n.picker_search_placeholder(), cx);
 
         Self {
             version: version.into(),
@@ -271,6 +278,8 @@ impl SettingsView {
             clipboard_stood_down: false,
             hotkey: String::new(),
             hotkey_active: false,
+            hotkey_recording: false,
+            hotkey_focus_handle: cx.focus_handle(),
             bar_offset: 0,
             action_count: 0,
             extensions: Vec::new(),
@@ -321,6 +330,7 @@ impl SettingsView {
             on_set_theme: callbacks.set_theme,
             on_set_language: callbacks.set_language,
             on_set_bar_offset: callbacks.set_bar_offset,
+            on_set_hotkey: callbacks.set_hotkey,
         }
     }
 
@@ -713,8 +723,14 @@ impl SettingsView {
         }
     }
 
-    fn heading(&self, title: &str, subtitle: &str) -> impl IntoElement {
+    fn heading(
+        &self,
+        title: impl Into<gpui::SharedString>,
+        subtitle: impl Into<gpui::SharedString>,
+    ) -> impl IntoElement {
         let t = &self.theme;
+        let title = title.into();
+        let subtitle = subtitle.into();
         div()
             .flex()
             .flex_col()
@@ -726,13 +742,13 @@ impl SettingsView {
                     .text_size(px(20.0))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(t.text_primary)
-                    .child(title.to_string()),
+                    .child(title),
             )
             .child(
                 div()
                     .text_size(px(13.0))
                     .text_color(t.text_secondary)
-                    .child(subtitle.to_string()),
+                    .child(subtitle),
             )
     }
 
@@ -753,13 +769,15 @@ impl SettingsView {
     fn toggle_row(
         &self,
         id_str: &str,
-        title: &str,
-        description: &str,
+        title: impl Into<gpui::SharedString>,
+        description: impl Into<gpui::SharedString>,
         on: bool,
         callback: impl Fn(&mut Self, &mut Context<Self>) + 'static + Copy,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = &self.theme;
+        let title = title.into();
+        let description = description.into();
 
         div()
             .id(gpui::SharedString::from(format!("row-toggle-{id_str}")))
@@ -835,55 +853,54 @@ impl SettingsView {
         let enabled_exts = self.extensions.iter().filter(|e| e.enabled).count();
         let total_exts = self.extensions.len();
 
-        let stat_card =
-            |icon: &'static str, label: &'static str, value: String, sub: &'static str| {
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .p(px(14.0))
-                    .bg(t.card_bg)
-                    .border_1()
-                    .border_color(t.card_border)
-                    .rounded(px(12.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .text_size(px(12.0))
-                                    .text_color(t.text_secondary)
-                                    .child(label),
-                            )
-                            .child(
-                                svg()
-                                    .path(icon)
-                                    .size(px(16.0))
-                                    .text_color(t.accent)
-                                    .flex_shrink_0(),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(17.0))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(t.text_primary)
-                            .child(value),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(t.text_muted)
-                            .child(sub),
-                    )
-            };
+        let stat_card = |icon: &'static str, label: String, value: String, sub: String| {
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .p(px(14.0))
+                .bg(t.card_bg)
+                .border_1()
+                .border_color(t.card_border)
+                .rounded(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(12.0))
+                                .text_color(t.text_secondary)
+                                .child(label),
+                        )
+                        .child(
+                            svg()
+                                .path(icon)
+                                .size(px(16.0))
+                                .text_color(t.accent)
+                                .flex_shrink_0(),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(17.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(t.text_primary)
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(t.text_muted)
+                        .child(sub),
+                )
+        };
 
         div()
             .flex()
@@ -910,19 +927,19 @@ impl SettingsView {
                         "icons/extensions.svg",
                         i.stat_extensions(),
                         format!("{enabled_exts} / {total_exts}"),
-                        i.t("个扩展已就绪", "extensions active"),
+                        i.ext_active(),
                     ))
                     .child(stat_card(
                         "icons/grid.svg",
                         i.stat_actions(),
                         format!("{}", self.action_count),
-                        i.t("个划词动作已编译", "actions compiled"),
+                        i.actions_compiled(),
                     ))
                     .child(stat_card(
                         "icons/sliders.svg",
                         i.nav_rules(),
                         format!("{}", self.excluded_apps.len() + self.excluded_urls.len()),
-                        i.t("条排除规则生效", "rules active"),
+                        i.rules_active(),
                     )),
             )
             .child(
@@ -1042,7 +1059,7 @@ impl SettingsView {
                                             .text_size(px(12.0))
                                             .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(t.text_primary)
-                                            .child(i.t("搜索", "Search")),
+                                            .child(i.preview_search()),
                                     )
                                     .child(
                                         div()
@@ -1053,7 +1070,7 @@ impl SettingsView {
                                             .text_size(px(12.0))
                                             .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(t.text_primary)
-                                            .child(i.t("翻译", "Translate")),
+                                            .child(i.preview_translate()),
                                     ),
                             ),
                     ),
@@ -1099,22 +1116,13 @@ impl SettingsView {
             matching_indices.push(index);
         }
 
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0));
+        let mut list = div().flex().flex_col().gap(px(10.0));
 
         for &index in matching_indices.iter() {
             // Show drop indicator before this card
             if let Some(hover_idx) = self.drag_hover_index {
                 if hover_idx == index {
-                    list = list.child(
-                        div()
-                            .h(px(3.0))
-                            .w_full()
-                            .bg(t.accent)
-                            .rounded(px(2.0))
-                    );
+                    list = list.child(div().h(px(3.0)).w_full().bg(t.accent).rounded(px(2.0)));
                 }
             }
 
@@ -1124,13 +1132,7 @@ impl SettingsView {
         // Drop indicator at the end
         if let Some(hover_idx) = self.drag_hover_index {
             if hover_idx >= matching_indices.len() {
-                list = list.child(
-                    div()
-                        .h(px(3.0))
-                        .w_full()
-                        .bg(t.accent)
-                        .rounded(px(2.0))
-                );
+                list = list.child(div().h(px(3.0)).w_full().bg(t.accent).rounded(px(2.0)));
             }
         }
 
@@ -1319,11 +1321,7 @@ impl SettingsView {
             .id(gpui::SharedString::from(format!("ext-card-{index}")))
             .bg(t.card_bg)
             .border_1()
-            .border_color(if is_dragging {
-                t.accent
-            } else {
-                t.card_border
-            })
+            .border_color(if is_dragging { t.accent } else { t.card_border })
             .rounded(px(10.0))
             .flex()
             .items_center()
@@ -1373,16 +1371,15 @@ impl SettingsView {
                     .items_center()
                     .justify_center()
                     .text_size(px(14.0))
-                    .text_color(if is_dragging {
-                        t.accent
-                    } else {
-                        t.text_muted
-                    })
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                        this.dragging_extension = Some(index);
-                        this.drag_hover_index = Some(index);
-                        cx.notify();
-                    }))
+                    .text_color(if is_dragging { t.accent } else { t.text_muted })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.dragging_extension = Some(index);
+                            this.drag_hover_index = Some(index);
+                            cx.notify();
+                        }),
+                    )
                     .child("⋮⋮"),
             )
             .child(
@@ -1533,7 +1530,7 @@ impl SettingsView {
                         div()
                             .id(gpui::SharedString::from(format!("info-btn-{index}")))
                             .tooltip(move |_window, cx| {
-                                let label = i.t("查看扩展说明", "View extension details");
+                                let label = i.view_details();
                                 cx.new(|_| SettingsTooltip::new(label)).into()
                             })
                             .size(px(28.0))
@@ -1729,8 +1726,8 @@ impl SettingsView {
 
         let options = [
             (Language::System, i.lang_system(), "🌐", "Auto"),
-            (Language::Zh, "简体中文", "🇨🇳", "zh-CN"),
-            (Language::En, "English", "🇺🇸", "en-US"),
+            (Language::Zh, i.lang_zh(), "🇨🇳", "zh-CN"),
+            (Language::En, i.lang_en(), "🇺🇸", "en-US"),
         ];
 
         let (_cur_lang, cur_label, cur_icon, _) = options
@@ -2013,46 +2010,42 @@ impl SettingsView {
             .flex_col()
             .gap(px(14.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(14.0))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(t.text_primary)
-                                            .child(i.excluded_apps_title()),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(6.0))
-                                            .py(px(1.5))
-                                            .rounded_full()
-                                            .bg(t.track_off)
-                                            .text_size(px(11.0))
-                                            .text_color(t.text_secondary)
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .child(format!("{}", self.excluded_apps.len())),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(t.text_muted)
-                                    .child(i.excluded_apps_desc()),
-                            ),
-                    ),
+                div().flex().items_center().justify_between().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child(i.excluded_apps_title()),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(6.0))
+                                        .py(px(1.5))
+                                        .rounded_full()
+                                        .bg(t.track_off)
+                                        .text_size(px(11.0))
+                                        .text_color(t.text_secondary)
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .child(format!("{}", self.excluded_apps.len())),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(t.text_muted)
+                                .child(i.excluded_apps_desc()),
+                        ),
+                ),
             )
             .child({
                 if self.excluded_apps.is_empty() {
@@ -2069,7 +2062,6 @@ impl SettingsView {
                     let mut list = div().flex().flex_wrap().gap(px(8.0));
                     for (idx, app) in self.excluded_apps.iter().enumerate() {
                         let app_str = app.clone();
-                        let remove_tooltip_label = i.remove_rule_tooltip();
                         list = list.child(
                             div()
                                 .id(gpui::SharedString::from(format!("app-chip-{idx}")))
@@ -2094,7 +2086,8 @@ impl SettingsView {
                                     div()
                                         .id(gpui::SharedString::from(format!("del-app-{idx}")))
                                         .tooltip(move |_window, cx| {
-                                            cx.new(|_| SettingsTooltip::new(remove_tooltip_label)).into()
+                                            let label = i.remove_rule_tooltip();
+                                            cx.new(|_| SettingsTooltip::new(label)).into()
                                         })
                                         .cursor_pointer()
                                         .text_size(px(11.0))
@@ -2151,19 +2144,22 @@ impl SettingsView {
                                     });
                                 }),
                             )
-                            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                                if event.keystroke.key == "enter" {
-                                    let text = this.app_input.read(cx).text().trim().to_string();
-                                    if !text.is_empty() {
-                                        (this.on_add_excluded_app)(text, cx);
-                                        this.app_input.update(cx, |input, cx| input.clear(cx));
+                            .on_key_down(cx.listener(
+                                |this, event: &gpui::KeyDownEvent, window, cx| {
+                                    if event.keystroke.key == "enter" {
+                                        let text =
+                                            this.app_input.read(cx).text().trim().to_string();
+                                        if !text.is_empty() {
+                                            (this.on_add_excluded_app)(text, cx);
+                                            this.app_input.update(cx, |input, cx| input.clear(cx));
+                                        }
+                                    } else {
+                                        this.app_input.update(cx, |input, cx| {
+                                            input.handle_key_down(event, window, cx);
+                                        });
                                     }
-                                } else {
-                                    this.app_input.update(cx, |input, cx| {
-                                        input.handle_key_down(event, window, cx);
-                                    });
-                                }
-                            }))
+                                },
+                            ))
                             .child(div().text_size(px(12.0)).child("⌨️"))
                             .child(
                                 div()
@@ -2241,7 +2237,8 @@ impl SettingsView {
                                 cx.listener(|this, _, _, cx| {
                                     this.app_picker_open = true;
                                     this.app_picker_loading = true;
-                                    this.app_picker_search.update(cx, |input, cx| input.clear(cx));
+                                    this.app_picker_search
+                                        .update(cx, |input, cx| input.clear(cx));
                                     cx.notify();
 
                                     let show_all = this.app_picker_show_all;
@@ -2275,7 +2272,11 @@ impl SettingsView {
             )
     }
 
-    fn rules_websites_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn rules_websites_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let t = self.theme.clone();
         let i = self.i18n;
 
@@ -2292,46 +2293,42 @@ impl SettingsView {
             .flex_col()
             .gap(px(14.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(14.0))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(t.text_primary)
-                                            .child(i.excluded_urls_title()),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(6.0))
-                                            .py(px(1.5))
-                                            .rounded_full()
-                                            .bg(t.track_off)
-                                            .text_size(px(11.0))
-                                            .text_color(t.text_secondary)
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .child(format!("{}", self.excluded_urls.len())),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(t.text_muted)
-                                    .child(i.excluded_urls_desc()),
-                            ),
-                    ),
+                div().flex().items_center().justify_between().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child(i.excluded_urls_title()),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(6.0))
+                                        .py(px(1.5))
+                                        .rounded_full()
+                                        .bg(t.track_off)
+                                        .text_size(px(11.0))
+                                        .text_color(t.text_secondary)
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .child(format!("{}", self.excluded_urls.len())),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(t.text_muted)
+                                .child(i.excluded_urls_desc()),
+                        ),
+                ),
             )
             .child(
                 // Syntax Help Box
@@ -2346,26 +2343,11 @@ impl SettingsView {
                     .gap(px(4.0))
                     .text_size(px(11.5))
                     .text_color(t.text_muted)
-                    .child(i.t(
-                        "💡 规则语法示例：",
-                        "💡 Rule Syntax Examples:",
-                    ))
-                    .child(i.t(
-                        "• figma.com → 严格精确匹配主站，不屏蔽 docs.figma.com 等子域名",
-                        "• figma.com → Exact root domain match; does not block docs.figma.com",
-                    ))
-                    .child(i.t(
-                        "• *.figma.com → 通配屏蔽所有子域以及主站",
-                        "• *.figma.com → Wildcard match for all subdomains and root domain",
-                    ))
-                    .child(i.t(
-                        "• !docs.figma.com → ! 开头表示白名单例外放行（强制不屏蔽）",
-                        "• !docs.figma.com → ! prefix creates a whitelist exception",
-                    ))
-                    .child(i.t(
-                        "• figma.com/design/* 或 github.com/*/edit/* → 路径级通配屏蔽",
-                        "• figma.com/design/* or github.com/*/edit/* → Path-level wildcard",
-                    )),
+                    .child(i.rule_syntax_title())
+                    .child(i.rule_syntax_1())
+                    .child(i.rule_syntax_2())
+                    .child(i.rule_syntax_3())
+                    .child(i.rule_syntax_4()),
             )
             .child({
                 if self.excluded_urls.is_empty() {
@@ -2382,14 +2364,13 @@ impl SettingsView {
                     let mut list = div().flex().flex_wrap().gap(px(8.0));
                     for (idx, rule) in self.excluded_urls.iter().enumerate() {
                         let rule_str = rule.clone();
-                        let remove_tooltip_label = i.remove_rule_tooltip();
 
                         let (badge_text, badge_bg, badge_color) = if rule.starts_with('!') {
-                            (i.t("白名单例外", "Whitelist"), t.success_subtle, t.success)
+                            (i.type_whitelist(), t.success_subtle, t.success)
                         } else if rule.contains('*') {
-                            (i.t("通配符", "Wildcard"), t.accent_subtle, t.accent)
+                            (i.type_wildcard(), t.accent_subtle, t.accent)
                         } else {
-                            (i.t("精确匹配", "Exact"), t.track_off, t.text_secondary)
+                            (i.type_exact(), t.track_off, t.text_secondary)
                         };
 
                         list = list.child(
@@ -2427,7 +2408,8 @@ impl SettingsView {
                                     div()
                                         .id(gpui::SharedString::from(format!("del-url-{idx}")))
                                         .tooltip(move |_window, cx| {
-                                            cx.new(|_| SettingsTooltip::new(remove_tooltip_label)).into()
+                                            let label = i.remove_rule_tooltip();
+                                            cx.new(|_| SettingsTooltip::new(label)).into()
                                         })
                                         .cursor_pointer()
                                         .text_size(px(11.0))
@@ -2483,19 +2465,22 @@ impl SettingsView {
                                     });
                                 }),
                             )
-                            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                                if event.keystroke.key == "enter" {
-                                    let text = this.url_input.read(cx).text().trim().to_string();
-                                    if !text.is_empty() {
-                                        (this.on_add_excluded_url)(text, cx);
-                                        this.url_input.update(cx, |input, cx| input.clear(cx));
+                            .on_key_down(cx.listener(
+                                |this, event: &gpui::KeyDownEvent, window, cx| {
+                                    if event.keystroke.key == "enter" {
+                                        let text =
+                                            this.url_input.read(cx).text().trim().to_string();
+                                        if !text.is_empty() {
+                                            (this.on_add_excluded_url)(text, cx);
+                                            this.url_input.update(cx, |input, cx| input.clear(cx));
+                                        }
+                                    } else {
+                                        this.url_input.update(cx, |input, cx| {
+                                            input.handle_key_down(event, window, cx);
+                                        });
                                     }
-                                } else {
-                                    this.url_input.update(cx, |input, cx| {
-                                        input.handle_key_down(event, window, cx);
-                                    });
-                                }
-                            }))
+                                },
+                            ))
                             .child(div().text_size(px(12.0)).child("🌐"))
                             .child(
                                 div()
@@ -2562,34 +2547,32 @@ impl SettingsView {
                             .text_color(t.text_primary)
                             .child(i.group_trigger()),
                     )
-                    .child(
-                        self.card(vec![
-                            self.toggle_row(
-                                "auto-gen",
-                                i.auto_trigger_label(),
-                                i.auto_trigger_desc(),
-                                self.auto_trigger,
-                                |this, cx| (this.on_toggle_auto)(cx),
-                                cx,
-                            ),
-                            self.toggle_row(
-                                "hold-gen",
-                                i.hold_trigger_label(),
-                                i.hold_trigger_desc(),
-                                self.hold_trigger,
-                                |this, cx| (this.on_toggle_hold)(cx),
-                                cx,
-                            ),
-                            self.toggle_row(
-                                "fallback-gen",
-                                i.fallback_label(),
-                                i.fallback_desc(),
-                                self.clipboard_fallback,
-                                |this, cx| (this.on_toggle_fallback)(cx),
-                                cx,
-                            ),
-                        ]),
-                    ),
+                    .child(self.card(vec![
+                        self.toggle_row(
+                            "auto-gen",
+                            i.auto_trigger_label(),
+                            i.auto_trigger_desc(),
+                            self.auto_trigger,
+                            |this, cx| (this.on_toggle_auto)(cx),
+                            cx,
+                        ),
+                        self.toggle_row(
+                            "hold-gen",
+                            i.hold_trigger_label(),
+                            i.hold_trigger_desc(),
+                            self.hold_trigger,
+                            |this, cx| (this.on_toggle_hold)(cx),
+                            cx,
+                        ),
+                        self.toggle_row(
+                            "fallback-gen",
+                            i.fallback_label(),
+                            i.fallback_desc(),
+                            self.clipboard_fallback,
+                            |this, cx| (this.on_toggle_fallback)(cx),
+                            cx,
+                        ),
+                    ])),
             )
             .child(
                 // Hotkey section
@@ -2604,51 +2587,7 @@ impl SettingsView {
                             .text_color(t.text_primary)
                             .child(i.group_hotkey()),
                     )
-                    .child(
-                        self.card(vec![
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(16.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.0))
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(13.5))
-                                                .font_weight(gpui::FontWeight::MEDIUM)
-                                                .text_color(t.text_primary)
-                                                .child(i.hotkey_label()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(12.0))
-                                                .text_color(t.text_secondary)
-                                                .child(i.hotkey_desc()),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px(px(12.0))
-                                        .py(px(6.0))
-                                        .rounded(px(7.0))
-                                        .bg(t.bg)
-                                        .border_1()
-                                        .border_color(t.card_border)
-                                        .text_size(px(13.0))
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(t.accent)
-                                        .child(self.hotkey.clone()),
-                                )
-                                .into_any_element(),
-                        ]),
-                    ),
+                    .child(self.card(vec![self.render_hotkey_card(cx)])),
             )
             .child(
                 // Appearance & Theme section
@@ -2663,8 +2602,7 @@ impl SettingsView {
                             .text_color(t.text_primary)
                             .child(i.group_appearance()),
                     )
-                    .child(
-                        self.card(vec![
+                    .child(self.card(vec![
                             // Row 1: Theme Dropdown
                             div()
                                 .flex()
@@ -2683,22 +2621,17 @@ impl SettingsView {
                                                 .text_size(px(13.5))
                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                 .text_color(t.text_primary)
-                                                .child(i.t("主题模式", "Theme Mode")),
+                                                .child(i.theme_mode_label()),
                                         )
                                         .child(
                                             div()
                                                 .text_size(px(12.0))
                                                 .text_color(t.text_secondary)
-                                                .child(i.t("选择深色、浅色模式或跟随系统深浅色设置", "Choose dark, light mode or match OS appearance")),
+                                                .child(i.theme_mode_desc()),
                                         ),
                                 )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .child(self.theme_dropdown(cx)),
-                                )
+                                .child(div().flex_shrink_0().child(self.theme_dropdown(cx)))
                                 .into_any_element(),
-
                             // Row 2: Language Dropdown
                             div()
                                 .flex()
@@ -2717,22 +2650,17 @@ impl SettingsView {
                                                 .text_size(px(13.5))
                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                 .text_color(t.text_primary)
-                                                .child(i.t("显示语言", "Display Language")),
+                                                .child(i.lang_label()),
                                         )
                                         .child(
                                             div()
                                                 .text_size(px(12.0))
                                                 .text_color(t.text_secondary)
-                                                .child(i.t("默认自动跟随电脑系统语言，也可手动指定", "Defaults to matching system language, or can be set manually")),
+                                                .child(i.lang_desc()),
                                         ),
                                 )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .child(self.lang_dropdown(cx)),
-                                )
+                                .child(div().flex_shrink_0().child(self.lang_dropdown(cx)))
                                 .into_any_element(),
-
                             // Row 3: Bar Offset
                             div()
                                 .flex()
@@ -2783,7 +2711,10 @@ impl SettingsView {
                                                 .on_mouse_down(
                                                     MouseButton::Left,
                                                     cx.listener(move |this, _, _, cx| {
-                                                        (this.on_set_bar_offset)(cur_offset - 2, cx);
+                                                        (this.on_set_bar_offset)(
+                                                            cur_offset - 2,
+                                                            cx,
+                                                        );
                                                     }),
                                                 )
                                                 .child("-"),
@@ -2815,15 +2746,17 @@ impl SettingsView {
                                                 .on_mouse_down(
                                                     MouseButton::Left,
                                                     cx.listener(move |this, _, _, cx| {
-                                                        (this.on_set_bar_offset)(cur_offset + 2, cx);
+                                                        (this.on_set_bar_offset)(
+                                                            cur_offset + 2,
+                                                            cx,
+                                                        );
                                                     }),
                                                 )
                                                 .child("+"),
                                         ),
                                 )
                                 .into_any_element(),
-                        ]),
-                    ),
+                        ])),
             )
             .child(
                 // System Integration
@@ -2838,18 +2771,14 @@ impl SettingsView {
                             .text_color(t.text_primary)
                             .child(i.group_system()),
                     )
-                    .child(
-                        self.card(vec![
-                            self.toggle_row(
-                                "autostart-gen",
-                                i.autostart_label(),
-                                i.autostart_desc(),
-                                self.start_with_windows,
-                                |this, cx| (this.on_toggle_autostart)(cx),
-                                cx,
-                            ),
-                        ]),
-                    ),
+                    .child(self.card(vec![self.toggle_row(
+                        "autostart-gen",
+                        i.autostart_label(),
+                        i.autostart_desc(),
+                        self.start_with_windows,
+                        |this, cx| (this.on_toggle_autostart)(cx),
+                        cx,
+                    )])),
             )
     }
 
@@ -2860,7 +2789,7 @@ impl SettingsView {
         let t = &self.theme;
         let i = &self.i18n;
 
-        let link_card = |icon: &'static str, title: &'static str, url: &'static str| {
+        let link_card = |icon: &'static str, title: String, url: &'static str| {
             div()
                 .p(px(14.0))
                 .rounded(px(10.0))
@@ -3267,7 +3196,11 @@ impl SettingsView {
             )
     }
 
-    fn description_tooltip_overlay(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn description_tooltip_overlay(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let t = &self.theme;
 
         let Some(row) = self.extensions.get(index) else {
@@ -3297,9 +3230,12 @@ impl SettingsView {
                     .rounded(px(12.0))
                     .p(px(16.0))
                     .shadow_xl()
-                    .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
-                        cx.stop_propagation();
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(
                         div()
                             .flex()
@@ -3438,7 +3374,7 @@ impl SettingsView {
                         }),
                     )
                     .child(self.app_picker_header(t, i, cx))
-                    .child(self.app_picker_search_bar(t, i, window, cx))
+                    .child(self.app_picker_search_bar(t, *i, window, cx))
                     .child(self.app_picker_list_box(&filtered, t, i, cx))
                     .child(self.app_picker_footer(t, i, cx)),
             )
@@ -3494,13 +3430,16 @@ impl SettingsView {
     fn app_picker_search_bar(
         &self,
         t: &Theme,
-        i: &I18n,
+        i: I18n,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let search_focused = self.app_picker_search.read(cx).focus_handle.is_focused(window);
+        let search_focused = self
+            .app_picker_search
+            .read(cx)
+            .focus_handle
+            .is_focused(window);
         let search_focus_handle = self.app_picker_search.read(cx).focus_handle.clone();
-        let show_all_tooltip = i.picker_show_all_tooltip();
 
         div()
             .flex()
@@ -3555,7 +3494,8 @@ impl SettingsView {
                 div()
                     .id("app-picker-toggle-show-all")
                     .tooltip(move |_window, cx| {
-                        cx.new(|_| SettingsTooltip::new(show_all_tooltip)).into()
+                        let label = i.picker_show_all_tooltip();
+                        cx.new(|_| SettingsTooltip::new(label)).into()
                     })
                     .px(px(10.0))
                     .py(px(7.0))
@@ -3623,7 +3563,11 @@ impl SettingsView {
                             })
                             .child(format!(
                                 "{} {}",
-                                if self.app_picker_show_all { "☑" } else { "☐" },
+                                if self.app_picker_show_all {
+                                    "☑"
+                                } else {
+                                    "☐"
+                                },
                                 i.picker_show_all_toggle()
                             )),
                     ),
@@ -3740,7 +3684,10 @@ impl SettingsView {
             .child({
                 if is_already_added {
                     div()
-                        .id(gpui::SharedString::from(format!("already-added-{}", p_name)))
+                        .id(gpui::SharedString::from(format!(
+                            "already-added-{}",
+                            p_name
+                        )))
                         .px(px(10.0))
                         .py(px(4.0))
                         .rounded(px(5.0))
@@ -3751,7 +3698,10 @@ impl SettingsView {
                         .child(i.picker_already_added())
                 } else {
                     div()
-                        .id(gpui::SharedString::from(format!("btn-pick-add-{}", p_name_clone)))
+                        .id(gpui::SharedString::from(format!(
+                            "btn-pick-add-{}",
+                            p_name_clone
+                        )))
                         .px(px(12.0))
                         .py(px(4.5))
                         .rounded(px(5.0))
@@ -4148,7 +4098,7 @@ impl SettingsView {
                                                 OptionFieldKind::Text { .. } | OptionFieldKind::Secret => {
                                                     let is_secret = matches!(field.kind, OptionFieldKind::Secret);
                                                     let opt_key = format!("{}:{}", row.id, field.id);
-                                                    let not_set_str = i.t("未设置", "Not set").to_string();
+                                                    let not_set_str = i.hotkey_status_disabled();
 
                                                     let input_entity = if let Some(existing) = self.option_inputs.get(&opt_key) {
                                                         let current_val = existing.read(cx).text().to_string();
@@ -4248,5 +4198,370 @@ impl SettingsView {
                     ),
             )
             .into_any_element()
+    }
+
+    fn render_hotkey_card(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = &self.theme;
+        let i = self.i18n;
+        let is_recording = self.hotkey_recording;
+        let hotkey_str = if self.hotkey.is_empty() {
+            i.hotkey_status_disabled().to_string()
+        } else {
+            self.hotkey.clone()
+        };
+        let is_default = self.hotkey == "Ctrl+Alt+Q";
+
+        let theme_accent = self.theme.accent;
+        let theme_accent_subtle = self.theme.accent_subtle;
+        let theme_hover_overlay = self.theme.hover_overlay;
+        let theme_text_primary = self.theme.text_primary;
+
+        let status_badge = if self.hotkey.is_empty() {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .px(px(7.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .bg(t.track_off)
+                .text_size(px(11.0))
+                .text_color(t.text_muted)
+                .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(t.text_muted))
+                .child(i.hotkey_status_disabled())
+        } else if self.hotkey_active {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .px(px(7.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .bg(rgba_const(0x22c55e18))
+                .border_1()
+                .border_color(rgba_const(0x22c55e40))
+                .text_size(px(11.0))
+                .text_color(rgba_const(0x22c55eff))
+                .child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(rgba_const(0x22c55eff)),
+                )
+                .child(i.hotkey_status_active())
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .px(px(7.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .bg(rgba_const(0xef444418))
+                .border_1()
+                .border_color(rgba_const(0xef444440))
+                .text_size(px(11.0))
+                .text_color(rgba_const(0xef4444ff))
+                .child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(rgba_const(0xef4444ff)),
+                )
+                .child(i.hotkey_status_conflict())
+        };
+
+        let control_content: gpui::AnyElement = if is_recording {
+            div()
+                .id("hotkey-recorder")
+                .track_focus(&self.hotkey_focus_handle)
+                .on_key_down(
+                    cx.listener(|this, event: &gpui::KeyDownEvent, _window, cx| {
+                        let raw_key = event.keystroke.key.to_lowercase();
+                        if raw_key == "escape" {
+                            this.hotkey_recording = false;
+                            cx.notify();
+                            return;
+                        }
+                        if (raw_key == "backspace" || raw_key == "delete")
+                            && !event.keystroke.modifiers.control
+                            && !event.keystroke.modifiers.alt
+                            && !event.keystroke.modifiers.shift
+                        {
+                            (this.on_set_hotkey)(String::new(), cx);
+                            this.hotkey_recording = false;
+                            cx.notify();
+                            return;
+                        }
+                        if let Some(combo) = format_hotkey_from_event(event) {
+                            (this.on_set_hotkey)(combo, cx);
+                            this.hotkey_recording = false;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .rounded(px(7.0))
+                        .bg(t.accent_subtle)
+                        .border_2()
+                        .border_color(t.accent)
+                        .text_size(px(12.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.accent)
+                        .child(i.hotkey_recording_prompt()),
+                )
+                .child(
+                    div()
+                        .id("btn-cancel-hotkey-record")
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(7.0))
+                        .bg(t.track_off)
+                        .text_size(px(12.0))
+                        .text_color(t.text_secondary)
+                        .cursor_pointer()
+                        .hover(move |h| h.bg(theme_hover_overlay).text_color(theme_text_primary))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.hotkey_recording = false;
+                                cx.notify();
+                            }),
+                        )
+                        .child(i.cancel()),
+                )
+                .into_any_element()
+        } else {
+            let mut container = div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(status_badge)
+                .child(
+                    div()
+                        .id("btn-edit-hotkey")
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .rounded(px(7.0))
+                        .bg(t.bg)
+                        .border_1()
+                        .border_color(t.card_border)
+                        .cursor_pointer()
+                        .hover(move |h| h.border_color(theme_accent).bg(theme_accent_subtle))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.hotkey_recording = true;
+                                this.hotkey_focus_handle.focus(window, cx);
+                                cx.notify();
+                            }),
+                        )
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(t.accent)
+                                .child(hotkey_str),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(t.text_muted)
+                                .child("✎"),
+                        ),
+                );
+
+            if !is_default {
+                container = container.child(
+                    div()
+                        .id("btn-reset-hotkey")
+                        .px(px(9.0))
+                        .py(px(5.5))
+                        .rounded(px(6.0))
+                        .bg(t.track_off)
+                        .text_size(px(11.5))
+                        .text_color(t.text_secondary)
+                        .cursor_pointer()
+                        .hover(move |h| h.bg(theme_hover_overlay).text_color(theme_text_primary))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                (this.on_set_hotkey)("Ctrl+Alt+Q".to_string(), cx);
+                                this.hotkey_recording = false;
+                                cx.notify();
+                            }),
+                        )
+                        .child(i.hotkey_reset()),
+                );
+            }
+
+            container.into_any_element()
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(t.text_primary)
+                            .child(i.hotkey_label()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(t.text_secondary)
+                            .child(i.hotkey_desc()),
+                    ),
+            )
+            .child(control_content)
+            .into_any_element()
+    }
+}
+
+fn format_hotkey_from_event(event: &gpui::KeyDownEvent) -> Option<String> {
+    let raw_key = event.keystroke.key.to_lowercase();
+
+    // Ignore lone modifier key presses
+    match raw_key.as_str() {
+        "control" | "ctrl" | "alt" | "option" | "shift" | "win" | "super" | "command" | "meta"
+        | "menu" => {
+            return None;
+        }
+        _ => {}
+    }
+
+    let mut parts = Vec::new();
+    if event.keystroke.modifiers.control {
+        parts.push("Ctrl");
+    }
+    if event.keystroke.modifiers.alt {
+        parts.push("Alt");
+    }
+    if event.keystroke.modifiers.shift {
+        parts.push("Shift");
+    }
+    if event.keystroke.modifiers.platform {
+        parts.push("Super");
+    }
+
+    let mapped_key = match raw_key.as_str() {
+        "space" => "Space".to_string(),
+        "tab" => "Tab".to_string(),
+        "enter" | "return" => "Enter".to_string(),
+        "insert" => "Insert".to_string(),
+        "delete" => "Delete".to_string(),
+        "home" => "Home".to_string(),
+        "end" => "End".to_string(),
+        "pageup" => "PageUp".to_string(),
+        "pagedown" => "PageDown".to_string(),
+        "up" | "arrowup" => "ArrowUp".to_string(),
+        "down" | "arrowdown" => "ArrowDown".to_string(),
+        "left" | "arrowleft" => "ArrowLeft".to_string(),
+        "right" | "arrowright" => "ArrowRight".to_string(),
+        k if k.starts_with('f') && k[1..].chars().all(|c| c.is_ascii_digit()) => k.to_uppercase(),
+        k if k.len() == 1 => k.to_uppercase(),
+        other => {
+            let mut c = other.chars();
+            match c.next() {
+                None => String::new(),
+                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+            }
+        }
+    };
+
+    if mapped_key.is_empty() {
+        return None;
+    }
+
+    // Require either at least one modifier or an F-key to avoid globally intercepting a bare letter
+    let is_f_key =
+        mapped_key.starts_with('F') && mapped_key[1..].chars().all(|c| c.is_ascii_digit());
+    if parts.is_empty() && !is_f_key {
+        return None;
+    }
+
+    parts.push(&mapped_key);
+    Some(parts.join("+"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{KeyDownEvent, Keystroke, Modifiers};
+
+    fn make_key_event(key: &str, ctrl: bool, alt: bool, shift: bool, win: bool) -> KeyDownEvent {
+        KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers: Modifiers {
+                    control: ctrl,
+                    alt,
+                    shift,
+                    platform: win,
+                    function: false,
+                },
+                key: key.to_string(),
+                key_char: None,
+            },
+            is_held: false,
+            prefer_character_input: false,
+        }
+    }
+
+    #[test]
+    fn test_hotkey_formatting_combinations() {
+        // Ctrl+Alt+Q
+        let ev = make_key_event("q", true, true, false, false);
+        assert_eq!(
+            format_hotkey_from_event(&ev),
+            Some("Ctrl+Alt+Q".to_string())
+        );
+
+        // Alt+Space
+        let ev = make_key_event("space", false, true, false, false);
+        assert_eq!(format_hotkey_from_event(&ev), Some("Alt+Space".to_string()));
+
+        // Ctrl+Shift+K
+        let ev = make_key_event("k", true, false, true, false);
+        assert_eq!(
+            format_hotkey_from_event(&ev),
+            Some("Ctrl+Shift+K".to_string())
+        );
+
+        // F12 without modifiers
+        let ev = make_key_event("f12", false, false, false, false);
+        assert_eq!(format_hotkey_from_event(&ev), Some("F12".to_string()));
+
+        // Lone modifier should return None
+        let ev = make_key_event("control", true, false, false, false);
+        assert_eq!(format_hotkey_from_event(&ev), None);
+
+        let ev = make_key_event("alt", false, true, false, false);
+        assert_eq!(format_hotkey_from_event(&ev), None);
+
+        // Bare letter without modifiers should return None (safety)
+        let ev = make_key_event("a", false, false, false, false);
+        assert_eq!(format_hotkey_from_event(&ev), None);
     }
 }

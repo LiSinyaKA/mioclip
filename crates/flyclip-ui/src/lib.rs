@@ -1,5 +1,7 @@
 //! flyclip user interface: the action bar and the settings window, on GPUI.
 
+rust_i18n::i18n!("locales", fallback = "en");
+
 pub mod assets;
 pub mod bar;
 pub mod bar_view;

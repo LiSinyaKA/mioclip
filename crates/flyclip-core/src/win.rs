@@ -126,9 +126,8 @@ pub struct RunningApp {
 /// Returns the window text/title of a window, trimmed.
 pub fn window_title(hwnd: HWND) -> String {
     let mut title_buf = [0u16; 512];
-    let len = unsafe {
-        windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut title_buf)
-    };
+    let len =
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut title_buf) };
     if len > 0 {
         String::from_utf16_lossy(&title_buf[..len as usize])
             .trim()
@@ -139,14 +138,40 @@ pub fn window_title(hwnd: HWND) -> String {
 }
 
 pub const SYSTEM_PROCESSES: &[&str] = &[
-    "", "[system process]", "system", "registry", "smss.exe", "csrss.exe",
-    "wininit.exe", "services.exe", "lsass.exe", "svchost.exe", "fontdrvhost.exe",
-    "sihost.exe", "taskhostw.exe", "dwm.exe", "conhost.exe", "ctfmon.exe",
-    "runtimebroker.exe", "searchindexer.exe", "searchhost.exe",
-    "startmenuexperiencehost.exe", "shellexperiencehost.exe", "textinputhost.exe",
-    "securityhealthservice.exe", "smartscreen.exe", "wmpnetwk.exe", "spoolsv.exe",
-    "msmpeng.exe", "audiodg.exe", "dashost.exe", "flyclip.exe", "dllhost.exe",
-    "wmiprvse.exe", "systemsettings.exe", "applicationframehost.exe",
+    "",
+    "[system process]",
+    "system",
+    "registry",
+    "smss.exe",
+    "csrss.exe",
+    "wininit.exe",
+    "services.exe",
+    "lsass.exe",
+    "svchost.exe",
+    "fontdrvhost.exe",
+    "sihost.exe",
+    "taskhostw.exe",
+    "dwm.exe",
+    "conhost.exe",
+    "ctfmon.exe",
+    "runtimebroker.exe",
+    "searchindexer.exe",
+    "searchhost.exe",
+    "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe",
+    "textinputhost.exe",
+    "securityhealthservice.exe",
+    "smartscreen.exe",
+    "wmpnetwk.exe",
+    "spoolsv.exe",
+    "msmpeng.exe",
+    "audiodg.exe",
+    "dashost.exe",
+    "flyclip.exe",
+    "dllhost.exe",
+    "wmiprvse.exe",
+    "systemsettings.exe",
+    "applicationframehost.exe",
 ];
 
 static SYSTEM_PROCESS_SET: std::sync::LazyLock<HashSet<&'static str>> =
@@ -163,7 +188,7 @@ fn is_system_proc(name: &str) -> bool {
 pub fn enumerate_running_gui_apps(include_all: bool) -> Vec<RunningApp> {
     use std::collections::HashMap;
     use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
 
@@ -178,10 +203,7 @@ pub fn enumerate_running_gui_apps(include_all: bool) -> Vec<RunningApp> {
 
         let mut pid: u32 = 0;
         unsafe {
-            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
-                hwnd,
-                Some(&mut pid),
-            );
+            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&mut pid));
         };
         if pid == 0 {
             return true.into();
@@ -235,7 +257,9 @@ pub fn enumerate_running_gui_apps(include_all: bool) -> Vec<RunningApp> {
                     .to_ascii_lowercase();
 
                 if !is_system_proc(&exe_name) {
-                    let title = pid_to_title.remove(&entry.th32ProcessID).unwrap_or_default();
+                    let title = pid_to_title
+                        .remove(&entry.th32ProcessID)
+                        .unwrap_or_default();
                     if include_all || !title.is_empty() {
                         apps_map
                             .entry(exe_name.clone())
@@ -331,11 +355,7 @@ pub fn is_browser_window(hwnd: HWND, process_name: &str) -> bool {
             hwnd,
             windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
         );
-        if ancestor.0.is_null() {
-            hwnd
-        } else {
-            ancestor
-        }
+        if ancestor.0.is_null() { hwnd } else { ancestor }
     };
 
     let mut class_buf = [0u16; 256];
@@ -414,11 +434,7 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
             hwnd,
             windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
         );
-        if ancestor.0.is_null() {
-            hwnd
-        } else {
-            ancestor
-        }
+        if ancestor.0.is_null() { hwnd } else { ancestor }
     };
 
     let root = uia
@@ -438,7 +454,8 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
             return Some(v.to_string());
         }
         // Validate domain format (reject pure numbers like "1.2.3", require alphabetical host chars)
-        if v.contains('.') && !v.contains(' ') && !v.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        if v.contains('.') && !v.contains(' ') && !v.chars().all(|c| c.is_ascii_digit() || c == '.')
+        {
             let host_part = v.split(['/', ':', '?']).next().unwrap_or(v);
             if host_part.contains('.') && host_part.chars().any(|c| c.is_ascii_alphabetic()) {
                 return Some(v.to_string());
@@ -455,7 +472,8 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
     ) {
         if let Ok(docs) = root.find_all(uiautomation::types::TreeScope::Descendants, &doc_cond) {
             for doc in docs {
-                if let Ok(val_pattern) = doc.get_pattern::<uiautomation::patterns::UIValuePattern>() {
+                if let Ok(val_pattern) = doc.get_pattern::<uiautomation::patterns::UIValuePattern>()
+                {
                     if let Ok(val) = val_pattern.get_value() {
                         if let Some(url) = clean_url_candidate(&val) {
                             return Some(url);
@@ -474,14 +492,18 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
     ) {
         if let Ok(edits) = root.find_all(uiautomation::types::TreeScope::Descendants, &edit_cond) {
             for edit in edits {
-                if let Ok(val_pattern) = edit.get_pattern::<uiautomation::patterns::UIValuePattern>() {
+                if let Ok(val_pattern) =
+                    edit.get_pattern::<uiautomation::patterns::UIValuePattern>()
+                {
                     if let Ok(val) = val_pattern.get_value() {
                         if let Some(url) = clean_url_candidate(&val) {
                             return Some(url);
                         }
                     }
                 }
-                if let Ok(legacy) = edit.get_pattern::<uiautomation::patterns::UILegacyIAccessiblePattern>() {
+                if let Ok(legacy) =
+                    edit.get_pattern::<uiautomation::patterns::UILegacyIAccessiblePattern>()
+                {
                     if let Ok(val) = legacy.get_value() {
                         if let Some(url) = clean_url_candidate(&val) {
                             return Some(url);
@@ -495,7 +517,9 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
                         }
                     }
                 }
-                if let Ok(text_pattern) = edit.get_pattern::<uiautomation::patterns::UITextPattern>() {
+                if let Ok(text_pattern) =
+                    edit.get_pattern::<uiautomation::patterns::UITextPattern>()
+                {
                     if let Ok(range) = text_pattern.get_document_range() {
                         if let Ok(text) = range.get_text(-1) {
                             if let Some(url) = clean_url_candidate(&text) {

@@ -20,7 +20,8 @@ fn get_or_compile_regex(pattern: &str) -> Option<Arc<regex::Regex>> {
 #[inline]
 pub fn contains_ignore_case(list: &[String], value: &str) -> bool {
     let v_clean = value.trim();
-    list.iter().any(|item| item.trim().eq_ignore_ascii_case(v_clean))
+    list.iter()
+        .any(|item| item.trim().eq_ignore_ascii_case(v_clean))
 }
 
 /// Checks if a process executable name matches any excluded application rule.
@@ -73,7 +74,9 @@ pub fn is_url_excluded(raw_url: &str, rules: &[String]) -> bool {
         let r = rule.trim();
         if let Some(exception_rule) = r.strip_prefix('!') {
             let exp = exception_rule.trim();
-            if !exp.is_empty() && match_single_url_rule(exp, target_host, full_no_scheme, url_trimmed) {
+            if !exp.is_empty()
+                && match_single_url_rule(exp, target_host, full_no_scheme, url_trimmed)
+            {
                 return false;
             }
         }
@@ -171,7 +174,9 @@ fn title_contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
     if n_bytes.len() > h_bytes.len() {
         return false;
     }
-    h_bytes.windows(n_bytes.len()).any(|w| w.eq_ignore_ascii_case(n_bytes))
+    h_bytes
+        .windows(n_bytes.len())
+        .any(|w| w.eq_ignore_ascii_case(n_bytes))
 }
 
 /// Zero-allocation URL component parser returning borrowed string slices `(host, full_without_scheme)`.
@@ -238,10 +243,15 @@ fn match_single_url_rule(
     let domain_rule = r_no_scheme.trim_end_matches('/');
 
     // Wildcard subdomain: *.example.com or .example.com
-    if let Some(root_domain) = domain_rule.strip_prefix("*.").or_else(|| domain_rule.strip_prefix('.')) {
+    if let Some(root_domain) = domain_rule
+        .strip_prefix("*.")
+        .or_else(|| domain_rule.strip_prefix('.'))
+    {
         let root = root_domain.trim();
         return target_host.eq_ignore_ascii_case(root)
-            || target_host.strip_prefix("www.").is_some_and(|h| h.eq_ignore_ascii_case(root))
+            || target_host
+                .strip_prefix("www.")
+                .is_some_and(|h| h.eq_ignore_ascii_case(root))
             || target_host.ends_with(&format!(".{root}"))
             || target_host.ends_with(&format!(".{}", root.to_ascii_lowercase()));
     }
@@ -282,7 +292,8 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
 
         while t_idx < t.len() {
             if p_idx < p.len()
-                && (p[p_idx] == b'?' || p[p_idx].to_ascii_lowercase() == t[t_idx].to_ascii_lowercase())
+                && (p[p_idx] == b'?'
+                    || p[p_idx].to_ascii_lowercase() == t[t_idx].to_ascii_lowercase())
             {
                 p_idx += 1;
                 t_idx += 1;
@@ -391,10 +402,7 @@ mod tests {
     #[test]
     fn test_whitelist_exception_overrides() {
         // Block all figma subdomains EXCEPT docs.figma.com
-        let rules = vec![
-            "*.figma.com".to_string(),
-            "!docs.figma.com".to_string(),
-        ];
+        let rules = vec!["*.figma.com".to_string(), "!docs.figma.com".to_string()];
 
         assert!(is_url_excluded("https://figma.com", &rules));
         assert!(is_url_excluded("https://app.figma.com", &rules));
@@ -409,9 +417,18 @@ mod tests {
             "figma.com/design/*".to_string(),
         ];
 
-        assert!(is_url_excluded("https://github.com/flyclip-app/flyclip/edit/main", &rules));
-        assert!(!is_url_excluded("https://github.com/flyclip-app/flyclip/issues", &rules));
-        assert!(!is_url_excluded("https://github.com/flyclip-app/flyclip", &rules));
+        assert!(is_url_excluded(
+            "https://github.com/flyclip-app/flyclip/edit/main",
+            &rules
+        ));
+        assert!(!is_url_excluded(
+            "https://github.com/flyclip-app/flyclip/issues",
+            &rules
+        ));
+        assert!(!is_url_excluded(
+            "https://github.com/flyclip-app/flyclip",
+            &rules
+        ));
 
         assert!(is_url_excluded("https://figma.com/design/xyz123", &rules));
         assert!(!is_url_excluded("https://figma.com/community", &rules));
@@ -419,7 +436,11 @@ mod tests {
 
     #[test]
     fn test_browser_page_excluded() {
-        let rules = vec!["*.github.com".to_string(), "!docs.figma.com".to_string(), "figma.com".to_string()];
+        let rules = vec![
+            "*.github.com".to_string(),
+            "!docs.figma.com".to_string(),
+            "figma.com".to_string(),
+        ];
 
         // 1. Matched via explicit URL
         assert!(is_browser_page_excluded(

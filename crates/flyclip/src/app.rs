@@ -309,7 +309,8 @@ impl AppFrame {
 
         if !is_hotkey {
             // 1. Check Excluded Applications rule
-            if flyclip_core::matches_excluded_app(&selection.process, &self.settings.excluded_apps) {
+            if flyclip_core::matches_excluded_app(&selection.process, &self.settings.excluded_apps)
+            {
                 tracing::info!(
                     process = %selection.process,
                     "selection suppressed by excluded apps rule"
@@ -591,7 +592,8 @@ impl AppFrame {
                     remove_excluded_app: Box::new({
                         let weak = weak.clone();
                         move |index, cx: &mut App| {
-                            let _ = weak.update(cx, |frame, cx| frame.remove_excluded_app(index, cx));
+                            let _ =
+                                weak.update(cx, |frame, cx| frame.remove_excluded_app(index, cx));
                         }
                     }),
                     add_excluded_url: Box::new({
@@ -603,13 +605,20 @@ impl AppFrame {
                     remove_excluded_url: Box::new({
                         let weak = weak.clone();
                         move |index, cx: &mut App| {
-                            let _ = weak.update(cx, |frame, cx| frame.remove_excluded_url(index, cx));
+                            let _ =
+                                weak.update(cx, |frame, cx| frame.remove_excluded_url(index, cx));
                         }
                     }),
                     browse_exe_app: Box::new({
                         let weak = weak.clone();
                         move |cx: &mut App| {
                             let _ = weak.update(cx, |frame, cx| frame.browse_exe_app(cx));
+                        }
+                    }),
+                    set_hotkey: Box::new({
+                        let weak = weak.clone();
+                        move |spec, cx: &mut App| {
+                            let _ = weak.update(cx, |frame, cx| frame.set_hotkey(spec, cx));
                         }
                     }),
                 },
@@ -1142,6 +1151,30 @@ impl AppFrame {
         self.settings.bar_offset = offset.clamp(-200, 200);
         self.refresh_settings_window(cx);
         self.persist();
+    }
+
+    fn set_hotkey(&mut self, spec: String, cx: &mut gpui::Context<AppFrame>) {
+        let clean = spec.trim().to_string();
+
+        // If the hotkey has not changed and is already active, do nothing
+        if self.settings.hotkey == clean && self._hotkey.is_some() {
+            return;
+        }
+
+        tracing::info!("updating passive capture hotkey to: {:?}", clean);
+
+        // Release the old hotkey from the OS first so re-registering won't self-conflict
+        drop(self._hotkey.take());
+
+        self._hotkey = if clean.is_empty() {
+            None
+        } else {
+            register_hotkey(&clean)
+        };
+
+        self.settings.hotkey = clean;
+        self.persist();
+        self.refresh_settings_window(cx);
     }
 
     fn add_excluded_app(&mut self, app: String, cx: &mut gpui::Context<AppFrame>) {
