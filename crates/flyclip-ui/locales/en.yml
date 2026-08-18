@@ -23,7 +23,6 @@ common:
 
 overview:
   title: "System Overview"
-  subtitle: "Real-time selection capture status and extension metrics"
   status_running: "Active"
   status_running_desc: "Ready on text selection"
   stat_extensions: "Extensions"
@@ -41,7 +40,6 @@ overview:
 
 extensions:
   title: "Extensions Hub"
-  subtitle: "Enable, reorder, configure, and discover extensions"
   search_placeholder: "Search extensions by name or keywords..."
   filter_all: "All"
   filter_translation: "Translation"
@@ -59,7 +57,6 @@ extensions:
 
 general:
   title: "General Preferences"
-  subtitle: "Customize triggers, hotkeys, appearance and system startup"
   group_trigger: "Selection & Trigger Behavior"
   auto_trigger_label: "Auto-pop bar upon text selection"
   auto_trigger_desc: "Automatically display the action bar when dragging to select text. When disabled, press hotkey to trigger."

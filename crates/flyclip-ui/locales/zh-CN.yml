@@ -23,7 +23,6 @@ common:
 
 overview:
   title: "系统运行概览"
-  subtitle: "查看 FlyClip 实时捕获状态与扩展挂载统计"
   status_running: "正在运行"
   status_running_desc: "划词即刻触发动作栏"
   stat_extensions: "已挂载扩展"
@@ -41,7 +40,6 @@ overview:
 
 extensions:
   title: "扩展与动作管理"
-  subtitle: "启用、排序、配置或探索丰富的官方与社区扩展"
   search_placeholder: "搜索扩展名称、ID 或描述..."
   filter_all: "全部"
   filter_translation: "翻译词典"
@@ -59,7 +57,6 @@ extensions:
 
 general:
   title: "常规偏好设置"
-  subtitle: "个性化调整触发行为、全局热键、外观与系统集成"
   group_trigger: "选区与触发机制"
   auto_trigger_label: "鼠标划词后自动弹出动作条"
   auto_trigger_desc: "鼠标拖拽选择文本后立即在选区上方弹出动作条；关闭后进入被动模式，需按全局热键唤出"

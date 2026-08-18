@@ -138,9 +138,6 @@ impl I18n {
     pub fn overview_title(&self) -> String {
         self.t("overview.title")
     }
-    pub fn overview_subtitle(&self) -> String {
-        self.t("overview.subtitle")
-    }
     pub fn status_running(&self) -> String {
         self.t("overview.status_running")
     }
@@ -188,9 +185,6 @@ impl I18n {
     pub fn ext_title(&self) -> String {
         self.t("extensions.title")
     }
-    pub fn ext_subtitle(&self) -> String {
-        self.t("extensions.subtitle")
-    }
     pub fn search_placeholder(&self) -> String {
         self.t("extensions.search_placeholder")
     }
@@ -237,9 +231,6 @@ impl I18n {
     // General Page
     pub fn gen_title(&self) -> String {
         self.t("general.title")
-    }
-    pub fn gen_subtitle(&self) -> String {
-        self.t("general.subtitle")
     }
     pub fn group_trigger(&self) -> String {
         self.t("general.group_trigger")

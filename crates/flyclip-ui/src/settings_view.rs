@@ -723,6 +723,18 @@ impl SettingsView {
         }
     }
 
+    fn page_title(&self, title: impl Into<gpui::SharedString>) -> impl IntoElement {
+        let t = &self.theme;
+        let title = title.into();
+        div().flex().flex_col().flex_1().min_w(px(0.0)).child(
+            div()
+                .text_size(px(20.0))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(t.text_primary)
+                .child(title),
+        )
+    }
+
     fn heading(
         &self,
         title: impl Into<gpui::SharedString>,
@@ -906,7 +918,7 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(px(20.0))
-            .child(self.heading(i.overview_title(), i.overview_subtitle()))
+            .child(self.page_title(i.overview_title()))
             .child(
                 // 4 Metric cards
                 div()
@@ -1146,7 +1158,7 @@ impl SettingsView {
                     .items_center()
                     .justify_between()
                     .gap(px(16.0))
-                    .child(self.heading(i.ext_title(), i.ext_subtitle()))
+                    .child(self.page_title(i.ext_title()))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -2533,7 +2545,7 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(px(20.0))
-            .child(self.heading(i.gen_title(), i.gen_subtitle()))
+            .child(self.page_title(i.gen_title()))
             .child(
                 // Trigger section
                 div()
