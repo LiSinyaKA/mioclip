@@ -95,7 +95,7 @@ struct LiveButton {
 
 /// What every other thread hands to this one.
 pub enum Event {
-    Show(Box<Selection>),
+    Show(Box<Selection>, bool),
     Dismiss,
     /// A tray menu choice.
     Command(Command),
@@ -124,7 +124,7 @@ pub fn post(event: Event) {
 /// closures at its boundary.
 pub fn deliver(message: Message) {
     match message {
-        Message::Show(selection) => post(Event::Show(selection)),
+        Message::Show(selection, is_hotkey) => post(Event::Show(selection, is_hotkey)),
         Message::Dismiss => post(Event::Dismiss),
     }
 }
@@ -279,7 +279,7 @@ impl AppFrame {
                 self.tooltip.hide();
                 self.bar.hide();
             }
-            Event::Show(selection) => self.show_bar(&selection, cx),
+            Event::Show(selection, is_hotkey) => self.show_bar(&selection, is_hotkey, cx),
             Event::Command(command) => self.command(command, cx),
             Event::Raise => self.show_main(cx),
             Event::RequestInstall(req) => self.show_install_dialog(req, cx),
@@ -298,18 +298,65 @@ impl AppFrame {
     }
 
     /// Match the selection against every action and show the survivors.
-    fn show_bar(&mut self, selection: &Selection, cx: &mut gpui::Context<AppFrame>) {
+    fn show_bar(
+        &mut self,
+        selection: &Selection,
+        is_hotkey: bool,
+        cx: &mut gpui::Context<AppFrame>,
+    ) {
         // A stale tooltip from the previous selection must not outlive it.
         self.tooltip.hide();
+
+        if !is_hotkey {
+            // 1. Check Excluded Applications rule
+            if flyclip_core::matches_excluded_app(&selection.process, &self.settings.excluded_apps) {
+                tracing::info!(
+                    process = %selection.process,
+                    "selection suppressed by excluded apps rule"
+                );
+                return;
+            }
+
+            // 2. Check Excluded Websites / URLs rule via browser address bar & window title
+            let hwnd = windows::Win32::Foundation::HWND(selection.hwnd as *mut _);
+            if flyclip_core::win::is_browser_window(hwnd, &selection.process) {
+                let url = flyclip_core::win::active_browser_url(hwnd, &selection.process);
+                let window_title = flyclip_core::win::window_title(hwnd);
+
+                if flyclip_core::is_browser_page_excluded(
+                    url.as_deref(),
+                    &window_title,
+                    &self.settings.excluded_urls,
+                ) {
+                    tracing::info!(
+                        url = ?url,
+                        title = %window_title,
+                        "selection suppressed by excluded browser website rule"
+                    );
+                    return;
+                }
+            }
+
+            // 3. Check Excluded Websites / URLs rule directly on explicit URL selections
+            if (selection.text.starts_with("http://")
+                || selection.text.starts_with("https://")
+                || selection.text.starts_with("file:///"))
+                && flyclip_core::is_url_excluded(&selection.text, &self.settings.excluded_urls)
+            {
+                tracing::info!(
+                    text = %selection.text,
+                    "selection suppressed by excluded url rule"
+                );
+                return;
+            }
+        }
+
         tracing::debug!(
             process = %selection.process,
             method = ?selection.method,
             pos_level = ?selection.pos_level,
             chars = selection.text.chars().count(),
             deferred = selection.deferred,
-            // Everything the anchor is derived from. Where the bar ends up
-            // horizontally is either the centring or the screen-edge clamp, and
-            // those look identical from the outside.
             mouse = ?(
                 selection.mouse_start.x, selection.mouse_start.y,
                 selection.mouse_end.x, selection.mouse_end.y,
@@ -533,6 +580,36 @@ impl AppFrame {
                         let weak = weak.clone();
                         move |offset, cx: &mut App| {
                             let _ = weak.update(cx, |frame, cx| frame.set_bar_offset(offset, cx));
+                        }
+                    }),
+                    add_excluded_app: Box::new({
+                        let weak = weak.clone();
+                        move |app, cx: &mut App| {
+                            let _ = weak.update(cx, |frame, cx| frame.add_excluded_app(app, cx));
+                        }
+                    }),
+                    remove_excluded_app: Box::new({
+                        let weak = weak.clone();
+                        move |index, cx: &mut App| {
+                            let _ = weak.update(cx, |frame, cx| frame.remove_excluded_app(index, cx));
+                        }
+                    }),
+                    add_excluded_url: Box::new({
+                        let weak = weak.clone();
+                        move |url, cx: &mut App| {
+                            let _ = weak.update(cx, |frame, cx| frame.add_excluded_url(url, cx));
+                        }
+                    }),
+                    remove_excluded_url: Box::new({
+                        let weak = weak.clone();
+                        move |index, cx: &mut App| {
+                            let _ = weak.update(cx, |frame, cx| frame.remove_excluded_url(index, cx));
+                        }
+                    }),
+                    browse_exe_app: Box::new({
+                        let weak = weak.clone();
+                        move |cx: &mut App| {
+                            let _ = weak.update(cx, |frame, cx| frame.browse_exe_app(cx));
                         }
                     }),
                 },
@@ -1067,6 +1144,86 @@ impl AppFrame {
         self.persist();
     }
 
+    fn add_excluded_app(&mut self, app: String, cx: &mut gpui::Context<AppFrame>) {
+        let clean = app.trim().to_ascii_lowercase();
+        if clean.is_empty() {
+            return;
+        }
+        if !self
+            .settings
+            .excluded_apps
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(&clean))
+        {
+            self.settings.excluded_apps.push(clean);
+            self.persist();
+            self.refresh_settings_window(cx);
+        }
+    }
+
+    fn remove_excluded_app(&mut self, index: usize, cx: &mut gpui::Context<AppFrame>) {
+        if index < self.settings.excluded_apps.len() {
+            self.settings.excluded_apps.remove(index);
+            self.persist();
+            self.refresh_settings_window(cx);
+        }
+    }
+
+    fn add_excluded_url(&mut self, url: String, cx: &mut gpui::Context<AppFrame>) {
+        let clean = url.trim().to_string();
+        if clean.is_empty() {
+            return;
+        }
+        if !self
+            .settings
+            .excluded_urls
+            .iter()
+            .any(|u| u.eq_ignore_ascii_case(&clean))
+        {
+            self.settings.excluded_urls.push(clean);
+            self.persist();
+            self.refresh_settings_window(cx);
+        }
+    }
+
+    fn remove_excluded_url(&mut self, index: usize, cx: &mut gpui::Context<AppFrame>) {
+        if index < self.settings.excluded_urls.len() {
+            self.settings.excluded_urls.remove(index);
+            self.persist();
+            self.refresh_settings_window(cx);
+        }
+    }
+
+    fn browse_exe_app(&mut self, cx: &mut gpui::Context<AppFrame>) {
+        let is_zh = flyclip_ui::Language::from_u8(self.settings.language)
+            .is_chinese(flyclip_core::system_is_chinese());
+
+        let title = if is_zh {
+            "选择要排除的应用程序 (.exe)"
+        } else {
+            "Select Application to Exclude (.exe)"
+        };
+
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title(title)
+            .add_filter("Executable (*.exe)", &["exe"])
+            .pick_file();
+
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_this, cx| {
+            if let Some(file) = dialog.await {
+                let path = file.path();
+                if let Some(file_name) = path.file_name().and_then(|f| f.to_str()) {
+                    let exe_name = file_name.to_ascii_lowercase();
+                    let _ = weak.update(cx, |frame, cx| {
+                        frame.add_excluded_app(exe_name, cx);
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
     /// Push the whole of the current state into the settings view.
     fn publish(&self, view: &mut SettingsView, cx: &mut gpui::Context<SettingsView>) {
         let sys_dark = flyclip_core::system_is_dark();
@@ -1091,6 +1248,8 @@ impl AppFrame {
             sys_zh,
             cx,
         );
+        view.excluded_apps = self.settings.excluded_apps.clone();
+        view.excluded_urls = self.settings.excluded_urls.clone();
         view.extensions = self
             .extensions
             .iter()

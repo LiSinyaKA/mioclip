@@ -95,7 +95,7 @@
 - [ ] **`LegacyIAccessible` pattern** —— 源码里在直接尝试与祖先遍历之间的一步
 - [ ] **键盘触发** —— `WH_KEYBOARD_LL`，Shift+方向键 / Ctrl+A
 - [ ] **被动模式** —— 关闭自动触发，改由全局热键取词（`triggered_by_user` 通路已预留）
-- [ ] **应用黑白名单** —— 进程名过滤，含预置黑名单（过滤原语 `in_list` 已就绪）
+- [x] **应用与网站排除规则系统** —— 进程名过滤、网站域名/子域名通配符（`*.domain.com`）、深度路径通配符、白名单例外（`!`）、正则匹配、UIA 浏览器地址捕获（Chromium/Firefox 全系）、600ms 多窗口 LRU 缓存与设置管理界面（见 [`docs/RULES.md`](RULES.md)）
 - [ ] **DPI 感知声明** —— 进程清单 `PerMonitorV2`
 - [x] **OLE 读取路径** `capture/ole.rs`（2026-08-14，实机定位并修复）
       Fork 里每次划词都要 ~1 秒才弹条子，逐层加计时后定位到**一个调用**里：

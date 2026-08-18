@@ -73,6 +73,9 @@ impl I18n {
     pub fn nav_extensions(&self) -> &'static str {
         self.t("扩展中心", "Extensions")
     }
+    pub fn nav_rules(&self) -> &'static str {
+        self.t("规则管理", "Rules")
+    }
     pub fn nav_general(&self) -> &'static str {
         self.t("常规设置", "General")
     }
@@ -408,5 +411,109 @@ impl I18n {
     // Drag and drop
     pub fn drag_to_reorder(&self) -> &'static str {
         self.t("拖动排序", "Drag to reorder")
+    }
+
+    // Rules Page
+    pub fn rules_title(&self) -> &'static str {
+        self.t("规则管理", "Rules")
+    }
+    pub fn rules_subtitle(&self) -> &'static str {
+        self.t(
+            "设置排除应用与网站，避免自动划词弹窗打扰（快捷键始终有效）",
+            "Configure apps and websites where FlyClip should not appear automatically (hotkey always works)",
+        )
+    }
+    pub fn tab_apps(&self) -> &'static str {
+        self.t("应用规则", "Applications")
+    }
+    pub fn tab_websites(&self) -> &'static str {
+        self.t("网址规则", "Websites")
+    }
+    pub fn excluded_apps_title(&self) -> &'static str {
+        self.t("排除的应用", "Excluded Applications")
+    }
+    pub fn excluded_apps_desc(&self) -> &'static str {
+        self.t(
+            "在这些应用中选中文本或长按时不会自动弹出工具条，使用全局快捷键仍可呼出。",
+            "FlyClip will not appear automatically in these applications. Manual shortcut still works.",
+        )
+    }
+    pub fn add_app_button(&self) -> &'static str {
+        self.t("添加应用", "Add App")
+    }
+    pub fn add_app_placeholder(&self) -> &'static str {
+        self.t(
+            "输入进程名 (如 code 或 photoshop)",
+            "Enter process name (e.g. code or photoshop)",
+        )
+    }
+    pub fn running_apps_label(&self) -> &'static str {
+        self.t("从运行中的应用选择...", "Select from Running Apps...")
+    }
+    pub fn browse_exe(&self) -> &'static str {
+        self.t("📂 浏览 .exe 文件...", "📂 Browse .exe file...")
+    }
+    pub fn no_excluded_apps(&self) -> &'static str {
+        self.t("暂无排除的应用，所有应用均可自动划词弹窗", "No excluded applications. All apps trigger automatically.")
+    }
+    pub fn picker_title(&self) -> &'static str {
+        self.t("选择要排除的应用程序", "Select Application to Exclude")
+    }
+    pub fn picker_desc(&self) -> &'static str {
+        self.t(
+            "从当前正在运行的桌面应用中选择，或使用上方搜索框过滤：",
+            "Pick from currently running desktop applications or filter by name:",
+        )
+    }
+    pub fn picker_search_placeholder(&self) -> &'static str {
+        self.t("搜索应用名称或进程名 (如 code, wechat)...", "Search app name or process...")
+    }
+    pub fn picker_loading(&self) -> &'static str {
+        self.t("正在扫描运行中的应用...", "Scanning running applications...")
+    }
+    pub fn picker_no_results(&self) -> &'static str {
+        self.t("未找到匹配的运行中应用", "No matching running applications found")
+    }
+    pub fn picker_already_added(&self) -> &'static str {
+        self.t("已排除", "Excluded")
+    }
+    pub fn picker_add_btn(&self) -> &'static str {
+        self.t("+ 添加", "+ Add")
+    }
+    pub fn picker_done_btn(&self) -> &'static str {
+        self.t("完成", "Done")
+    }
+    pub fn picker_show_all_toggle(&self) -> &'static str {
+        self.t("包含后台进程", "Include Background Processes")
+    }
+    pub fn picker_show_all_tooltip(&self) -> &'static str {
+        self.t(
+            "开启后显示所有运行中的后台进程；默认关闭仅显示有窗口的桌面应用",
+            "Show all running background processes. Default shows only desktop apps with windows",
+        )
+    }
+    pub fn excluded_urls_title(&self) -> &'static str {
+        self.t("排除的网站与网址规则", "Excluded Websites & URLs")
+    }
+    pub fn excluded_urls_desc(&self) -> &'static str {
+        self.t(
+            "在这些网页或在线编辑器中划词时静默，防止与网页原生菜单冲突。",
+            "Suppresses automatic popup on these websites and domain patterns to avoid conflicts.",
+        )
+    }
+    pub fn add_url_button(&self) -> &'static str {
+        self.t("添加规则", "Add Rule")
+    }
+    pub fn add_url_placeholder(&self) -> &'static str {
+        self.t(
+            "输入域名或规则 (如 figma.com, *.notion.site, !docs.figma.com)",
+            "Enter domain or pattern (e.g. figma.com, *.notion.site, !docs.figma.com)",
+        )
+    }
+    pub fn no_excluded_urls(&self) -> &'static str {
+        self.t("暂无排除的网址规则", "No excluded website rules.")
+    }
+    pub fn remove_rule_tooltip(&self) -> &'static str {
+        self.t("移除此规则", "Remove this rule")
     }
 }

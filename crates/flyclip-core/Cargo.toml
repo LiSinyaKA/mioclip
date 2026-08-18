@@ -11,9 +11,15 @@ repository.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+regex.workspace = true
 
 [dev-dependencies]
 tracing-subscriber.workspace = true
+criterion = { workspace = true }
+
+[[bench]]
+name = "core_benchmarks"
+harness = false
 
 [target.'cfg(windows)'.dependencies]
 uiautomation = "0.25"
@@ -35,5 +41,7 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",
+    "Win32_UI_Controls_Dialogs",
     "Win32_Graphics_Gdi",
+    "Win32_System_Diagnostics_ToolHelp",
 ] }

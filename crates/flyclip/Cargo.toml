@@ -25,6 +25,7 @@ gpui.workspace = true
 gpui_platform.workspace = true
 async-channel.workspace = true
 ureq.workspace = true
+rfd.workspace = true
 
 # Default features pull in gtk and libxdo, which are Linux-only and would only
 # slow the build down here.

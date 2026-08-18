@@ -10,8 +10,23 @@ use crate::theme::{Theme, ThemeMode};
 pub enum Page {
     Overview,
     Extensions,
+    Rules,
     General,
     About,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RulesTab {
+    #[default]
+    Apps,
+    Websites,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningAppInfo {
+    pub process_name: String,
+    pub process_name_lower: String,
+    pub window_title: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,6 +157,16 @@ pub struct SettingsView {
     pub dragging_extension: Option<usize>,
     pub options_dialog: Option<usize>,
     pub showing_description_index: Option<usize>,
+    pub excluded_apps: Vec<String>,
+    pub excluded_urls: Vec<String>,
+    pub running_apps: Vec<RunningAppInfo>,
+    pub app_picker_open: bool,
+    pub app_picker_show_all: bool,
+    pub app_picker_loading: bool,
+    pub rules_tab: RulesTab,
+    pub app_input: Entity<crate::text_input::TextInput>,
+    pub url_input: Entity<crate::text_input::TextInput>,
+    pub app_picker_search: Entity<crate::text_input::TextInput>,
     theme: Theme,
     i18n: I18n,
     page: Page,
@@ -157,6 +182,11 @@ pub struct SettingsView {
     on_cancel_install: Callback,
     on_delete_extension: Box<dyn Fn(usize, &mut App) + 'static>,
     on_update_extension: Box<dyn Fn(usize, &mut App) + 'static>,
+    on_add_excluded_app: Box<dyn Fn(String, &mut App) + 'static>,
+    on_remove_excluded_app: Box<dyn Fn(usize, &mut App) + 'static>,
+    on_add_excluded_url: Box<dyn Fn(String, &mut App) + 'static>,
+    on_remove_excluded_url: Box<dyn Fn(usize, &mut App) + 'static>,
+    on_browse_exe_app: Box<dyn Fn(&mut App) + 'static>,
     on_set_theme: Box<dyn Fn(ThemeMode, &mut App) + 'static>,
     on_set_language: Box<dyn Fn(Language, &mut App) + 'static>,
     on_set_bar_offset: Box<dyn Fn(i32, &mut App) + 'static>,
@@ -175,6 +205,11 @@ pub struct SettingsCallbacks {
     pub cancel_install: Callback,
     pub delete_extension: Box<dyn Fn(usize, &mut App) + 'static>,
     pub update_extension: Box<dyn Fn(usize, &mut App) + 'static>,
+    pub add_excluded_app: Box<dyn Fn(String, &mut App) + 'static>,
+    pub remove_excluded_app: Box<dyn Fn(usize, &mut App) + 'static>,
+    pub add_excluded_url: Box<dyn Fn(String, &mut App) + 'static>,
+    pub remove_excluded_url: Box<dyn Fn(usize, &mut App) + 'static>,
+    pub browse_exe_app: Box<dyn Fn(&mut App) + 'static>,
     pub set_theme: Box<dyn Fn(ThemeMode, &mut App) + 'static>,
     pub set_language: Box<dyn Fn(Language, &mut App) + 'static>,
     pub set_bar_offset: Box<dyn Fn(i32, &mut App) + 'static>,
@@ -206,6 +241,27 @@ impl SettingsView {
         )
         .detach();
 
+        // Helper to create and subscribe text inputs with consistent event handling
+        let create_text_input = |placeholder: &str, cx: &mut Context<Self>| {
+            let input = cx.new(|cx| crate::text_input::TextInput::new(placeholder, cx));
+            cx.subscribe(
+                &input,
+                |_this, input, event: &crate::text_input::TextInputEvent, cx| match event {
+                    crate::text_input::TextInputEvent::Change(_) => cx.notify(),
+                    crate::text_input::TextInputEvent::Escape => {
+                        input.update(cx, |input, cx| input.clear(cx));
+                        cx.notify();
+                    }
+                },
+            )
+            .detach();
+            input
+        };
+
+        let app_input = create_text_input(i18n.add_app_placeholder(), cx);
+        let url_input = create_text_input(i18n.add_url_placeholder(), cx);
+        let app_picker_search = create_text_input(i18n.picker_search_placeholder(), cx);
+
         Self {
             version: version.into(),
             auto_trigger: true,
@@ -224,6 +280,16 @@ impl SettingsView {
             theme_mode,
             language,
             search_input,
+            app_input,
+            url_input,
+            app_picker_search,
+            excluded_apps: Vec::new(),
+            excluded_urls: Vec::new(),
+            running_apps: Vec::new(),
+            app_picker_open: false,
+            app_picker_show_all: false,
+            app_picker_loading: false,
+            rules_tab: RulesTab::Apps,
             option_inputs: std::collections::HashMap::new(),
             open_option_dropdown: None,
             theme_menu_open: false,
@@ -247,6 +313,11 @@ impl SettingsView {
             on_cancel_install: callbacks.cancel_install,
             on_delete_extension: callbacks.delete_extension,
             on_update_extension: callbacks.update_extension,
+            on_add_excluded_app: callbacks.add_excluded_app,
+            on_remove_excluded_app: callbacks.remove_excluded_app,
+            on_add_excluded_url: callbacks.add_excluded_url,
+            on_remove_excluded_url: callbacks.remove_excluded_url,
+            on_browse_exe_app: callbacks.browse_exe_app,
             on_set_theme: callbacks.set_theme,
             on_set_language: callbacks.set_language,
             on_set_bar_offset: callbacks.set_bar_offset,
@@ -270,6 +341,15 @@ impl SettingsView {
         self.search_input.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.search_placeholder(), cx);
         });
+        self.app_input.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.add_app_placeholder(), cx);
+        });
+        self.url_input.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.add_url_placeholder(), cx);
+        });
+        self.app_picker_search.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.picker_search_placeholder(), cx);
+        });
         cx.notify();
     }
 
@@ -290,6 +370,11 @@ impl SettingsView {
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
         cx.notify();
+    }
+
+    /// Checks if a process name is already present in excluded_apps.
+    pub fn is_app_excluded(&self, process_name: &str) -> bool {
+        flyclip_core::contains_ignore_case(&self.excluded_apps, process_name)
     }
 
     pub fn prune_option_inputs(&mut self, active_ext_ids: &[String]) {
@@ -379,6 +464,12 @@ impl Render for SettingsView {
                 .size_full()
                 .child(base)
                 .child(self.description_tooltip_overlay(index, cx))
+        } else if self.app_picker_open {
+            div()
+                .relative()
+                .size_full()
+                .child(base)
+                .child(self.app_picker_dialog_overlay(window, cx))
         } else {
             div().size_full().child(base)
         }
@@ -393,11 +484,13 @@ impl SettingsView {
         let tabs = [
             (Page::Overview, i.nav_overview(), "icons/grid.svg"),
             (Page::Extensions, i.nav_extensions(), "icons/extensions.svg"),
-            (Page::General, i.nav_general(), "icons/settings.svg"),
+            (Page::Rules, i.nav_rules(), "icons/sliders.svg"),
+            (Page::General, i.nav_general(), "icons/home.svg"),
             (Page::About, i.nav_about(), "icons/info.svg"),
         ];
 
         let enabled_ext_count = self.extensions.iter().filter(|e| e.enabled).count();
+        let rules_count = self.excluded_apps.len() + self.excluded_urls.len();
 
         let mut nav = div().flex().flex_col().gap(px(4.0));
         for (page, label, icon) in tabs {
@@ -462,6 +555,22 @@ impl SettingsView {
                         .text_size(px(11.0))
                         .font_weight(gpui::FontWeight::BOLD)
                         .child(format!("{enabled_ext_count}")),
+                )
+            } else if page == Page::Rules && rules_count > 0 {
+                row.child(
+                    div()
+                        .px(px(6.5))
+                        .py(px(1.5))
+                        .rounded_full()
+                        .bg(if active { theme_accent } else { t.track_off })
+                        .text_color(if active {
+                            rgba_const(0xffffffff)
+                        } else {
+                            theme_text_sec
+                        })
+                        .text_size(px(11.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(format!("{rules_count}")),
                 )
             } else {
                 row
@@ -598,6 +707,7 @@ impl SettingsView {
         match self.page {
             Page::Overview => self.overview(cx).into_any_element(),
             Page::Extensions => self.extensions_page(window, cx).into_any_element(),
+            Page::Rules => self.rules_page(window, cx).into_any_element(),
             Page::General => self.general(cx).into_any_element(),
             Page::About => self.about().into_any_element(),
         }
@@ -781,9 +891,10 @@ impl SettingsView {
             .gap(px(20.0))
             .child(self.heading(i.overview_title(), i.overview_subtitle()))
             .child(
-                // 3 Metric cards
+                // 4 Metric cards
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap(px(12.0))
                     .child(stat_card(
                         "icons/check.svg",
@@ -806,6 +917,12 @@ impl SettingsView {
                         i.stat_actions(),
                         format!("{}", self.action_count),
                         i.t("个划词动作已编译", "actions compiled"),
+                    ))
+                    .child(stat_card(
+                        "icons/sliders.svg",
+                        i.nav_rules(),
+                        format!("{}", self.excluded_apps.len() + self.excluded_urls.len()),
+                        i.t("条排除规则生效", "rules active"),
                     )),
             )
             .child(
@@ -1754,6 +1871,671 @@ impl SettingsView {
     }
 
     // ==========================================
+    // RULES MANAGEMENT PAGE (WITH TABS)
+    // ==========================================
+    fn rules_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme.clone();
+        let i = self.i18n;
+        let current_tab = self.rules_tab;
+
+        let tab_bar = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .p(px(3.5))
+            .bg(t.card_bg)
+            .border_1()
+            .border_color(t.card_border)
+            .rounded(px(10.0))
+            .child({
+                let active = current_tab == RulesTab::Apps;
+                div()
+                    .id("rules-tab-apps")
+                    .px(px(14.0))
+                    .py(px(6.0))
+                    .rounded(px(7.0))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .map(|s| {
+                        if active {
+                            s.bg(t.accent_subtle)
+                                .border_1()
+                                .border_color(t.accent)
+                                .text_color(t.accent)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                        } else {
+                            s.text_color(t.text_secondary)
+                                .hover(|h| h.bg(t.hover_overlay).text_color(t.text_primary))
+                        }
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.rules_tab = RulesTab::Apps;
+                            cx.notify();
+                        }),
+                    )
+                    .child(div().text_size(px(13.0)).child("🪟"))
+                    .child(div().text_size(px(13.0)).child(i.tab_apps()))
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded_full()
+                            .bg(if active { t.accent } else { t.track_off })
+                            .text_color(if active {
+                                rgba_const(0xffffffff)
+                            } else {
+                                t.text_secondary
+                            })
+                            .text_size(px(10.5))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(format!("{}", self.excluded_apps.len())),
+                    )
+            })
+            .child({
+                let active = current_tab == RulesTab::Websites;
+                div()
+                    .id("rules-tab-websites")
+                    .px(px(14.0))
+                    .py(px(6.0))
+                    .rounded(px(7.0))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .map(|s| {
+                        if active {
+                            s.bg(t.accent_subtle)
+                                .border_1()
+                                .border_color(t.accent)
+                                .text_color(t.accent)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                        } else {
+                            s.text_color(t.text_secondary)
+                                .hover(|h| h.bg(t.hover_overlay).text_color(t.text_primary))
+                        }
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.rules_tab = RulesTab::Websites;
+                            cx.notify();
+                        }),
+                    )
+                    .child(div().text_size(px(13.0)).child("🌐"))
+                    .child(div().text_size(px(13.0)).child(i.tab_websites()))
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded_full()
+                            .bg(if active { t.accent } else { t.track_off })
+                            .text_color(if active {
+                                rgba_const(0xffffffff)
+                            } else {
+                                t.text_secondary
+                            })
+                            .text_size(px(10.5))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(format!("{}", self.excluded_urls.len())),
+                    )
+            });
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(self.heading(i.rules_title(), i.rules_subtitle()))
+            .child(tab_bar)
+            .child(match current_tab {
+                RulesTab::Apps => self.rules_apps_page(window, cx).into_any_element(),
+                RulesTab::Websites => self.rules_websites_page(window, cx).into_any_element(),
+            })
+    }
+
+    fn rules_apps_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme.clone();
+        let i = self.i18n;
+
+        let app_input_focused = self.app_input.read(cx).focus_handle.is_focused(window);
+        let app_focus_handle = self.app_input.read(cx).focus_handle.clone();
+
+        div()
+            .p(px(18.0))
+            .bg(t.card_bg)
+            .border_1()
+            .border_color(t.card_border)
+            .rounded(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(t.text_primary)
+                                            .child(i.excluded_apps_title()),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.5))
+                                            .rounded_full()
+                                            .bg(t.track_off)
+                                            .text_size(px(11.0))
+                                            .text_color(t.text_secondary)
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .child(format!("{}", self.excluded_apps.len())),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(t.text_muted)
+                                    .child(i.excluded_apps_desc()),
+                            ),
+                    ),
+            )
+            .child({
+                if self.excluded_apps.is_empty() {
+                    div()
+                        .py(px(20.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.5))
+                        .text_color(t.text_muted)
+                        .child(i.no_excluded_apps())
+                        .into_any_element()
+                } else {
+                    let mut list = div().flex().flex_wrap().gap(px(8.0));
+                    for (idx, app) in self.excluded_apps.iter().enumerate() {
+                        let app_str = app.clone();
+                        let remove_tooltip_label = i.remove_rule_tooltip();
+                        list = list.child(
+                            div()
+                                .id(gpui::SharedString::from(format!("app-chip-{idx}")))
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .bg(t.input_bg)
+                                .border_1()
+                                .border_color(t.card_border)
+                                .rounded(px(7.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().text_size(px(12.0)).child("🪟"))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(t.text_primary)
+                                        .child(app_str),
+                                )
+                                .child(
+                                    div()
+                                        .id(gpui::SharedString::from(format!("del-app-{idx}")))
+                                        .tooltip(move |_window, cx| {
+                                            cx.new(|_| SettingsTooltip::new(remove_tooltip_label)).into()
+                                        })
+                                        .cursor_pointer()
+                                        .text_size(px(11.0))
+                                        .text_color(t.text_muted)
+                                        .hover(|h| h.text_color(t.danger))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                (this.on_remove_excluded_app)(idx, cx);
+                                            }),
+                                        )
+                                        .child("✕"),
+                                ),
+                        );
+                    }
+                    list.into_any_element()
+                }
+            })
+            .child(
+                // Add app controls
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        // App Input
+                        div()
+                            .id("rule-app-input")
+                            .track_focus(&app_focus_handle)
+                            .flex_1()
+                            .min_w(px(200.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .px(px(10.0))
+                            .py(px(6.5))
+                            .bg(t.input_bg)
+                            .border_1()
+                            .border_color(if app_input_focused {
+                                t.accent
+                            } else {
+                                t.card_border
+                            })
+                            .rounded(px(7.0))
+                            .cursor_text()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                                    this.app_input.update(cx, |input, cx| {
+                                        input.focus_handle.focus(window, cx);
+                                        input.start_blink(cx);
+                                        input.on_mouse_down(event.position, cx);
+                                    });
+                                }),
+                            )
+                            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                                if event.keystroke.key == "enter" {
+                                    let text = this.app_input.read(cx).text().trim().to_string();
+                                    if !text.is_empty() {
+                                        (this.on_add_excluded_app)(text, cx);
+                                        this.app_input.update(cx, |input, cx| input.clear(cx));
+                                    }
+                                } else {
+                                    this.app_input.update(cx, |input, cx| {
+                                        input.handle_key_down(event, window, cx);
+                                    });
+                                }
+                            }))
+                            .child(div().text_size(px(12.0)).child("⌨️"))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .text_size(px(12.5))
+                                    .text_color(t.text_primary)
+                                    .child(self.app_input.clone()),
+                            ),
+                    )
+                    .child(
+                        // Add button
+                        div()
+                            .id("btn-add-app")
+                            .px(px(12.0))
+                            .py(px(6.5))
+                            .bg(t.accent)
+                            .hover(|h| h.bg(t.accent_hover))
+                            .rounded(px(7.0))
+                            .cursor_pointer()
+                            .text_size(px(12.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgba_const(0xffffffff))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    let text = this.app_input.read(cx).text().trim().to_string();
+                                    if !text.is_empty() {
+                                        (this.on_add_excluded_app)(text, cx);
+                                        this.app_input.update(cx, |input, cx| input.clear(cx));
+                                    }
+                                }),
+                            )
+                            .child(i.add_app_button()),
+                    )
+                    .child(
+                        // Browse exe button
+                        div()
+                            .id("btn-browse-exe")
+                            .px(px(12.0))
+                            .py(px(6.5))
+                            .bg(t.input_bg)
+                            .border_1()
+                            .border_color(t.card_border)
+                            .hover(|h| h.border_color(t.card_border_hover))
+                            .rounded(px(7.0))
+                            .cursor_pointer()
+                            .text_size(px(12.0))
+                            .text_color(t.text_primary)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    (this.on_browse_exe_app)(cx);
+                                }),
+                            )
+                            .child(i.browse_exe()),
+                    )
+                    .child(
+                        // Pick running apps button (opens modal dialog)
+                        div()
+                            .id("btn-open-running-picker-dialog")
+                            .px(px(12.0))
+                            .py(px(6.5))
+                            .bg(t.input_bg)
+                            .border_1()
+                            .border_color(t.card_border)
+                            .hover(|h| h.border_color(t.card_border_hover))
+                            .rounded(px(7.0))
+                            .cursor_pointer()
+                            .text_size(px(12.0))
+                            .text_color(t.text_primary)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.app_picker_open = true;
+                                    this.app_picker_loading = true;
+                                    this.app_picker_search.update(cx, |input, cx| input.clear(cx));
+                                    cx.notify();
+
+                                    let show_all = this.app_picker_show_all;
+                                    let bg = cx.background_executor().spawn(async move {
+                                        flyclip_core::win::enumerate_running_gui_apps(show_all)
+                                    });
+                                    let weak = cx.entity().downgrade();
+                                    cx.spawn(async move |_this, cx| {
+                                        let apps = bg.await;
+                                        let _ = weak.update(cx, |this, cx| {
+                                            this.running_apps = apps
+                                                .into_iter()
+                                                .map(|a| {
+                                                    let lower = a.process_name.to_ascii_lowercase();
+                                                    RunningAppInfo {
+                                                        process_name: a.process_name,
+                                                        process_name_lower: lower,
+                                                        window_title: a.window_title,
+                                                    }
+                                                })
+                                                .collect();
+                                            this.app_picker_loading = false;
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                }),
+                            )
+                            .child(i.running_apps_label()),
+                    ),
+            )
+    }
+
+    fn rules_websites_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme.clone();
+        let i = self.i18n;
+
+        let url_input_focused = self.url_input.read(cx).focus_handle.is_focused(window);
+        let url_focus_handle = self.url_input.read(cx).focus_handle.clone();
+
+        div()
+            .p(px(18.0))
+            .bg(t.card_bg)
+            .border_1()
+            .border_color(t.card_border)
+            .rounded(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(t.text_primary)
+                                            .child(i.excluded_urls_title()),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.5))
+                                            .rounded_full()
+                                            .bg(t.track_off)
+                                            .text_size(px(11.0))
+                                            .text_color(t.text_secondary)
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .child(format!("{}", self.excluded_urls.len())),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(t.text_muted)
+                                    .child(i.excluded_urls_desc()),
+                            ),
+                    ),
+            )
+            .child(
+                // Syntax Help Box
+                div()
+                    .p(px(10.0))
+                    .bg(t.input_bg)
+                    .border_1()
+                    .border_color(t.card_border)
+                    .rounded(px(7.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .text_size(px(11.5))
+                    .text_color(t.text_muted)
+                    .child(i.t(
+                        "💡 规则语法示例：",
+                        "💡 Rule Syntax Examples:",
+                    ))
+                    .child(i.t(
+                        "• figma.com → 严格精确匹配主站，不屏蔽 docs.figma.com 等子域名",
+                        "• figma.com → Exact root domain match; does not block docs.figma.com",
+                    ))
+                    .child(i.t(
+                        "• *.figma.com → 通配屏蔽所有子域以及主站",
+                        "• *.figma.com → Wildcard match for all subdomains and root domain",
+                    ))
+                    .child(i.t(
+                        "• !docs.figma.com → ! 开头表示白名单例外放行（强制不屏蔽）",
+                        "• !docs.figma.com → ! prefix creates a whitelist exception",
+                    ))
+                    .child(i.t(
+                        "• figma.com/design/* 或 github.com/*/edit/* → 路径级通配屏蔽",
+                        "• figma.com/design/* or github.com/*/edit/* → Path-level wildcard",
+                    )),
+            )
+            .child({
+                if self.excluded_urls.is_empty() {
+                    div()
+                        .py(px(20.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.5))
+                        .text_color(t.text_muted)
+                        .child(i.no_excluded_urls())
+                        .into_any_element()
+                } else {
+                    let mut list = div().flex().flex_wrap().gap(px(8.0));
+                    for (idx, rule) in self.excluded_urls.iter().enumerate() {
+                        let rule_str = rule.clone();
+                        let remove_tooltip_label = i.remove_rule_tooltip();
+
+                        let (badge_text, badge_bg, badge_color) = if rule.starts_with('!') {
+                            (i.t("白名单例外", "Whitelist"), t.success_subtle, t.success)
+                        } else if rule.contains('*') {
+                            (i.t("通配符", "Wildcard"), t.accent_subtle, t.accent)
+                        } else {
+                            (i.t("精确匹配", "Exact"), t.track_off, t.text_secondary)
+                        };
+
+                        list = list.child(
+                            div()
+                                .id(gpui::SharedString::from(format!("url-chip-{idx}")))
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .bg(t.input_bg)
+                                .border_1()
+                                .border_color(t.card_border)
+                                .rounded(px(7.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().text_size(px(12.0)).child("🌐"))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(t.text_primary)
+                                        .child(rule_str),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .bg(badge_bg)
+                                        .text_size(px(10.0))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(badge_color)
+                                        .child(badge_text),
+                                )
+                                .child(
+                                    div()
+                                        .id(gpui::SharedString::from(format!("del-url-{idx}")))
+                                        .tooltip(move |_window, cx| {
+                                            cx.new(|_| SettingsTooltip::new(remove_tooltip_label)).into()
+                                        })
+                                        .cursor_pointer()
+                                        .text_size(px(11.0))
+                                        .text_color(t.text_muted)
+                                        .hover(|h| h.text_color(t.danger))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                (this.on_remove_excluded_url)(idx, cx);
+                                            }),
+                                        )
+                                        .child("✕"),
+                                ),
+                        );
+                    }
+                    list.into_any_element()
+                }
+            })
+            .child(
+                // Add url rule controls
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        // URL Input
+                        div()
+                            .id("rule-url-input")
+                            .track_focus(&url_focus_handle)
+                            .flex_1()
+                            .min_w(px(240.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .px(px(10.0))
+                            .py(px(6.5))
+                            .bg(t.input_bg)
+                            .border_1()
+                            .border_color(if url_input_focused {
+                                t.accent
+                            } else {
+                                t.card_border
+                            })
+                            .rounded(px(7.0))
+                            .cursor_text()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                                    this.url_input.update(cx, |input, cx| {
+                                        input.focus_handle.focus(window, cx);
+                                        input.start_blink(cx);
+                                        input.on_mouse_down(event.position, cx);
+                                    });
+                                }),
+                            )
+                            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                                if event.keystroke.key == "enter" {
+                                    let text = this.url_input.read(cx).text().trim().to_string();
+                                    if !text.is_empty() {
+                                        (this.on_add_excluded_url)(text, cx);
+                                        this.url_input.update(cx, |input, cx| input.clear(cx));
+                                    }
+                                } else {
+                                    this.url_input.update(cx, |input, cx| {
+                                        input.handle_key_down(event, window, cx);
+                                    });
+                                }
+                            }))
+                            .child(div().text_size(px(12.0)).child("🌐"))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .text_size(px(12.5))
+                                    .text_color(t.text_primary)
+                                    .child(self.url_input.clone()),
+                            ),
+                    )
+                    .child(
+                        // Add button
+                        div()
+                            .id("btn-add-url")
+                            .px(px(12.0))
+                            .py(px(6.5))
+                            .bg(t.accent)
+                            .hover(|h| h.bg(t.accent_hover))
+                            .rounded(px(7.0))
+                            .cursor_pointer()
+                            .text_size(px(12.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgba_const(0xffffffff))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    let text = this.url_input.read(cx).text().trim().to_string();
+                                    if !text.is_empty() {
+                                        (this.on_add_excluded_url)(text, cx);
+                                        this.url_input.update(cx, |input, cx| input.clear(cx));
+                                    }
+                                }),
+                            )
+                            .child(i.add_url_button()),
+                    ),
+            )
+    }
+
+    // ==========================================
     // GENERAL PREFERENCES PAGE
     // ==========================================
     fn general(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2570,6 +3352,476 @@ impl SettingsView {
                     ),
             )
             .into_any_element()
+    }
+
+    // ==========================================
+    // RUNNING APP PICKER MODAL (MODULAR SUB-COMPONENTS)
+    // ==========================================
+    fn filtered_running_apps(&self, query: &str) -> Vec<RunningAppInfo> {
+        let mut filtered: Vec<_> = self
+            .running_apps
+            .iter()
+            .filter(|app| {
+                if query.is_empty() {
+                    true
+                } else {
+                    app.process_name_lower.contains(query)
+                        || app.window_title.to_lowercase().contains(query)
+                }
+            })
+            .cloned()
+            .collect();
+
+        // Sort: unexcluded apps first, then alphabetically by process name
+        let excluded_set: std::collections::HashSet<String> = self
+            .excluded_apps
+            .iter()
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
+
+        filtered.sort_by(|a, b| {
+            let a_ex = excluded_set.contains(&a.process_name_lower);
+            let b_ex = excluded_set.contains(&b.process_name_lower);
+            match (a_ex, b_ex) {
+                (false, true) => std::cmp::Ordering::Less,
+                (true, false) => std::cmp::Ordering::Greater,
+                _ => a.process_name_lower.cmp(&b.process_name_lower),
+            }
+        });
+
+        filtered
+    }
+
+    fn app_picker_dialog_overlay(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = &self.theme;
+        let i = &self.i18n;
+
+        let query = self.app_picker_search.read(cx).text().trim().to_lowercase();
+        let filtered = self.filtered_running_apps(&query);
+
+        div()
+            .id("app-picker-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgba_const(0x0a0b0dbb))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.app_picker_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("app-picker-modal")
+                    .w(px(540.0))
+                    .bg(t.card_bg)
+                    .border_1()
+                    .border_color(t.card_border)
+                    .rounded(px(14.0))
+                    .p(px(20.0))
+                    .shadow_xl()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(self.app_picker_header(t, i, cx))
+                    .child(self.app_picker_search_bar(t, i, window, cx))
+                    .child(self.app_picker_list_box(&filtered, t, i, cx))
+                    .child(self.app_picker_footer(t, i, cx)),
+            )
+    }
+
+    fn app_picker_header(&self, t: &Theme, i: &I18n, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(16.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(t.text_primary)
+                            .child(i.picker_title()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(t.text_muted)
+                            .child(i.picker_desc()),
+                    ),
+            )
+            .child(
+                div()
+                    .id("app-picker-close-btn")
+                    .size(px(28.0))
+                    .rounded(px(6.0))
+                    .hover(|h| h.bg(t.hover_overlay))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(14.0))
+                    .text_color(t.text_muted)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.app_picker_open = false;
+                            cx.notify();
+                        }),
+                    )
+                    .child("✕"),
+            )
+    }
+
+    fn app_picker_search_bar(
+        &self,
+        t: &Theme,
+        i: &I18n,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let search_focused = self.app_picker_search.read(cx).focus_handle.is_focused(window);
+        let search_focus_handle = self.app_picker_search.read(cx).focus_handle.clone();
+        let show_all_tooltip = i.picker_show_all_tooltip();
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .id("app-picker-search-bar")
+                    .track_focus(&search_focus_handle)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .bg(t.input_bg)
+                    .border_1()
+                    .border_color(if search_focused {
+                        t.accent
+                    } else {
+                        t.card_border
+                    })
+                    .rounded(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_text()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                            this.app_picker_search.update(cx, |input, cx| {
+                                input.focus_handle.focus(window, cx);
+                                input.start_blink(cx);
+                                input.on_mouse_down(event.position, cx);
+                            });
+                        }),
+                    )
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                        this.app_picker_search.update(cx, |input, cx| {
+                            input.handle_key_down(event, window, cx);
+                        });
+                    }))
+                    .child(div().text_size(px(13.0)).child("🔍"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(12.5))
+                            .text_color(t.text_primary)
+                            .child(self.app_picker_search.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .id("app-picker-toggle-show-all")
+                    .tooltip(move |_window, cx| {
+                        cx.new(|_| SettingsTooltip::new(show_all_tooltip)).into()
+                    })
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(8.0))
+                    .bg(if self.app_picker_show_all {
+                        t.accent_subtle
+                    } else {
+                        t.input_bg
+                    })
+                    .border_1()
+                    .border_color(if self.app_picker_show_all {
+                        t.accent
+                    } else {
+                        t.card_border
+                    })
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.app_picker_show_all = !this.app_picker_show_all;
+                            this.app_picker_loading = true;
+                            cx.notify();
+
+                            let show_all = this.app_picker_show_all;
+                            let bg = cx.background_executor().spawn(async move {
+                                flyclip_core::win::enumerate_running_gui_apps(show_all)
+                            });
+                            let weak = cx.entity().downgrade();
+                            cx.spawn(async move |_this, cx| {
+                                let apps = bg.await;
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.running_apps = apps
+                                        .into_iter()
+                                        .map(|a| {
+                                            let lower = a.process_name.to_ascii_lowercase();
+                                            RunningAppInfo {
+                                                process_name: a.process_name,
+                                                process_name_lower: lower,
+                                                window_title: a.window_title,
+                                            }
+                                        })
+                                        .collect();
+                                    this.app_picker_loading = false;
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(if self.app_picker_show_all {
+                                gpui::FontWeight::SEMIBOLD
+                            } else {
+                                gpui::FontWeight::NORMAL
+                            })
+                            .text_color(if self.app_picker_show_all {
+                                t.accent
+                            } else {
+                                t.text_secondary
+                            })
+                            .child(format!(
+                                "{} {}",
+                                if self.app_picker_show_all { "☑" } else { "☐" },
+                                i.picker_show_all_toggle()
+                            )),
+                    ),
+            )
+    }
+
+    fn app_picker_list_box(
+        &self,
+        filtered: &[RunningAppInfo],
+        t: &Theme,
+        i: &I18n,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("app-picker-list-box")
+            .h(px(260.0))
+            .overflow_y_scroll()
+            .bg(t.input_bg)
+            .border_1()
+            .border_color(t.card_border)
+            .rounded(px(8.0))
+            .p(px(6.0))
+            .child({
+                if self.app_picker_loading {
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(8.0))
+                        .text_size(px(12.5))
+                        .text_color(t.text_muted)
+                        .child(div().text_size(px(14.0)).child("⏳"))
+                        .child(i.picker_loading())
+                        .into_any_element()
+                } else if filtered.is_empty() {
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.5))
+                        .text_color(t.text_muted)
+                        .child(i.picker_no_results())
+                        .into_any_element()
+                } else {
+                    let mut list = div().flex().flex_col().gap(px(4.0));
+                    for app in filtered {
+                        list = list.child(self.app_picker_item(app, t, i, cx));
+                    }
+                    list.into_any_element()
+                }
+            })
+    }
+
+    fn app_picker_item(
+        &self,
+        app: &RunningAppInfo,
+        t: &Theme,
+        i: &I18n,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p_name = app.process_name.clone();
+        let p_name_clone = p_name.clone();
+        let w_title = app.window_title.clone();
+        let is_already_added = self.is_app_excluded(&p_name);
+
+        div()
+            .id(gpui::SharedString::from(format!("modal-pick-{}", p_name)))
+            .p(px(8.0))
+            .bg(t.card_bg)
+            .border_1()
+            .border_color(t.card_border)
+            .hover(|h| h.bg(t.hover_overlay).border_color(t.card_border_hover))
+            .rounded(px(7.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(div().text_size(px(15.0)).child("🪟"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.5))
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.text_primary)
+                                    .child(p_name.clone()),
+                            )
+                            .children(if !w_title.is_empty() {
+                                Some(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(t.text_muted)
+                                        .child(w_title),
+                                )
+                            } else {
+                                None
+                            }),
+                    ),
+            )
+            .child({
+                if is_already_added {
+                    div()
+                        .id(gpui::SharedString::from(format!("already-added-{}", p_name)))
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .bg(t.track_off)
+                        .text_size(px(11.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(t.text_muted)
+                        .child(i.picker_already_added())
+                } else {
+                    div()
+                        .id(gpui::SharedString::from(format!("btn-pick-add-{}", p_name_clone)))
+                        .px(px(12.0))
+                        .py(px(4.5))
+                        .rounded(px(5.0))
+                        .bg(t.accent)
+                        .hover(|h| h.bg(t.accent_hover))
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgba_const(0xffffffff))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                (this.on_add_excluded_app)(p_name_clone.clone(), cx);
+                            }),
+                        )
+                        .child(i.picker_add_btn())
+                }
+            })
+    }
+
+    fn app_picker_footer(&self, t: &Theme, i: &I18n, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .id("app-picker-browse-btn")
+                    .px(px(12.0))
+                    .py(px(6.5))
+                    .bg(t.input_bg)
+                    .border_1()
+                    .border_color(t.card_border)
+                    .hover(|h| h.border_color(t.card_border_hover))
+                    .rounded(px(7.0))
+                    .cursor_pointer()
+                    .text_size(px(12.0))
+                    .text_color(t.text_primary)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            (this.on_browse_exe_app)(cx);
+                            this.app_picker_open = false;
+                            cx.notify();
+                        }),
+                    )
+                    .child(i.browse_exe()),
+            )
+            .child(
+                div()
+                    .id("app-picker-done-btn")
+                    .px(px(16.0))
+                    .py(px(6.5))
+                    .bg(t.accent)
+                    .hover(|h| h.bg(t.accent_hover))
+                    .rounded(px(7.0))
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgba_const(0xffffffff))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.app_picker_open = false;
+                            cx.notify();
+                        }),
+                    )
+                    .child(i.picker_done_btn()),
+            )
     }
 
     fn options_dialog_overlay(

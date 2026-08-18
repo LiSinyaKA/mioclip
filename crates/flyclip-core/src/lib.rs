@@ -1,5 +1,4 @@
-//! flyclip selection capture engine (Windows).
-
+pub mod rules;
 pub mod types;
 
 #[cfg(windows)]
@@ -9,6 +8,7 @@ pub mod hook;
 #[cfg(windows)]
 pub mod win;
 
+pub use rules::{contains_ignore_case, is_browser_page_excluded, is_url_excluded, matches_excluded_app};
 pub use types::{Anchor, CaptureMethod, Place, Point, PosLevel, Rect, Selection};
 
 #[cfg(windows)]

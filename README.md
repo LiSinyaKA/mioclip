@@ -33,6 +33,7 @@ scripts\dev.bat             # 调试版，带控制台看日志
 
 - **选区捕获**：UI Automation（含坐标）→ 鼠标下的元素 → OLE 剪贴板兜底
 - **触发**：拖拽、双击、三击、Shift+点击；关掉自动划词即被动模式，按热键取词
+- **排除规则**：应用与网站黑名单、域名与路径通配符、白名单例外（`!`）、正则匹配、进程选择器
 - **动作栏**：不抢焦点、多显示器、跨 DPI 定位
 - **扩展模型**：YAML / JSON 配置（弃用旧版 plist，提供在线迁移转换工具），requirements 收窄、regex 匹配、before/after 步骤
 - **内置动作**：复制 / 剪切 / 粘贴 / 打开链接 / 发邮件 / 大小写转换 / trim
@@ -47,14 +48,16 @@ cargo run -p flyclip-ext --example corpus
 ## 还没做的
 
 图标 DSL、结果窗、PowerShell 与 JS 脚本宿主、扩展启用/停用与导入、
-MSAA 捕获层、应用黑白名单界面、打包与签名。
+MSAA 捕获层、打包与签名。
 
 提权窗口（任务管理器、注册表编辑器）读不到选区，这条至今无解——
 要么整体提权，要么走 `uiAccess`（需签名并装进 Program Files）。
 
 ## 文档
 
+- [`docs/RULES.md`](docs/RULES.md) —— **排除规则系统规范与使用指南**：应用排除、网站通配符、白名单机制、多浏览器 UIA 捕获架构与基准压测
 - [`docs/EXTENSIONS.md`](docs/EXTENSIONS.md) —— **扩展规范与开发指南**：动作分类优先级、内嵌 JS 引擎、跨平台调用 CLI / 本地 HTTP 服务（Pot & STranslate）、WebDAV 多端同步兼容
+- [`docs/GPUI_UI_GUIDELINES.md`](docs/GPUI_UI_GUIDELINES.md) —— **GPUI 界面开发与防崩溃规范**：异步文件对话框、焦点管理与交互原则
 - [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) —— 需求与技术方案：做什么、怎么做、为什么这么定
 - [`docs/ROADMAP.md`](docs/ROADMAP.md) —— 计划与进度，含踩过的坑和被推翻的结论
 

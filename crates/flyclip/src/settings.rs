@@ -54,6 +54,10 @@ pub struct Settings {
         std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     /// Online update source URLs for extensions installed via online packages.
     pub extension_sources: std::collections::HashMap<String, String>,
+    /// List of application process names excluded from automatic selection popup.
+    pub excluded_apps: Vec<String>,
+    /// List of website / domain rules excluded from automatic selection popup.
+    pub excluded_urls: Vec<String>,
     /// UI Theme mode: 0 = System, 1 = Dark, 2 = Light.
     pub theme: u8,
     /// UI Language: 0 = System, 1 = Zh, 2 = En.
@@ -82,6 +86,8 @@ impl Default for Settings {
             disabled_extensions: Vec::new(),
             extension_options: std::collections::HashMap::new(),
             extension_sources: std::collections::HashMap::new(),
+            excluded_apps: Vec::new(),
+            excluded_urls: Vec::new(),
             theme: 0,
             language: 0,
             extra: Map::new(),
@@ -103,6 +109,8 @@ const KNOWN: &[&str] = &[
     "disabled extensions",
     "extension options",
     "extension sources",
+    "excluded apps",
+    "excluded urls",
     "theme",
     "language",
 ];
@@ -172,6 +180,8 @@ impl Settings {
         };
         string_list("extension order", &mut settings.extension_order);
         string_list("disabled extensions", &mut settings.disabled_extensions);
+        string_list("excluded apps", &mut settings.excluded_apps);
+        string_list("excluded urls", &mut settings.excluded_urls);
 
         match map.get("extension options") {
             None => {}
@@ -348,6 +358,8 @@ impl Settings {
             "disabled extensions": self.disabled_extensions,
             "extension options": self.extension_options,
             "extension sources": self.extension_sources,
+            "excluded apps": self.excluded_apps,
+            "excluded urls": self.excluded_urls,
             "theme": self.theme,
             "language": self.language,
         }) {
@@ -585,6 +597,8 @@ mod tests {
             )]
             .into(),
             extension_sources: std::collections::HashMap::new(),
+            excluded_apps: vec!["photoshop.exe".into(), "code.exe".into()],
+            excluded_urls: vec!["figma.com".into(), "*.notion.site".into()],
             theme: 1,
             language: 1,
             extra: Map::new(),

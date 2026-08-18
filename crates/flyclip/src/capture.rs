@@ -72,7 +72,7 @@ impl Shared {
 
 /// What the capture thread hands to the UI thread.
 pub enum Message {
-    Show(Box<Selection>),
+    Show(Box<Selection>, bool),
     Dismiss,
 }
 
@@ -123,7 +123,7 @@ fn run(shared: &Shared, sink: fn(Message)) {
         if shared.hotkey_requested.swap(false, Ordering::AcqRel)
             && let Some(selection) = capture_at_cursor(&engine)
         {
-            sink(Message::Show(Box::new(selection)));
+            sink(Message::Show(Box::new(selection), true));
         }
 
         // The long press lives on the poll clock: no mouse events arrive while
@@ -141,7 +141,7 @@ fn run(shared: &Shared, sink: fn(Message)) {
                 && let Some(selection) = hold_selection(&trigger)
             {
                 bar_shown_at = Some(flyclip_core::win::tick_count());
-                sink(Message::Show(Box::new(selection)));
+                sink(Message::Show(Box::new(selection), false));
             }
         }
 
@@ -209,7 +209,7 @@ fn run(shared: &Shared, sink: fn(Message)) {
                 // trigger for it is right behind this one and its bar replaces
                 // this one a moment later, which is the correct outcome anyway.
                 bar_shown_at = Some(win::tick_count());
-                sink(Message::Show(Box::new(selection)));
+                sink(Message::Show(Box::new(selection), false));
             }
             None => {}
         }

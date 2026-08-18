@@ -11,7 +11,8 @@
 4. [拖拽与列表重排序规范（Drag & Drop）](#4-拖拽与列表重排序规范drag--drop)
 5. [输入框与事件循环规范（TextInput & Blink）](#5-输入框与事件循环规范textinput--blink)
 6. [主题与多语言国际化规范（Theme & I18n）](#6-主题与多语言国际化规范theme--i18n)
-7. [性能与状态更新准则（Performance Checklist）](#7-性能与状态更新准则performance-checklist)
+7. [原生系统对话框与防重入崩溃规范（Native Dialogs & Anti-Panic）](#7-原生系统对话框与防重入崩溃规范native-dialogs--anti-panic)
+8. [性能与状态更新准则（Performance Checklist）](#8-性能与状态更新准则performance-checklist)
 
 ---
 
@@ -271,10 +272,80 @@ div()
 
 ---
 
-## 7. 性能与状态更新准则（Performance Checklist）
+## 7. 原生系统对话框与防重入崩溃规范（Native Dialogs & Anti-Panic）
+
+### 7.1 致命 Bug 复盘：`RefCell already borrowed` 闪退
+* **问题现象**：在点击按钮打开 Windows 资源管理器或文件选择器时，程序瞬间崩溃闪退：
+  ```text
+  thread 'main' panicked at gpui\src\app\async_context.rs:
+  RefCell already borrowed
+  error: process didn't exit successfully (exit code: 0xc0000409, STATUS_STACK_BUFFER_OVERRUN)
+  ```
+* **根本原因**：
+  在 GPUI 的 UI 事件处理闭包（如 `on_mouse_down`）中**同步调用** Windows 原生模态函数（如 `GetOpenFileNameW` 或 `IFileDialog::Show`）。
+  1. Win32 原生模态对话框会在当前函数调用栈内部启动独立的 Windows 内部消息循环（Modal Message Pump）；
+  2. 当用户在资源管理器中交互（移动鼠标、重绘、窗口聚焦）时，Windows 消息泵会向 GPUI 主窗口派发重绘/焦点消息；
+  3. GPUI 窗口过程收到消息后尝试重新获取 `cx`（`AppContext`）更新状态，但此时外层的点击事件闭包尚未退出（正在阻塞等待用户关闭对话框）；
+  4. 触发 Rust `RefCell` 运行时的多重可变借用检查失败，引发致命 Panic。
+
+### 7.2 黄金铁律 ⚠️
+> 🚫 **严禁在 GPUI UI 线程上同步打开任何系统级模态对话框！**
+> 无论是文件选择（`GetOpenFileName`）、文件夹选择（`SHBrowseForFolder`）还是系统消息框（`MessageBox`），必须通过**后台异步线程（Worker Thread）解耦执行**。
+
+### 7.3 最佳实践与代码范式：`rfd::AsyncFileDialog` + `cx.spawn`
+
+在 `Cargo.toml` 中引入 `rfd = "0.15"`，采用标准的异步调度模式：
+
+```rust
+/// 示例：异步浏览并选择 .exe 文件，安全更新应用状态
+fn browse_exe_app(&mut self, cx: &mut gpui::Context<AppFrame>) {
+    let is_zh = flyclip_ui::Language::from_u8(self.settings.language)
+        .is_chinese(flyclip_core::system_is_chinese());
+
+    let title = if is_zh {
+        "选择要排除的应用程序 (.exe)"
+    } else {
+        "Select Application to Exclude (.exe)"
+    };
+
+    // 1. 创建异步对话框 Future（rfd 会在独立的后台 Worker 线程中运行 Windows COM 模态窗口）
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .add_filter("Executable (*.exe)", &["exe"])
+        .pick_file();
+
+    // 2. 降级为弱引用，避免闭包捕获强引用导致内存泄漏或循环引用
+    let weak = cx.entity().downgrade();
+
+    // 3. 使用 GPUI cx.spawn 异步调度等待，主 UI 渲染线程 0 阻塞、无消息循环重入
+    cx.spawn(async move |_this, cx| {
+        if let Some(file) = dialog.await {
+            let path = file.path();
+            if let Some(file_name) = path.file_name().and_then(|f| f.to_str()) {
+                let exe_name = file_name.to_ascii_lowercase();
+                // 4. 用户选完文件后，安全调度回主线程更新 UI 与业务模型
+                let _ = weak.update(cx, |frame, cx| {
+                    frame.add_excluded_app(exe_name, cx);
+                });
+            }
+        }
+    })
+    .detach();
+}
+```
+
+### 7.4 为什么优于直接调用 GPUI 内置的 `cx.prompt_for_paths`？
+1. **更细粒度的过滤器定制**：`rfd` 支持精确定义扩展名过滤标签（如 `Executable (*.exe)`）与对话框自定义标题；
+2. **跨 GPUI 版本高稳定性**：作为专用的 Rust 跨平台文件对话框库，不受 `gpui-ce` 内部 API 变更或版本差异的影响；
+3. **零主线程心智负担**：自动管理 Windows STA 线程模型与 COM 生命周期，天然免疫 `RefCell` 重入。
+
+---
+
+## 8. 性能与状态更新准则（Performance Checklist）
 
 | 检查项 | 规范准则 | 违反后果 |
 | :--- | :--- | :--- |
+| **原生对话框** | 必须使用 `rfd::AsyncFileDialog` + `cx.spawn` 异步调度 | 同步调用导致 `RefCell already borrowed` 致命崩溃 |
 | **重绘触发** | 仅在 UI 数据实质变更时调用 `cx.notify()` | 造成全窗口高频无效重绘，增加 GPU/CPU 占用 |
 | **事件订阅** | 细粒度使用 `EventEmitter` + `cx.subscribe` | `cx.observe` 易被内部定时器/光标闪烁唤醒引发雪崩 |
 | **闭包捕获** | 尽量捕获轻量类型（如 `usize`, `SharedString`），避免捕获整个 View | 增加闭包内存开销及所有权生命周期管理复杂度 |
@@ -283,4 +354,4 @@ div()
 
 ---
 
-> 💡 **总结**：GPUI 是一个极致高效的原生 UI 框架，遵循**「顶层浮层走 Overlay 通道、状态通信走 EventEmitter、交互动画走纯内存状态」**的三大核心原则，即可打造出坚如磐石、丝滑流畅的现代桌面应用。
+> 💡 **总结**：GPUI 是一个极致高效的原生 UI 框架，遵循**「顶层浮层走 Overlay 通道、状态通信走 EventEmitter、交互动画走纯内存状态、系统模态走后台异步 Future」**的四大核心原则，即可打造出坚如磐石、丝滑流畅的现代桌面应用。
