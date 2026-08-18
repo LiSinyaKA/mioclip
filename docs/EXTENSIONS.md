@@ -1,254 +1,394 @@
-# FlyClip 扩展规范与开发指南 (Extension Specification)
+# FlyClip 扩展开发规范与参考手册 (Extension Developer Guide)
 
-本文档定义了 FlyClip 的扩展生态规范、动作类型分类准则以及跨平台开发最佳实践。
-
----
-
-## 🌟 核心设计准则与动作选型优先级
-
-为了保证 FlyClip 扩展生态的**跨平台一致性（Windows / macOS / Linux）**、**极致轻量（常驻内存 < 15MB）** 与 **零外部重型依赖**，FlyClip 制定了严格的动作选型优先级：
-
-| 动作类型 | 优先级 | 跨平台属性 | 适用场景与规范要求 |
-| :--- | :--- | :--- | :--- |
-| **URL 动作 (`url`)** | 🥇 **推荐首选** | 🌐 全平台通用 | 搜索引擎、在线翻译、网页跳转、Web API 检索 |
-| **JavaScript (`javascript`)** | 🥇 **推荐首选** | 🌐 全平台通用 | **全功能通用业务逻辑**。基于纯嵌入式 QuickJS，支持调用本地命令 (`flyclip.run`) 与网络请求 (`flyclip.fetch`) |
-| **模拟按键 (`key combo`)** | 🥈 **次选** | 🌐 平台通用 | 快捷键触发（如 `ctrl c`、`ctrl v`） |
-| **PowerShell (`.ps1` / `shell script`)** | ⚠️ **不推荐作为首选** | 🪟 **[Windows 专属]** | **仅当必须调用 Windows .NET / Win32 特有 API 时作为逃生通道使用** |
-| **POSIX Shell (`.sh` / Bash)** | ⚠️ **不推荐作为首选** | 🍎 **[macOS / Linux 专属]** | 仅用于 POSIX 特有脚本，不具备跨平台通用性 |
-
-> ### 🛑 为什么强烈不推荐使用 `.ps1` 或 `.sh`？
-> 1. **破坏跨平台能力**：`.ps1` 在 macOS/Linux 上默认无法运行，`.sh` 在 Windows 上需要额外环境。
-> 2. **JavaScript 已天然具备本地命令调用能力**：通过 `flyclip.run("cmd", ["args"])`，可以在 JS 内部跨平台派生子进程，由 Rust 底层统一调度，写一次即可全平台通用！
-> 3. **零笨重依赖**：FlyClip 内置轻量 QuickJS，**绝对不依赖 WebView2 (150MB+ 内存) 或外部 Node.js**，亚毫秒冷启动。
+本文档是 FlyClip 扩展生态的完整规范与开发参考手册，详细说明扩展的清单格式、支持的动作类型、JavaScript 运行时 API、多维配置选项（Options）、前置条件与分发协议。
 
 ---
 
-## 🛠️ 核心开发实战示例
+## 目录
+1. [扩展架构与文件规范](#1-扩展架构与文件规范)
+2. [扩展清单元数据 (Manifest Schema)](#2-扩展清单元数据-manifest-schema)
+3. [支持的动作类型 (Action Types)](#3-支持的动作类型-action-types)
+4. [JavaScript 宿主 API 参考 (Host & Runtime APIs)](#4-javascript-宿主-api-参考-host--runtime-apis)
+5. [多维配置选项系统 (Options)](#5-多维配置选项系统-options)
+6. [前置条件与正则匹配 (Requirements & Regex)](#6-前置条件与正则匹配-requirements--regex)
+7. [动作执行后处理 (After Actions)](#7-动作执行后处理-after-actions)
+8. [实战开发范例](#8-实战开发范例)
+9. [扩展分发与 `flyclip://` 协议](#9-扩展分发与-flyclip-协议)
 
-### 示例 1：全平台通用 URL 搜索扩展
+---
 
+## 1. 扩展架构与文件规范
+
+FlyClip 原生兼容多种扩展组织形式，开发者可根据实际需求选择最便捷的方式：
+
+### 1.1 目录型扩展包（推荐）
+适用于包含多个文件、图标或复杂 JS 脚本的扩展：
+```
+MyExtension.flyclipext/ (或 MyExtension.popclipext/)
+├── Config.yaml          # 核心清单文件（也支持 Config.json / extension.yaml）
+├── icon.svg             # 扩展自定义图标
+└── script.js            # 外置 JavaScript 脚本（可选）
+```
+
+### 1.2 单文件 Snippet（免打包快捷分享）
+以 `# flyclip` 或 `# popclip` 开头的 YAML 代码段，复制后或通过协议调用可直接识别并安装：
 ```yaml
+# flyclip
 name: 百度搜索
-identifier: com.flyclip.extension.baidu-search
-description: 在百度中搜索选中文本
-icon: iconify:simple-icons:baidu
+icon: 🔍
 actions:
   - title: 百度
     url: https://www.baidu.com/s?wd=***
     requirements: [text]
 ```
 
+### 1.3 扩展安装目录
+FlyClip 在启动时会自动扫描并加载用户扩展目录：
+* **Windows**：`%APPDATA%\flyclip\extensions\` (通常为 `C:\Users\<User>\AppData\Roaming\flyclip\extensions\`)
+* **macOS / Linux**：`~/.config/flyclip/extensions/`
+
 ---
 
-### 示例 2：纯 JavaScript 文本处理扩展（跨平台标准）
+## 2. 扩展清单元数据 (Manifest Schema)
 
+清单根对象（Top-Level）支持声明以下核心元数据字段：
+
+| 字段 | 类型 | 必填 | 说明 |
+| :--- | :--- | :---: | :--- |
+| `name` | `string` | ✅ | 扩展显示名称（如 `Google 翻译`） |
+| `identifier` | `string` | 推荐 | 扩展唯一标识符（反向域名规范，如 `com.flyclip.extension.translate`），用于配置持久化与在线更新 |
+| `description` | `string` | 否 | 扩展的功能描述，在设置页信息弹窗中展示 |
+| `icon` | `string` | 否 | 扩展图标。支持纯文本（如 `Aa`, `🔍`）、SVG 路径、或 Iconify 格式（如 `iconify:simple-icons:github`） |
+| `version` | `string \| number` | 否 | 扩展版本号（如 `1.0.2`） |
+| `platforms` | `list<string>` | 否 | 支持的操作系统平台限制（如 `[windows]` 或 `[macos, linux]`）。未声明则默认全平台激活 |
+| `options` | `list<Option>` | 否 | 扩展声明的用户可配置参数列表（见第 5 节） |
+| `actions` | `list<Action>` | ✅ | 扩展所包含的操作动作列表 |
+
+---
+
+## 3. 支持的动作类型 (Action Types)
+
+在 `actions` 列表中，每个动作支持以下类型之一：
+
+### 3.1 URL 动作 (`url`)
+用于打开网页、调用在线搜索引擎或触发第三方应用的 URL Scheme。
+* **支持的占位符**：
+  * `***` 或 `{query}`：当前选中的文本（自动进行 URL 编码）。
+  * `{url}`：选中的 URL 地址。
+* **示例**：
+  ```yaml
+  actions:
+    - title: GitHub 搜索
+      url: https://github.com/search?q=***
+      requirements: [text]
+  ```
+
+### 3.2 JavaScript 动作 (`javascript`)
+FlyClip 内置极速轻量 QuickJS 引擎，亚毫秒级冷启动，支持现代 ES6+ 语法及 `async/await` 异步调用。
+* **支持内联脚本或外置脚本文件**：
+  ```yaml
+  actions:
+    - title: 转换为大写
+      javascript: |
+        return flyclip.input.text.toUpperCase();
+      requirements: [text]
+      after: paste-result
+  ```
+  或者引用外置脚本：
+  ```yaml
+  actions:
+    - title: 数据处理
+      script file: script.js
+      requirements: [text]
+  ```
+
+### 3.3 快捷键动作 (`key combo`)
+用于模拟物理按键序列。
+* **语法**：修饰键加字符，支持 `ctrl`, `alt`, `shift`, `command`（自动映射）。
+* **示例**：
+  ```yaml
+  actions:
+    - title: 查找
+      key combo: ctrl f
+  ```
+
+### 3.4 Shell 脚本动作 (`shell script`)
+用于调用系统原生脚本解释器（Windows PowerShell / POSIX Bash）。建议仅在必须直接调用平台底层特定 API 时作为逃生通道使用。
+* **示例**：
+  ```yaml
+  actions:
+    - title: 系统信息 (PowerShell)
+      platforms: [windows]
+      shell script: |
+        Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+      after: paste-result
+  ```
+
+---
+
+## 4. JavaScript 宿主 API 参考 (Host & Runtime APIs)
+
+在 JavaScript 动作中，系统注入了全局 `flyclip` 命名空间及常用的内置辅助函数：
+
+### 4.1 输入与选项 (`flyclip.*`)
+
+| API 属性/方法 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `flyclip.input.text` | `string` | 当前选中文本（经过正则收窄后的文本） |
+| `flyclip.input.fullText` | `string` | 原始未收窄的完整选中文本 |
+| `flyclip.options.<id>` | `string \| boolean` | 获取用户在设置界面配置的对应选项值 |
+| `flyclip.readClipboard()` | `function(): string` | 读取系统剪贴板当前纯文本内容 |
+| `flyclip.copy(text)` | `function(text: string)` | 将文本写入系统剪贴板 |
+| `flyclip.paste(text?)` | `function(text?: string)` | 写入剪贴板并模拟粘贴快捷键输出到焦点光标处 |
+| `flyclip.openUrl(url)` | `function(url: string)` | 调用系统默认浏览器打开指定 URL |
+| `flyclip.pressKey(combo)` | `function(combo: string)` | 模拟硬件按键（如 `flyclip.pressKey("ctrl c")`） |
+| `flyclip.showText(text)` | `function(text: string)` | 在悬浮条上方弹出临时提示文本气泡 |
+
+### 4.2 外部进程与网络请求
+
+#### `flyclip.run(command, args)`
+派生并同步执行本地命令行子进程，返回运行结果：
+```javascript
+const res = flyclip.run("git", ["status", "--short"]);
+// res 对象结构: { stdout: string, stderr: string, code: number }
+if (res.code === 0) {
+  return res.stdout.trim() || "Worktree clean";
+}
+```
+
+#### `flyclip.fetch(url, options)`
+异步发起 HTTP/HTTPS 网络请求（底层基于高性能 Rust Reqwest 封装）：
+```javascript
+const response = await flyclip.fetch("https://api.example.com/v1/translate", {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    "Authorization": `Bearer ${flyclip.options.api_key}`
+  },
+  body: JSON.stringify({ q: flyclip.input.text })
+});
+
+// response 对象提供: .ok (boolean), .status (number), .text() (async), .json() (async)
+if (response.ok) {
+  const data = await response.json();
+  return data.translated_text;
+}
+```
+
+### 4.3 标准内置全局函数（直接调用）
+
+| 函数 | 用法示例 | 说明 |
+| :--- | :--- | :--- |
+| `sleep(ms)` / `wait(ms)` | `await sleep(200);` | 异步等待指定毫秒数 |
+| `btoa(str)` | `const b64 = btoa("hello");` | Base64 编码 |
+| `atob(b64)` | `const str = atob("aGVsbG8=");` | Base64 解码 |
+| `JSON.parse` / `JSON.stringify` | `JSON.stringify(obj)` | 标准 JSON 序列化与反序列化 |
+| `console.log(...)` | `console.log("debug info")` | 输出日志到开发控制台 |
+
+---
+
+## 5. 多维配置选项系统 (Options)
+
+扩展可通过声明 `options` 字段，在 FlyClip 设置界面自动生成可视化的配置面板：
+
+### 5.1 支持的字段类型
+
+| 类型声明 (`type`) | UI 渲染样式 | 说明 |
+| :--- | :--- | :--- |
+| `string` | 单行输入框 | 用于配置普通文本（如端口号、用户名、域名） |
+| `text` | 多行文本框 | 用于配置较长的文本模板或多行规则 |
+| `secret` | 密码掩码输入框 (`•••••`) | **用于 API Key、Token 等敏感凭据**。前端自动掩码渲染，日志自动脱敏防泄露 |
+| `multiple` | 下拉选择单选框 | 提供枚举选择列表，需配合 `values` 与 `value labels` |
+| `boolean` | 开关切换器 (Toggle) | 布尔值开关，值为 `true` 或 `false` |
+
+### 5.2 配置项定义语法示例
 ```yaml
-name: 驼峰命名风格转换
-identifier: com.flyclip.extension.camel-case
-description: 将下划线或空格文本转换为 camelCase
+options:
+  - identifier: api_key
+    label: API 密钥
+    type: secret
+    description: 你的服务访问凭证
+
+  - identifier: model
+    label: 选择模型
+    type: multiple
+    values: [gpt-4o-mini, gpt-4o, claude-3-5-sonnet]
+    value labels: [GPT-4o Mini (快速), GPT-4o (全能), Claude 3.5 Sonnet]
+    default value: gpt-4o-mini
+
+  - identifier: auto_copy
+    label: 自动复制翻译结果
+    type: boolean
+    default value: true
+```
+
+---
+
+## 6. 前置条件与正则匹配 (Requirements & Regex)
+
+FlyClip 仅在满足特定条件时才会激活并显示动作，避免干扰用户正常操作。
+
+### 6.1 `requirements` 条件列表
+* `text`：当选中文本非空时匹配（默认缺省值）。
+* `url`：当选中文本为有效 URL 格式时匹配。
+* `email`：当选中文本为有效电子邮箱时匹配。
+* `path`：当选中文本为本地存在的文件/目录路径时匹配。
+* `cut` / `copy` / `paste`：基于当前目标应用的剪贴板操作支持情况匹配。
+
+### 6.2 正则收窄 (`regex`)
+可使用正则表达式提取选中文本中的特定模式，`flyclip.input.text` 会自动收窄为匹配捕获到的文本：
+```yaml
+actions:
+  - title: 打开 IP 详情
+    regex: '\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b'
+    url: https://ipinfo.io/***
+```
+
+### 6.3 应用程序过滤 (`required apps` / `excluded apps`)
+可限定动作仅在某些特定进程激活或排除：
+```yaml
+required apps: [code.exe, WindowsTerminal.exe] # 仅在 VS Code 和终端激活
+excluded apps: [notepad.exe]                   # 在记事本中忽略
+```
+
+---
+
+## 7. 动作执行后处理 (After Actions)
+
+动作执行完成后，可通过 `after` 字段指定对返回值的后置处理行为：
+
+| `after` 选项 | 行为说明 |
+| :--- | :--- |
+| `paste-result` | 将动作返回的字符串写入剪贴板，并自动模拟粘贴替换当前选中文本 |
+| `copy-result` | 将动作返回的字符串静默复制到系统剪贴板 |
+| `show-result` | 在悬浮条上方以文本气泡形式展示返回值（约 2 秒后自动消失） |
+| `preview-result` | 打开独立的预览弹窗展示较长或富文本格式的内容 |
+| `none` (默认) | 不做任何后续自动处理（由脚本内部自行决定） |
+
+---
+
+## 8. 实战开发范例
+
+### 示例 1：中英文驼峰与下划线转换 (纯 JavaScript)
+```yaml
+name: 命名风格转换
+identifier: com.flyclip.extension.naming-style
 icon: Aa
 actions:
-  - title: 转换为驼峰
+  - title: 转换为 camelCase
     javascript: |
       const text = flyclip.input.text.trim();
       return text.replace(/[-_\s]+(.)?/g, (_, c) => c ? c.toUpperCase() : "");
+    requirements: [text]
+    after: paste-result
+
+  - title: 转换为 snake_case
+    javascript: |
+      const text = flyclip.input.text.trim();
+      return text.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().replace(/[-\s]+/g, "_");
     requirements: [text]
     after: paste-result
 ```
 
 ---
 
-### 示例 3：JavaScript 跨平台调用本地 CLI 命令 (`flyclip.run`)
+### 示例 2：大模型润色助手 (带 Secret API Key 与 Model 选项)
+```yaml
+name: AI 文本润色
+identifier: com.flyclip.extension.ai-polish
+icon: 🤖
+description: 调用大语言模型 API 润色并修正选中的英文或中文文本
+options:
+  - identifier: api_key
+    label: OpenAI API Key
+    type: secret
+  - identifier: model
+    label: 选择模型
+    type: multiple
+    values: [gpt-4o-mini, gpt-4o]
+    value labels: [GPT-4o Mini, GPT-4o]
+    default value: gpt-4o-mini
 
-> 💡 **最佳实践**：无需编写平台专用的 `.ps1` 或 `.sh`，直接在 JS 中调用跨平台命令行工具。
+actions:
+  - title: AI 润色
+    javascript: |
+      const apiKey = flyclip.options.api_key;
+      if (!apiKey) {
+        flyclip.showText("请先在设置中填写 API Key");
+        return;
+      }
+      
+      const model = flyclip.options.model || "gpt-4o-mini";
+      const text = flyclip.input.text;
 
+      const res = await flyclip.fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({
+          model: model,
+          messages: [
+            { role: "system", content: "You are a professional writing assistant. Polish and improve the user's text while preserving the original meaning." },
+            { role: "user", content: text }
+          ]
+        })
+      });
+
+      if (!res.ok) {
+        flyclip.showText(`API 错误 (${res.status})`);
+        return;
+      }
+
+      const data = await res.json();
+      return data.choices[0].message.content.trim();
+    requirements: [text]
+    after: paste-result
+```
+
+---
+
+### 示例 3：本地 Git 状态与分支检测 (CLI 调用)
 ```yaml
 name: Git 状态速览
 identifier: com.flyclip.extension.git-status
-icon: iconify:simple-icons:git
+icon: 🌿
 actions:
   - title: Git 状态
     javascript: |
-      // 调用本地 git 命令行工具 (Rust 跨平台派生子进程)
-      const res = flyclip.run("git", ["status", "--short"]);
-      if (res.code !== 0) {
-        return `Git 错误: ${res.stderr}`;
+      const branchRes = flyclip.run("git", ["branch", "--show-current"]);
+      if (branchRes.code !== 0) {
+        return "当前目录非 Git 仓库";
       }
-      return res.stdout.trim() || "工作区干净";
+      const branch = branchRes.stdout.trim();
+      const statusRes = flyclip.run("git", ["status", "--short"]);
+      const diffCount = statusRes.stdout.trim().split("\n").filter(Boolean).length;
+      return `分支: ${branch} (${diffCount} 个修改文件)`;
     requirements: [text]
     after: show-result
 ```
 
 ---
 
-### 示例 4：调用本地/远程 HTTP 服务（以 Pot Desktop 与 STranslate 为例）
+## 9. 扩展分发与 `flyclip://` 协议
 
-```yaml
-name: Pot 划词翻译
-identifier: com.flyclip.extension.pot-desktop
-icon: Pot
-options:
-  - identifier: port
-    label: Pot 本地服务端口
-    type: string
-    default value: "60828"
-actions:
-  - title: Pot 翻译
-    javascript: |
-      const text = flyclip.input.text.trim();
-      const port = flyclip.options.port || "60828";
-      // 发送本地 HTTP 请求到 Pot Desktop API
-      await flyclip.fetch(`http://127.0.0.1:${port}/api/translate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text })
-      });
-    requirements: [text]
-```
+FlyClip 内置注册了系统级自定义协议 `flyclip://`，支持用户在网页、文档中一键点击安装扩展：
 
----
-
-### 示例 5：平台标记与 WebDAV 跨设备同步友好规范（STranslate 示例）
-
-> 💡 **WebDAV 同步哲学**：
-> 当用户在 Windows 上配置了仅支持 Windows 的专属扩展（如 STranslate），通过 WebDAV / 网盘将配置同步至 macOS / Linux 时：
-> - **允许无损安装并保留所有用户配置与插件文件**（不会报错阻断同步流程）。
-> - 运行引擎根据 `platforms: [windows]` 发现当前不在目标平台时，**自动在 UI 中置灰并静默禁用该动作**。
-> - 一旦配置同步回 Windows 设备，自动无缝恢复可用！
-
-```yaml
-name: STranslate 翻译
-identifier: com.flyclip.extension.stranslate
-icon: ST
-platforms: [windows] # 标记仅在 Windows 下激活，多端同步自动静默适配
-options:
-  - identifier: port
-    label: HTTP 端口
-    type: string
-    default value: "50020"
-actions:
-  - title: STranslate
-    javascript: |
-      const text = flyclip.input.text.trim();
-      const port = flyclip.options.port || "50020";
-      await flyclip.fetch(`http://127.0.0.1:${port}/text?content=${encodeURIComponent(text)}`);
-    requirements: [text]
-```
-
----
-
-### 示例 5：带多维 Options 参数配置的跨平台 JS 扩展
-
-```yaml
-name: Base64 编解码
-identifier: com.flyclip.extension.base64-tool
-icon: B64
-options:
-  - identifier: mode
-    label: 默认操作模式
-    type: multiple
-    values: [encode, decode]
-    value labels: [编码 (Encode), 解码 (Decode)]
-    default value: encode
-  - identifier: url_safe
-    label: URL 安全替换 (- 与 _)
-    type: boolean
-    default value: false
-
-actions:
-  - title: Base64 处理
-    javascript: |
-      const text = flyclip.input.text;
-      const mode = flyclip.options.mode;
-      const urlSafe = flyclip.options.url_safe === true || flyclip.options.url_safe === "1";
-
-      if (mode === "encode") {
-        let b64 = btoa(unescape(encodeURIComponent(text)));
-        if (urlSafe) b64 = b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-        return b64;
-      } else {
-        let raw = text;
-        if (urlSafe) raw = raw.replace(/-/g, "+").replace(/_/g, "/");
-        return decodeURIComponent(escape(atob(raw)));
-      }
-    requirements: [text]
-    after: paste-result
-```
-
----
-
-### 示例 6：平台专属 PowerShell 脚本（⚠️ 仅限 Windows 逃生通道）
-
-> ⚠️ 仅当需要直接调用 Windows 原生 .NET 类库（如 `[System.Security.Cryptography]`）且无法通过通用 JS / CLI 实现时使用。必须声明 `platforms: [windows]`。
-
-```yaml
-name: Windows 原生哈希计算
-identifier: com.flyclip.extension.win-hash
-platforms: [windows] # 明确限制仅在 Windows 平台加载
-actions:
-  - title: SHA256 (PowerShell)
-    shell script: |
-      $bytes = [System.Text.Encoding]::UTF8.GetBytes($env:FLYCLIP_TEXT)
-      $sha = [System.Security.Cryptography.SHA256]::Create().ComputeHash($bytes)
-      Write-Host -NoNewline ([BitConverter]::ToString($sha).Replace('-','').ToLower())
-    requirements: [text]
-    after: paste-result
-```
-
----
-
-## 📌 Host API 与标准内置函数速查表
-
-### 1. FlyClip 宿主特权能力 (`flyclip.*`)
-
-| API | 类型 | 说明 |
-| :--- | :--- | :--- |
-| `flyclip.input.text` | `String` | 当前选中的文本字符串（经过正则/规则收窄） |
-| `flyclip.input.fullText` | `String` | 原始完整选中文本 |
-| `flyclip.options.<id>` | `String \| Boolean` | 读取在设置中配置的参数选项值（布尔选项为 `true`/`false`，字符串/单选为 `String`） |
-| `flyclip.readClipboard()` | `Function` | 读取当前系统剪贴板纯文本内容 |
-| `flyclip.copy(text)` / `copyText(text)` | `Function` | 将指定文本写入系统剪贴板 |
-| `flyclip.paste(text?)` / `pasteText(text?)` | `Function` | 写入剪贴板并模拟 Ctrl+V 粘贴到焦点光标处 |
-| `flyclip.openUrl(url)` | `Function` | 使用默认浏览器打开指定 URL |
-| `flyclip.pressKey(combo)` | `Function` | 硬件级模拟键盘快捷键（如 `"ctrl c"`） |
-| `flyclip.showText(text)` | `Function` | 在 FlyClip 悬浮栏上展示提示字符串 |
-| `flyclip.run(command, args)` | `Function` | 调用本地外部命令行程序，返回 `{ stdout, stderr, code }` |
-| `flyclip.fetch(url, options)` | `Async Function` | 原生 HTTP 网络请求，返回包含 `.ok`, `.status`, `.text()`, `.json()` 的响应对象 |
-
-### 2. 标准内置全局函数（直接裸调用，无需前缀）
-
-| 全局函数 | 示例 | 说明 |
-| :--- | :--- | :--- |
-| `sleep(ms)` / `wait(ms)` | `await sleep(100);` | 异步延时等待指定毫秒数 |
-| `btoa(str)` | `btoa("hello")` | 标准 Base64 编码 |
-| `atob(b64)` | `atob("aGVsbG8=")` | 标准 Base64 解码 |
-| `JSON.parse` / `stringify` | `JSON.parse(str)` | 标准 JSON 序列化与解析 |
-| `console.log` / `print` | `console.log("val")` | 调试日志输出 |
-
----
-
-## 🔗 URL Scheme (`flyclip://`) 一键安装与在线更新规范
-
-为了免去用户手动复制保存配置文件的繁琐步骤，并支持后续版本检测与无感自动更新，FlyClip 注册了系统级自定义协议 `flyclip://`：
-
-### 1. 远程在线 URL 安装（自动绑定更新源）
-
+### 9.1 远程 URL 一键安装（自动绑定在线更新源）
 ```
 flyclip://install-extension?url=<ENCODED_URL>&id=<EXT_ID>&name=<EXT_NAME>
 ```
+* **参数说明**：
+  * `url`：远程 `.zip` 扩展包或 `Config.yaml` 的直链地址。
+  * `id`：扩展唯一标识符（如 `com.flyclip.extension.translator`）。
+  * `name`：扩展显示名称。
+* **行为**：客户端下载注册扩展后，将 `url` 记录为该扩展的更新源。用户在扩展面板点击 `🔄` 更新按钮时，客户端会自动拉取最新版本进行无感平滑升级。
 
-- **参数**：
-  - `url`：远程 `.flyclipextz` 压缩包或 `Config.yaml` 地址（如 `https://flyclip-app.github.io/downloads/extensions/GoogleTranslate.flyclipextz`）。
-  - `id`：扩展唯一标识符（如 `com.flyclip.extension.google-translate`）。
-  - `name`：扩展显示名称。
-- **行为**：FlyClip 客户端在后台下载并解压注册扩展，同时在 `settings.json` 中将该 `url` 记录为该扩展的 `update_source`。后续在偏好设置中点击「检查更新」时，客户端会自动对比远程最新版本并支持一键升级！
-
-### 2. 内联代码 Snippet 直接载入
-
+### 9.2 内联 Snippet 直接安装
 ```
 flyclip://install-extension?name=<NAME>&data=<ENCODED_YAML_SNIPPET>
 ```
-
-- **参数**：
-  - `data`：经过 URL Percent-Encoding 编码的以 `# flyclip` 开头的完整 YAML / JSON 配置内容。
-- **行为**：客户端接收到协议呼起后直接在内存中解析并写入用户扩展目录，无需经过系统剪贴板或下载文件。
+* **参数说明**：
+  * `data`：经过 URL 编码的完整 YAML 扩展配置文本。
+* **行为**：客户端接收到协议后直接在内存中解析并写入用户扩展目录，提示用户安装成功。

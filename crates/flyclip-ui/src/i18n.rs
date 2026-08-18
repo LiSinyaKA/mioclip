@@ -99,11 +99,17 @@ impl I18n {
     pub fn delete(&self) -> &'static str {
         self.t("删除", "Delete")
     }
+    pub fn delete_extension(&self) -> &'static str {
+        self.t("删除扩展", "Delete Extension")
+    }
     pub fn install(&self) -> &'static str {
         self.t("安装", "Install")
     }
     pub fn update(&self) -> &'static str {
         self.t("检查更新", "Check Update")
+    }
+    pub fn update_extension(&self) -> &'static str {
+        self.t("更新扩展", "Update Extension")
     }
     pub fn uninstall(&self) -> &'static str {
         self.t("卸载", "Uninstall")
@@ -397,5 +403,10 @@ impl I18n {
                 name
             )
         }
+    }
+
+    // Drag and drop
+    pub fn drag_to_reorder(&self) -> &'static str {
+        self.t("拖动排序", "Drag to reorder")
     }
 }
