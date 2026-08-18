@@ -149,6 +149,14 @@ pub fn build(cx: &mut App, settings: Settings, shared: Arc<Shared>) -> anyhow::R
     let tray = Tray::create(settings.auto_trigger)?;
     let beacon = crate::single::Beacon::create(raise)?;
     let hotkey = register_hotkey(&settings.hotkey);
+
+    let is_zh = match flyclip_ui::Language::from_u8(settings.language) {
+        flyclip_ui::Language::System => flyclip_core::system_is_chinese(),
+        flyclip_ui::Language::Zh => true,
+        flyclip_ui::Language::En => false,
+    };
+    flyclip_ext::set_preferred_language(if is_zh { "zh" } else { "en" });
+
     let (extensions, actions) = load_all(&settings);
     let options = flatten_options(&extensions, &settings.extension_options);
 
@@ -452,7 +460,7 @@ impl AppFrame {
         // Every callback re-enters through the frame's entity, so the window
         // can be rebuilt at any time without the wiring changing.
         let weak = cx.entity().downgrade();
-        let view = cx.new(|_| {
+        let view = cx.new(|cx| {
             SettingsView::new(
                 env!("CARGO_PKG_VERSION"),
                 SettingsCallbacks {
@@ -509,12 +517,33 @@ impl AppFrame {
                             let _ = weak.update(cx, |frame, cx| frame.update_extension(index, cx));
                         }
                     }),
+                    set_theme: Box::new({
+                        let weak = weak.clone();
+                        move |mode, cx: &mut App| {
+                            let _ = weak.update(cx, |frame, cx| frame.set_theme(mode, cx));
+                        }
+                    }),
+                    set_language: Box::new({
+                        let weak = weak.clone();
+                        move |lang, cx: &mut App| {
+                            let _ = weak.update(cx, |frame, cx| frame.set_language(lang, cx));
+                        }
+                    }),
+                    set_bar_offset: Box::new({
+                        let weak = weak.clone();
+                        move |offset, cx: &mut App| {
+                            let _ = weak.update(cx, |frame, cx| frame.set_bar_offset(offset, cx));
+                        }
+                    }),
                 },
+                flyclip_core::system_is_dark(),
+                flyclip_core::system_is_chinese(),
+                cx,
             )
         });
         view.update(cx, |view, cx| self.publish(view, cx));
 
-        let bounds = gpui::Bounds::centered(None, gpui::size(gpui::px(860.0), gpui::px(560.0)), cx);
+        let bounds = gpui::Bounds::centered(None, gpui::size(gpui::px(920.0), gpui::px(640.0)), cx);
         let handle = match cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -652,17 +681,18 @@ impl AppFrame {
                         frame.reload_actions();
 
                         if let Some(handle) = frame.settings_window.as_ref() {
+                            let i18n = flyclip_ui::I18n::new(
+                                flyclip_ui::Language::from_u8(frame.settings.language),
+                                flyclip_core::system_is_chinese(),
+                            );
                             let banner = if success {
                                 flyclip_ui::Banner {
-                                    message: format!("扩展【{}】已成功安装并启用！", ext_name),
+                                    message: i18n.banner_installed(&ext_name),
                                     is_error: false,
                                 }
                             } else {
                                 flyclip_ui::Banner {
-                                    message: format!(
-                                        "扩展【{}】安装失败，请检查网络连接或扩展源。",
-                                        ext_name
-                                    ),
+                                    message: i18n.banner_install_network_failed(&ext_name),
                                     is_error: true,
                                 }
                             };
@@ -707,17 +737,18 @@ impl AppFrame {
             cx.defer(move |cx| {
                 let _ = weak.update(cx, |frame, cx| {
                     if let Some(handle) = frame.settings_window.as_ref() {
+                        let i18n = flyclip_ui::I18n::new(
+                            flyclip_ui::Language::from_u8(frame.settings.language),
+                            flyclip_core::system_is_chinese(),
+                        );
                         let banner = if install_success {
                             flyclip_ui::Banner {
-                                message: format!("扩展【{}】已成功安装并启用！", ext_name),
+                                message: i18n.banner_installed(&ext_name),
                                 is_error: false,
                             }
                         } else {
                             flyclip_ui::Banner {
-                                message: format!(
-                                    "扩展【{}】安装失败，请检查文件写入权限。",
-                                    ext_name
-                                ),
+                                message: i18n.banner_install_io_failed(&ext_name),
                                 is_error: true,
                             }
                         };
@@ -831,17 +862,18 @@ impl AppFrame {
         cx.defer(move |cx| {
             let _ = weak.update(cx, |frame, cx| {
                 if let Some(handle) = frame.settings_window.as_ref() {
+                    let i18n = flyclip_ui::I18n::new(
+                        flyclip_ui::Language::from_u8(frame.settings.language),
+                        flyclip_core::system_is_chinese(),
+                    );
                     let banner = if deletion_ok {
                         flyclip_ui::Banner {
-                            message: format!("扩展【{}】已彻底卸载。", ext_name),
+                            message: i18n.banner_uninstalled(&ext_name),
                             is_error: false,
                         }
                     } else {
                         flyclip_ui::Banner {
-                            message: format!(
-                                "扩展【{}】卸载失败，文件可能被占用或无删除权限。",
-                                ext_name
-                            ),
+                            message: i18n.banner_uninstall_failed(&ext_name),
                             is_error: true,
                         }
                     };
@@ -994,13 +1026,50 @@ impl AppFrame {
             tracing::warn!("could not create {}: {e}", dir.display());
             return;
         }
-        if let Err(e) = flyclip_exec::open_path(&dir.to_string_lossy()) {
+        if let Err(e) = flyclip_exec::open_url(&dir.to_string_lossy()) {
             tracing::warn!("could not open {}: {e}", dir.display());
         }
     }
 
+    fn set_theme(&mut self, mode: flyclip_ui::ThemeMode, cx: &mut gpui::Context<AppFrame>) {
+        self.settings.theme = mode.as_u8();
+        self.refresh_settings_window(cx);
+        self.persist();
+    }
+
+    fn set_language(&mut self, lang: flyclip_ui::Language, cx: &mut gpui::Context<AppFrame>) {
+        self.settings.language = lang.as_u8();
+        let is_zh = match lang {
+            flyclip_ui::Language::System => flyclip_core::system_is_chinese(),
+            flyclip_ui::Language::Zh => true,
+            flyclip_ui::Language::En => false,
+        };
+        flyclip_ext::set_preferred_language(if is_zh { "zh" } else { "en" });
+
+        let (extensions, actions) = load_all(&self.settings);
+        self.extensions = extensions;
+        self.actions = Arc::new(actions);
+        self.options = Arc::new(flatten_options(
+            &self.extensions,
+            &self.settings.extension_options,
+        ));
+
+        self.refresh_settings_window(cx);
+        self.persist();
+    }
+
+    fn set_bar_offset(&mut self, offset: i32, cx: &mut gpui::Context<AppFrame>) {
+        self.settings.bar_offset = offset.clamp(-200, 200);
+        self.refresh_settings_window(cx);
+        self.persist();
+    }
+
     /// Push the whole of the current state into the settings view.
     fn publish(&self, view: &mut SettingsView, cx: &mut gpui::Context<SettingsView>) {
+        let sys_dark = flyclip_core::system_is_dark();
+        let sys_zh = flyclip_core::system_is_chinese();
+        let is_zh = flyclip_ui::Language::from_u8(self.settings.language).is_chinese(sys_zh);
+
         view.auto_trigger = self.settings.auto_trigger;
         view.clipboard_fallback = self.settings.clipboard_fallback;
         view.hold_trigger = self.settings.hold_trigger;
@@ -1009,11 +1078,20 @@ impl AppFrame {
         view.bar_offset = self.settings.bar_offset;
         view.hotkey_active = self._hotkey.is_some();
         view.action_count = self.actions.len();
+        view.set_theme_mode(
+            flyclip_ui::ThemeMode::from_u8(self.settings.theme),
+            sys_dark,
+            cx,
+        );
+        view.set_language(
+            flyclip_ui::Language::from_u8(self.settings.language),
+            sys_zh,
+            cx,
+        );
         view.extensions = self
             .extensions
             .iter()
-            .enumerate()
-            .map(|(_index, entry)| {
+            .map(|entry| {
                 let id = entry_id(entry);
                 let kind = if is_builtin(entry) {
                     flyclip_ui::ExtensionKind::Builtin
@@ -1026,7 +1104,7 @@ impl AppFrame {
                 };
 
                 let stored = self.settings.extension_options.get(&id);
-                let mut row = describe_row(entry, kind);
+                let mut row = describe_row(entry, kind, is_zh);
                 // Fill the current option values in place; describe_row alone
                 // cannot see the settings.
                 if row.options.is_empty() {
@@ -1041,6 +1119,8 @@ impl AppFrame {
                 row
             })
             .collect();
+        let active_ids: Vec<String> = self.extensions.iter().map(entry_id).collect();
+        view.prune_option_inputs(&active_ids);
         view.clipboard_stood_down = flyclip_core::capture::clipboard::stood_down();
         cx.notify();
     }
@@ -1124,6 +1204,24 @@ fn run_job(job: Job, modifiers: flyclip_ext::keycombo::Modifiers) {
         }
     };
 
+    tracing::info!(
+        action = %action.title,
+        matched_len = matched.len(),
+        "executing action"
+    );
+    tracing::trace!(
+        action = %action.title,
+        matched = %matched,
+        options = ?job.options,
+        "executing action with payload"
+    );
+
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+
     let invocation = flyclip_exec::Invocation {
         full_text: &full_text,
         matched: &matched,
@@ -1137,9 +1235,11 @@ fn run_job(job: Job, modifiers: flyclip_ext::keycombo::Modifiers) {
         process: &job.process,
     };
     match flyclip_exec::run(action, &invocation) {
-        Ok(flyclip_exec::Effect::None) => {}
-        Ok(effect) => tracing::info!(?effect, "result windows are not built yet"),
-        Err(e) => tracing::warn!("{}: {e}", action.title),
+        Ok(flyclip_exec::Effect::None) => {
+            tracing::info!(action = %action.title, "action completed successfully");
+        }
+        Ok(effect) => tracing::info!(action = %action.title, ?effect, "action returned effect"),
+        Err(e) => tracing::error!(action = %action.title, error = %e, "action execution failed"),
     }
 }
 
@@ -1179,20 +1279,48 @@ fn guess_icon(action: &CompiledAction) -> Option<Icon> {
 fn describe_row(
     entry: &ExtensionEntry,
     kind: flyclip_ui::ExtensionKind,
+    is_zh: bool,
 ) -> flyclip_ui::ExtensionRow {
-    let detail = match &entry.state {
-        flyclip_ext::registry::ExtensionState::Failed => {
-            entry.error.clone().unwrap_or_else(|| "无法加载".into())
-        }
-        _ => {
-            let mut detail = format!("{} 个动作", entry.action_count);
-            if !entry.warnings.is_empty() {
-                detail.push_str(&format!(" · {} 条警告", entry.warnings.len()));
+    let mut detail = match &entry.state {
+        flyclip_ext::registry::ExtensionState::Failed => entry.error.clone().unwrap_or_else(|| {
+            if is_zh {
+                "无法加载".into()
+            } else {
+                "Failed to load".into()
             }
-            detail
+        }),
+        _ => {
+            if let Some(desc) = entry
+                .extension
+                .as_ref()
+                .and_then(|ext| ext.description.as_ref())
+                .filter(|d| !d.trim().is_empty())
+            {
+                desc.clone()
+            } else if is_zh {
+                format!("{} 个动作", entry.action_count)
+            } else if entry.action_count == 1 {
+                "1 action".into()
+            } else {
+                format!("{} actions", entry.action_count)
+            }
         }
     };
+
+    if !matches!(entry.state, flyclip_ext::registry::ExtensionState::Failed)
+        && !entry.warnings.is_empty()
+    {
+        if is_zh {
+            detail.push_str(&format!(" · {} 条警告", entry.warnings.len()));
+        } else if entry.warnings.len() == 1 {
+            detail.push_str(" · 1 warning");
+        } else {
+            detail.push_str(&format!(" · {} warnings", entry.warnings.len()));
+        }
+    }
+
     flyclip_ui::ExtensionRow {
+        id: entry_id(entry),
         name: entry.name.clone(),
         detail,
         enabled: entry.is_enabled(),
@@ -1362,31 +1490,31 @@ fn builtin_entries() -> Vec<ExtensionEntry> {
     const CONFIGS: &[(&str, &str)] = &[
         (
             "flyclip.paste",
-            r#"{ "name": "粘贴", "actions": [{ "title": "粘贴", "icon": "paste", "command": "paste" }] }"#,
+            r#"{ "name": { "en": "Paste", "zh": "粘贴" }, "description": { "en": "Paste text from clipboard", "zh": "粘贴剪贴板文本" }, "actions": [{ "title": { "en": "Paste", "zh": "粘贴" }, "icon": "paste", "command": "paste" }] }"#,
         ),
         (
             "flyclip.copy",
-            r#"{ "name": "复制", "actions": [{ "title": "复制", "icon": "copy", "command": "copy" }] }"#,
+            r#"{ "name": { "en": "Copy", "zh": "复制" }, "description": { "en": "Copy selected text to clipboard", "zh": "复制所选文本到剪贴板" }, "actions": [{ "title": { "en": "Copy", "zh": "复制" }, "icon": "copy", "command": "copy" }] }"#,
         ),
         (
             "flyclip.search",
-            r#"{ "name": "搜索", "actions": [{ "title": "搜索", "icon": "search", "url": "https://www.bing.com/search?q={flyclip text}", "clean query": true }] }"#,
+            r#"{ "name": { "en": "Search", "zh": "搜索" }, "description": { "en": "Search selected text with Bing", "zh": "使用 Bing 搜索所选文本" }, "actions": [{ "title": { "en": "Search", "zh": "搜索" }, "icon": "search", "url": "https://www.bing.com/search?q={flyclip text}", "clean query": true }] }"#,
         ),
         (
             "flyclip.open-link",
-            r#"{ "name": "打开链接", "actions": [{ "title": "打开链接", "icon": "link", "url": "{flyclip text}", "requirements": ["url"] }] }"#,
+            r#"{ "name": { "en": "Open Link", "zh": "打开链接" }, "description": { "en": "Open URL in default browser", "zh": "在默认浏览器中打开网址" }, "actions": [{ "title": { "en": "Open Link", "zh": "打开链接" }, "icon": "link", "url": "{flyclip text}", "requirements": ["url"] }] }"#,
         ),
         (
             "flyclip.mail",
-            r#"{ "name": "发邮件", "actions": [{ "title": "发邮件", "icon": "mail", "command": "mail", "requirements": ["email"] }] }"#,
+            r#"{ "name": { "en": "Send Email", "zh": "发邮件" }, "description": { "en": "Compose email to selected address", "zh": "向所选邮箱地址撰写邮件" }, "actions": [{ "title": { "en": "Send Email", "zh": "发邮件" }, "icon": "mail", "command": "mail", "requirements": ["email"] }] }"#,
         ),
         (
             "flyclip.upper",
-            r#"{ "name": "大写", "actions": [{ "title": "大写", "icon": "upper", "command": "upper", "after": "paste-result" }] }"#,
+            r#"{ "name": { "en": "Uppercase", "zh": "大写" }, "description": { "en": "Convert text to uppercase", "zh": "将选中文本转换为大写" }, "actions": [{ "title": { "en": "Uppercase", "zh": "大写" }, "icon": "upper", "command": "upper", "after": "paste-result" }] }"#,
         ),
         (
             "flyclip.lower",
-            r#"{ "name": "小写", "actions": [{ "title": "小写", "icon": "lower", "command": "lower", "after": "paste-result" }] }"#,
+            r#"{ "name": { "en": "Lowercase", "zh": "小写" }, "description": { "en": "Convert text to lowercase", "zh": "将选中文本转换为小写" }, "actions": [{ "title": { "en": "Lowercase", "zh": "小写" }, "icon": "lower", "command": "lower", "after": "paste-result" }] }"#,
         ),
     ];
 

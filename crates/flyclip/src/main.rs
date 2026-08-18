@@ -157,10 +157,16 @@ fn load_settings() -> (Settings, Vec<String>) {
 fn init_tracing() -> Option<std::path::PathBuf> {
     use tracing_subscriber::prelude::*;
 
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "flyclip=info,flyclip_core=warn,flyclip_ext=warn".into());
+    let default_filter = if cfg!(debug_assertions) {
+        "flyclip=debug,flyclip_exec=debug,flyclip_js=debug,flyclip_ext=info,flyclip_core=info"
+    } else {
+        "flyclip=info,flyclip_exec=info,flyclip_js=info,flyclip_ext=warn,flyclip_core=warn"
+    };
 
-    let console = tracing_subscriber::fmt::layer().with_target(false);
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| default_filter.into());
+
+    let console = tracing_subscriber::fmt::layer().with_target(true);
 
     let path = settings::config_dir().map(|dir| dir.join("flyclip.log"));
     let file = path.as_ref().and_then(|path| {

@@ -171,12 +171,17 @@ pub(super) fn run(
                 }
 
                 if let Ok(args_list) = serde_json::from_str::<Vec<String>>(&args_json) {
+                    tracing::info!(cmd = %cmd, args_count = args_list.len(), "executing subprocess from JS");
+                    tracing::trace!(cmd = %cmd, args = ?args_list, "subprocess arguments");
                     command.args(args_list);
+                } else {
+                    tracing::info!(cmd = %cmd, "executing subprocess from JS");
                 }
 
                 let mut child = match command.spawn() {
                     Ok(c) => c,
                     Err(e) => {
+                        tracing::warn!(cmd = %cmd, error = %e, "failed to spawn subprocess from JS");
                         return serde_json::json!({
                             "stdout": "",
                             "stderr": e.to_string(),
@@ -230,14 +235,17 @@ pub(super) fn run(
 
                 match status_res {
                     Ok(status) => {
+                        let code = status.code().unwrap_or(-1);
+                        tracing::info!(cmd = %cmd, code = code, "subprocess finished");
                         serde_json::json!({
                             "stdout": String::from_utf8_lossy(&stdout_bytes).to_string(),
                             "stderr": String::from_utf8_lossy(&stderr_bytes).to_string(),
-                            "code": status.code().unwrap_or(-1)
+                            "code": code
                         })
                         .to_string()
                     }
                     Err(err_msg) => {
+                        tracing::warn!(cmd = %cmd, error = %err_msg, "subprocess error");
                         serde_json::json!({
                             "stdout": "",
                             "stderr": err_msg,
@@ -295,6 +303,8 @@ pub(super) fn run(
                 }
 
                 let effective_timeout = Duration::from_millis(timeout_ms).min(remaining);
+                let log_url = url.split('?').next().unwrap_or(&url);
+                tracing::info!(url = %log_url, method = %method, "executing fetch from JS");
 
                 let mut req = match method.as_str() {
                     "POST" => ureq::post(&url),
@@ -321,6 +331,8 @@ pub(super) fn run(
                         let status = resp.status();
                         let status_text = resp.status_text().to_string();
                         let body = resp.into_string().unwrap_or_default();
+                        tracing::info!(url = %log_url, status = status, body_len = body.len(), "fetch response received");
+                        tracing::trace!(url = %log_url, body = %body, "fetch response body");
                         serde_json::json!({
                             "status": status,
                             "statusText": status_text,
@@ -332,6 +344,7 @@ pub(super) fn run(
                     Err(ureq::Error::Status(status, resp)) => {
                         let status_text = resp.status_text().to_string();
                         let body = resp.into_string().unwrap_or_default();
+                        tracing::warn!(url = %log_url, status = status, "fetch HTTP error status");
                         serde_json::json!({
                             "status": status,
                             "statusText": status_text,
@@ -340,14 +353,17 @@ pub(super) fn run(
                         })
                         .to_string()
                     }
-                    Err(ureq::Error::Transport(e)) => serde_json::json!({
-                        "status": 500,
-                        "statusText": e.to_string(),
-                        "ok": false,
-                        "body": "",
-                        "error": e.to_string()
-                    })
-                    .to_string(),
+                    Err(ureq::Error::Transport(e)) => {
+                        tracing::warn!(url = %log_url, error = %e, "fetch transport error");
+                        serde_json::json!({
+                            "status": 500,
+                            "statusText": e.to_string(),
+                            "ok": false,
+                            "body": "",
+                            "error": e.to_string()
+                        })
+                        .to_string()
+                    }
                 }
             },
         )
@@ -381,8 +397,7 @@ pub(super) fn run(
             match level.as_str() {
                 "error" => tracing::error!(target: "flyclip_js", "{msg}"),
                 "warn" => tracing::warn!(target: "flyclip_js", "{msg}"),
-                "info" => tracing::info!(target: "flyclip_js", "{msg}"),
-                _ => tracing::debug!(target: "flyclip_js", "{msg}"),
+                _ => tracing::info!(target: "flyclip_js", "{msg}"),
             }
         })
         .map_err(|e| ExecError::JavaScript(e.to_string()))?;
@@ -555,6 +570,9 @@ globalThis.flyclip = {{
     }},
     fetch: function(url, opts) {{
         var res = JSON.parse(__flyclip_native_fetch(String(url), JSON.stringify(opts || {{}})));
+        if (res.error) {{
+            throw new Error(res.error);
+        }}
         return {{
             status: res.status,
             statusText: res.statusText,

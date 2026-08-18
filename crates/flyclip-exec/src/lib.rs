@@ -32,7 +32,7 @@ use flyclip_ext::url;
 
 pub use builtin::Builtin;
 #[cfg(windows)]
-pub use open::url as open_path;
+pub use open::url as open_url;
 #[cfg(windows)]
 pub use send::current_modifiers;
 

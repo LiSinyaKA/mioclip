@@ -54,6 +54,10 @@ pub struct Settings {
         std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     /// Online update source URLs for extensions installed via online packages.
     pub extension_sources: std::collections::HashMap<String, String>,
+    /// UI Theme mode: 0 = System, 1 = Dark, 2 = Light.
+    pub theme: u8,
+    /// UI Language: 0 = System, 1 = Zh, 2 = En.
+    pub language: u8,
     /// Every key we did not recognise, preserved as-is.
     pub extra: Map<String, Value>,
 }
@@ -78,6 +82,8 @@ impl Default for Settings {
             disabled_extensions: Vec::new(),
             extension_options: std::collections::HashMap::new(),
             extension_sources: std::collections::HashMap::new(),
+            theme: 0,
+            language: 0,
             extra: Map::new(),
         }
     }
@@ -97,6 +103,8 @@ const KNOWN: &[&str] = &[
     "disabled extensions",
     "extension options",
     "extension sources",
+    "theme",
+    "language",
 ];
 
 /// How far the bar may be pushed from the selection, either way.
@@ -261,6 +269,62 @@ impl Settings {
             )),
         }
 
+        match map.get("theme") {
+            None => {}
+            Some(Value::Number(n)) => match n.as_u64() {
+                Some(v @ 0..=2) => settings.theme = v as u8,
+                _ => warnings.push(format!(
+                    "\"theme\" should be 0 (System), 1 (Dark), or 2 (Light), found {n}; using {}",
+                    settings.theme
+                )),
+            },
+            Some(Value::String(s)) => {
+                match s.trim().to_ascii_lowercase().as_str() {
+                    "system" | "0" => settings.theme = flyclip_ui::ThemeMode::System.as_u8(),
+                    "dark" | "1" => settings.theme = flyclip_ui::ThemeMode::Dark.as_u8(),
+                    "light" | "2" => settings.theme = flyclip_ui::ThemeMode::Light.as_u8(),
+                    other => warnings.push(format!(
+                        "\"theme\" should be \"system\", \"dark\", or \"light\", found \"{other}\"; using {}",
+                        settings.theme
+                    )),
+                }
+            }
+            Some(other) => warnings.push(format!(
+                "\"theme\" should be an integer or string, found {other}; using {}",
+                settings.theme
+            )),
+        }
+
+        match map.get("language") {
+            None => {}
+            Some(Value::Number(n)) => match n.as_u64() {
+                Some(v @ 0..=2) => settings.language = v as u8,
+                _ => warnings.push(format!(
+                    "\"language\" should be 0 (System), 1 (Chinese), or 2 (English), found {n}; using {}",
+                    settings.language
+                )),
+            },
+            Some(Value::String(s)) => {
+                match s.trim().to_ascii_lowercase().as_str() {
+                    "system" | "0" => settings.language = flyclip_ui::Language::System.as_u8(),
+                    "zh" | "zh-cn" | "zh-hans" | "chinese" | "1" => {
+                        settings.language = flyclip_ui::Language::Zh.as_u8()
+                    }
+                    "en" | "en-us" | "english" | "2" => {
+                        settings.language = flyclip_ui::Language::En.as_u8()
+                    }
+                    other => warnings.push(format!(
+                        "\"language\" should be \"system\", \"zh\", or \"en\", found \"{other}\"; using {}",
+                        settings.language
+                    )),
+                }
+            }
+            Some(other) => warnings.push(format!(
+                "\"language\" should be an integer or string, found {other}; using {}",
+                settings.language
+            )),
+        }
+
         settings.extra = map
             .iter()
             .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
@@ -284,6 +348,8 @@ impl Settings {
             "disabled extensions": self.disabled_extensions,
             "extension options": self.extension_options,
             "extension sources": self.extension_sources,
+            "theme": self.theme,
+            "language": self.language,
         }) {
             Value::Object(map) => map,
             _ => unreachable!("json! of an object literal"),
@@ -454,6 +520,33 @@ mod tests {
     }
 
     #[test]
+    fn invalid_theme_and_language_are_refused_with_warnings() {
+        let (settings, warnings) = Settings::from_value(&json!({
+            "theme": 257,
+            "language": -5
+        }));
+        assert_eq!(settings.theme, 0);
+        assert_eq!(settings.language, 0);
+        assert_eq!(warnings.len(), 2);
+
+        let (settings_str, warnings_str) = Settings::from_value(&json!({
+            "theme": "rainbow",
+            "language": "klingon"
+        }));
+        assert_eq!(settings_str.theme, 0);
+        assert_eq!(settings_str.language, 0);
+        assert_eq!(warnings_str.len(), 2);
+
+        let (settings_valid, warnings_valid) = Settings::from_value(&json!({
+            "theme": 1,
+            "language": "zh"
+        }));
+        assert_eq!(settings_valid.theme, 1);
+        assert_eq!(settings_valid.language, 1);
+        assert!(warnings_valid.is_empty());
+    }
+
+    #[test]
     fn a_newer_version_warns_but_still_loads() {
         let (settings, warnings) = Settings::from_value(&json!({
             "version": CURRENT_VERSION + 1,
@@ -492,6 +585,8 @@ mod tests {
             )]
             .into(),
             extension_sources: std::collections::HashMap::new(),
+            theme: 1,
+            language: 1,
             extra: Map::new(),
         };
         original.extra.insert("scratch".into(), json!(7));

@@ -164,9 +164,11 @@ fn main() {
                     .await;
 
                 let mut cursor = POINT::default();
-                unsafe { GetCursorPos(&mut cursor) };
                 unsafe {
-                    SetWindowPos(
+                    let _ = GetCursorPos(&mut cursor);
+                };
+                unsafe {
+                    let _ = SetWindowPos(
                         hwnd,
                         Some(HWND_TOPMOST),
                         cursor.x,
@@ -174,7 +176,7 @@ fn main() {
                         0,
                         0,
                         SWP_NOSIZE | SWP_NOACTIVATE,
-                    )
+                    );
                 };
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);

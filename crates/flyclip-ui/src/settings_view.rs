@@ -1,24 +1,10 @@
-//! The settings window: dark, four pages, everything on one screen per page.
-//!
-//! State is pushed in by the app through the setters; intents flow back out
-//! through the callbacks set at construction. The view owns nothing but what
-//! it draws.
+//! The settings window: modern, themed, bilingual, inspired by Zed / Raycast / Navop.
 
-use gpui::{App, Context, MouseButton, SharedString, Window, div, prelude::*, px, svg};
+use gpui::{App, Context, Entity, MouseButton, SharedString, Window, div, prelude::*, px, svg};
 
+use crate::i18n::{I18n, Language};
 use crate::rgba_const;
-
-const BG: gpui::Rgba = rgba_const(0x17181cff);
-const CARD: gpui::Rgba = rgba_const(0x232429ff);
-const CARD_BORDER: gpui::Rgba = rgba_const(0x34363eff);
-const TEXT: gpui::Rgba = rgba_const(0xe8e9edff);
-const SECONDARY: gpui::Rgba = rgba_const(0x9aa0abff);
-const MUTED: gpui::Rgba = rgba_const(0x6b7280ff);
-const ACCENT: gpui::Rgba = rgba_const(0x4c7dffef);
-const DANGER: gpui::Rgba = rgba_const(0xe5534bff);
-const TRACK_OFF: gpui::Rgba = rgba_const(0x3a3c44ff);
-const HOVER: gpui::Rgba = rgba_const(0xffffff0d);
-const SELECTED: gpui::Rgba = rgba_const(0xffffff14);
+use crate::theme::{Theme, ThemeMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -38,6 +24,7 @@ pub enum ExtensionKind {
 /// One row of the extension list.
 #[derive(Clone, Debug)]
 pub struct ExtensionRow {
+    pub id: String,
     pub name: String,
     pub detail: String,
     pub enabled: bool,
@@ -70,7 +57,6 @@ pub struct OptionField {
 #[derive(Clone, Debug)]
 pub enum OptionFieldKind {
     Toggle,
-    /// A fixed set of values, each with a display label.
     Choice {
         values: Vec<String>,
         labels: Vec<String>,
@@ -78,8 +64,6 @@ pub enum OptionFieldKind {
     Text {
         multiline: bool,
     },
-    /// Free text, never echoed into the settings file in plain sight… is the
-    /// ambition; today it is an ordinary text field.
     Secret,
 }
 
@@ -119,6 +103,15 @@ pub struct SettingsView {
     pub install_dialog: Option<InstallDialog>,
     pub delete_dialog: Option<usize>,
     pub banner: Option<Banner>,
+    pub theme_mode: ThemeMode,
+    pub language: Language,
+    pub search_input: Entity<crate::text_input::TextInput>,
+    pub option_inputs: std::collections::HashMap<String, Entity<crate::text_input::TextInput>>,
+    pub open_option_dropdown: Option<String>,
+    pub theme_menu_open: bool,
+    pub lang_menu_open: bool,
+    theme: Theme,
+    i18n: I18n,
     page: Page,
     on_toggle_auto: Callback,
     on_toggle_fallback: Callback,
@@ -126,18 +119,16 @@ pub struct SettingsView {
     on_toggle_autostart: Callback,
     on_open_extensions: Callback,
     on_toggle_extension: Box<dyn Fn(usize, &mut App) + 'static>,
-    /// Move extension `index` by `delta` slots (−1 up, +1 down).
     on_move_extension: Box<dyn Fn(usize, i32, &mut App) + 'static>,
     on_set_option: Box<dyn Fn(usize, String, String, &mut App) + 'static>,
     on_confirm_install: Callback,
     on_cancel_install: Callback,
     on_delete_extension: Box<dyn Fn(usize, &mut App) + 'static>,
     on_update_extension: Box<dyn Fn(usize, &mut App) + 'static>,
-    /// The row whose options panel is open, if any.
+    on_set_theme: Box<dyn Fn(ThemeMode, &mut App) + 'static>,
+    on_set_language: Box<dyn Fn(Language, &mut App) + 'static>,
+    on_set_bar_offset: Box<dyn Fn(i32, &mut App) + 'static>,
     expanded_options: Option<usize>,
-    /// Text inputs already subscribed for changes — one subscription per
-    /// field, created on the frame the input first renders.
-    subscribed_text: std::collections::HashSet<String>,
 }
 
 pub struct SettingsCallbacks {
@@ -147,18 +138,43 @@ pub struct SettingsCallbacks {
     pub toggle_autostart: Callback,
     pub open_extensions: Callback,
     pub toggle_extension: Box<dyn Fn(usize, &mut App) + 'static>,
-    /// Move extension `index` by `delta` slots (−1 up, +1 down).
     pub move_extension: Box<dyn Fn(usize, i32, &mut App) + 'static>,
-    /// Set extension `index`'s option `id` to `value`.
     pub set_option: Box<dyn Fn(usize, String, String, &mut App) + 'static>,
     pub confirm_install: Callback,
     pub cancel_install: Callback,
     pub delete_extension: Box<dyn Fn(usize, &mut App) + 'static>,
     pub update_extension: Box<dyn Fn(usize, &mut App) + 'static>,
+    pub set_theme: Box<dyn Fn(ThemeMode, &mut App) + 'static>,
+    pub set_language: Box<dyn Fn(Language, &mut App) + 'static>,
+    pub set_bar_offset: Box<dyn Fn(i32, &mut App) + 'static>,
 }
 
 impl SettingsView {
-    pub fn new(version: &str, callbacks: SettingsCallbacks) -> Self {
+    pub fn new(
+        version: &str,
+        callbacks: SettingsCallbacks,
+        sys_dark: bool,
+        sys_zh: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let theme_mode = ThemeMode::System;
+        let language = Language::System;
+        let theme = Theme::for_mode(theme_mode, sys_dark);
+        let i18n = I18n::new(language, sys_zh);
+        let search_input =
+            cx.new(|cx| crate::text_input::TextInput::new(i18n.search_placeholder(), cx));
+        cx.subscribe(
+            &search_input,
+            |_this, search_input, event: &crate::text_input::TextInputEvent, cx| match event {
+                crate::text_input::TextInputEvent::Change(_) => cx.notify(),
+                crate::text_input::TextInputEvent::Escape => {
+                    search_input.update(cx, |input, cx| input.clear(cx));
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+
         Self {
             version: version.into(),
             auto_trigger: true,
@@ -174,6 +190,15 @@ impl SettingsView {
             install_dialog: None,
             delete_dialog: None,
             banner: None,
+            theme_mode,
+            language,
+            search_input,
+            option_inputs: std::collections::HashMap::new(),
+            open_option_dropdown: None,
+            theme_menu_open: false,
+            lang_menu_open: false,
+            theme,
+            i18n,
             page: Page::Overview,
             on_toggle_auto: callbacks.toggle_auto,
             on_toggle_fallback: callbacks.toggle_fallback,
@@ -187,9 +212,31 @@ impl SettingsView {
             on_cancel_install: callbacks.cancel_install,
             on_delete_extension: callbacks.delete_extension,
             on_update_extension: callbacks.update_extension,
+            on_set_theme: callbacks.set_theme,
+            on_set_language: callbacks.set_language,
+            on_set_bar_offset: callbacks.set_bar_offset,
             expanded_options: None,
-            subscribed_text: std::collections::HashSet::new(),
         }
+    }
+
+    pub fn set_theme_mode(
+        &mut self,
+        mode: ThemeMode,
+        system_is_dark: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.theme_mode = mode;
+        self.theme = Theme::for_mode(mode, system_is_dark);
+        cx.notify();
+    }
+
+    pub fn set_language(&mut self, lang: Language, system_is_zh: bool, cx: &mut Context<Self>) {
+        self.language = lang;
+        self.i18n = I18n::new(lang, system_is_zh);
+        self.search_input.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.search_placeholder(), cx);
+        });
+        cx.notify();
     }
 
     pub fn set_install_dialog(&mut self, dialog: Option<InstallDialog>, cx: &mut Context<Self>) {
@@ -210,25 +257,52 @@ impl SettingsView {
         self.page = page;
         cx.notify();
     }
+
+    pub fn prune_option_inputs(&mut self, active_ext_ids: &[String]) {
+        self.option_inputs.retain(|k, _| {
+            if let Some((id, _)) = k.rsplit_once(':') {
+                active_ext_ids.iter().any(|s| s == id)
+            } else {
+                false
+            }
+        });
+    }
 }
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = &self.theme;
+
         let base = div()
             .size_full()
             .flex()
-            .bg(BG)
-            .text_color(TEXT)
+            .bg(theme.bg)
+            .text_color(theme.text_primary)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.theme_menu_open
+                        || this.lang_menu_open
+                        || this.open_option_dropdown.is_some()
+                    {
+                        this.theme_menu_open = false;
+                        this.lang_menu_open = false;
+                        this.open_option_dropdown = None;
+                        cx.notify();
+                    }
+                }),
+            )
             .child(self.sidebar(cx))
             .child(
                 div()
                     .id("page-scroll")
                     .flex_1()
+                    .min_w(px(0.0))
                     .flex()
                     .flex_col()
-                    .gap(px(14.0))
+                    .gap(px(16.0))
                     .overflow_y_scroll()
-                    .p(px(28.0))
+                    .p(px(24.0))
                     .children(self.banner_element(cx))
                     .child(self.content(window, cx)),
             );
@@ -252,352 +326,125 @@ impl Render for SettingsView {
 }
 
 impl SettingsView {
-    fn install_dialog_overlay(
-        &self,
-        dialog: &InstallDialog,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let name = dialog.name.clone();
-        let id_label = dialog
-            .id
-            .clone()
-            .unwrap_or_else(|| "未指定唯一标识".to_string());
-        let source_label = dialog.source.clone();
-        let is_snippet = dialog.is_snippet;
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = &self.theme;
+        let i = &self.i18n;
 
-        div()
-            .id("install-dialog-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(rgba_const(0x0a0b0daa))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
-                cx.stop_propagation();
-            }))
-            .child(
-                div()
-                    .id("install-dialog-modal")
-                    .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
-                        cx.stop_propagation();
-                    }))
-                    .w(px(460.0))
-                    .bg(CARD)
-                    .border_1()
-                    .border_color(CARD_BORDER)
-                    .rounded(px(16.0))
-                    .p(px(24.0))
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .size(px(42.0))
-                                    .rounded(px(10.0))
-                                    .bg(rgba_const(0x4c7dff22))
-                                    .border_1()
-                                    .border_color(ACCENT)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(svg().path("icons/grid.svg").size(px(20.0)).text_color(ACCENT)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_size(px(16.0))
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .child("安装扩展确认"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(SECONDARY)
-                                            .child("检测到来自浏览器的扩展一键安装请求"),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .p(px(14.0))
-                            .bg(rgba_const(0x1a1b20ff))
-                            .border_1()
-                            .border_color(rgba_const(0x2d303aff))
-                            .rounded(px(10.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_between()
-                                    .text_size(px(13.0))
-                                    .child(div().text_color(MUTED).child("扩展名称"))
-                                    .child(
-                                        div()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(TEXT)
-                                            .child(name),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_between()
-                                    .text_size(px(12.0))
-                                    .child(div().text_color(MUTED).child("扩展 ID"))
-                                    .child(div().text_color(SECONDARY).child(id_label)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_between()
-                                    .text_size(px(12.0))
-                                    .child(div().text_color(MUTED).child("安装来源"))
-                                    .child(div().text_color(ACCENT).child(source_label)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(SECONDARY)
-                            .child(if is_snippet {
-                                "确认后将把该扩展写入本地扩展目录，并在划词工具栏中即时生效。"
-                            } else {
-                                "确认后将从官方源下载最新包并自动配置更新源，在划词工具栏中即时生效。"
-                            }),
-                    )
-                    .child(if dialog.is_installing {
-                        let pct = dialog.progress.unwrap_or(0.0).clamp(0.0, 1.0);
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
-                            .pt(px(6.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_between()
-                                    .text_size(px(12.5))
-                                    .child(
-                                        div()
-                                            .text_color(ACCENT)
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .child(dialog.progress_label.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_color(SECONDARY)
-                                            .child(format!("{:.0}%", pct * 100.0)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(7.0))
-                                    .bg(rgba_const(0x2d303aff))
-                                    .rounded(px(4.0))
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .bg(ACCENT)
-                                            .rounded(px(4.0))
-                                            .w(px(pct * 412.0)),
-                                    ),
-                            )
-                    } else {
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(10.0))
-                            .pt(px(6.0))
-                            .child(
-                                div()
-                                    .id("cancel-install-btn")
-                                    .px(px(16.0))
-                                    .py(px(8.0))
-                                    .rounded(px(8.0))
-                                    .bg(rgba_const(0x2a2c35ff))
-                                    .hover(|s| s.bg(rgba_const(0x353844ff)))
-                                    .text_size(px(13.0))
-                                    .text_color(TEXT)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            (this.on_cancel_install)(cx);
-                                        }),
-                                    )
-                                    .child("取消"),
-                            )
-                            .child(
-                                div()
-                                    .id("confirm-install-btn")
-                                    .px(px(18.0))
-                                    .py(px(8.0))
-                                    .rounded(px(8.0))
-                                    .bg(ACCENT)
-                                    .hover(|s| s.bg(rgba_const(0x5c8affff)))
-                                    .text_size(px(13.0))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgba_const(0xffffffff))
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            if let Some(d) = this.install_dialog.as_mut() {
-                                                d.is_installing = true;
-                                                d.progress = Some(0.0);
-                                                d.progress_label = "正在连接下载源...".to_string();
-                                                cx.notify();
-                                            }
-                                            (this.on_confirm_install)(cx);
-                                        }),
-                                    )
-                                    .child("确认安装"),
-                            )
-                    }),
-            )
-    }
+        let tabs = [
+            (Page::Overview, i.nav_overview(), "icons/grid.svg"),
+            (Page::Extensions, i.nav_extensions(), "icons/extensions.svg"),
+            (Page::General, i.nav_general(), "icons/settings.svg"),
+            (Page::About, i.nav_about(), "icons/info.svg"),
+        ];
 
-    fn banner_element(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
-        let banner = self.banner.as_ref()?;
-        let bg_color = if banner.is_error {
-            rgba_const(0xe5534b25)
-        } else {
-            rgba_const(0x2da44e25)
-        };
-        let border_color = if banner.is_error {
-            DANGER
-        } else {
-            rgba_const(0x2da44eff)
-        };
-        let icon_text = if banner.is_error { "⚠️" } else { "✅" };
-        let msg = banner.message.clone();
+        let enabled_ext_count = self.extensions.iter().filter(|e| e.enabled).count();
 
-        Some(
-            div()
-                .id("settings-banner")
+        let mut nav = div().flex().flex_col().gap(px(4.0));
+        for (page, label, icon) in tabs {
+            let active = self.page == page;
+            let theme_subtle = t.accent_subtle;
+            let theme_accent = t.accent;
+            let theme_hover_overlay = t.hover_overlay;
+            let theme_text_sec = t.text_secondary;
+            let theme_text_prim = t.text_primary;
+
+            let row = div()
+                .id(gpui::SharedString::from(format!("nav-{label}")))
+                .px(px(12.0))
+                .py(px(8.5))
+                .rounded(px(8.0))
                 .flex()
                 .items_center()
                 .justify_between()
-                .px(px(16.0))
-                .py(px(12.0))
-                .bg(bg_color)
-                .border_1()
-                .border_color(border_color)
-                .rounded(px(10.0))
-                .shadow_sm()
+                .cursor_pointer()
+                .map(|s| {
+                    if active {
+                        s.bg(theme_subtle)
+                            .text_color(theme_accent)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                    } else {
+                        s.text_color(theme_text_sec)
+                            .hover(move |h| h.bg(theme_hover_overlay).text_color(theme_text_prim))
+                    }
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.page = page;
+                        cx.notify();
+                    }),
+                )
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .child(div().text_size(px(15.0)).child(icon_text))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(TEXT)
-                                .child(msg),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("close-banner")
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
-                        .text_size(px(12.0))
-                        .text_color(SECONDARY)
-                        .hover(|h| h.bg(HOVER).text_color(TEXT))
-                        .cursor_pointer()
-                        .child("关闭")
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.banner = None;
-                                cx.notify();
-                            }),
-                        ),
-                ),
-        )
-    }
+                        .child(svg().path(icon).size(px(16.0)).text_color(if active {
+                            theme_accent
+                        } else {
+                            theme_text_sec
+                        }))
+                        .child(div().text_size(px(13.5)).child(label)),
+                );
 
-    fn delete_dialog_overlay(&self, index: usize, cx: &Context<Self>) -> impl IntoElement {
-        let name = self
-            .extensions
-            .get(index)
-            .map(|r| r.name.clone())
-            .unwrap_or_else(|| "扩展".into());
+            let row = if page == Page::Extensions {
+                row.child(
+                    div()
+                        .px(px(6.5))
+                        .py(px(1.5))
+                        .rounded_full()
+                        .bg(if active { theme_accent } else { t.track_off })
+                        .text_color(if active {
+                            rgba_const(0xffffffff)
+                        } else {
+                            theme_text_sec
+                        })
+                        .text_size(px(11.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(format!("{enabled_ext_count}")),
+                )
+            } else {
+                row
+            };
+
+            nav = nav.child(row);
+        }
 
         div()
-            .id("delete-dialog-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(rgba_const(0x0a0b0daa))
+            .w(px(190.0))
+            .flex_shrink_0()
+            .h_full()
             .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _, _, cx| {
-                    cx.stop_propagation();
-                }),
-            )
+            .flex_col()
+            .bg(t.sidebar_bg)
+            .border_r_1()
+            .border_color(t.card_border)
+            .p(px(16.0))
             .child(
                 div()
-                    .id("delete-dialog-modal")
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| {
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .w(px(420.0))
-                    .bg(CARD)
-                    .border_1()
-                    .border_color(CARD_BORDER)
-                    .rounded(px(16.0))
-                    .p(px(24.0))
-                    .shadow_lg()
                     .flex()
                     .flex_col()
-                    .gap(px(16.0))
+                    .gap(px(20.0))
                     .child(
+                        // App Brand Header
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(12.0))
+                            .gap(px(10.0))
+                            .px(px(4.0))
                             .child(
                                 div()
-                                    .size(px(42.0))
-                                    .rounded(px(10.0))
-                                    .bg(rgba_const(0xe5534b22))
-                                    .border_1()
-                                    .border_color(DANGER)
+                                    .size(px(32.0))
+                                    .rounded(px(8.0))
+                                    .bg(t.accent)
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .child(
                                         svg()
-                                            .path("icons/trash.svg")
-                                            .size(px(20.0))
-                                            .text_color(DANGER),
+                                            .path("icons/paste.svg")
+                                            .size(px(17.0))
+                                            .text_color(rgba_const(0xffffffff)),
                                     ),
                             )
                             .child(
@@ -606,545 +453,708 @@ impl SettingsView {
                                     .flex_col()
                                     .child(
                                         div()
-                                            .text_size(px(16.0))
                                             .font_weight(gpui::FontWeight::BOLD)
-                                            .child("卸载扩展"),
+                                            .text_size(px(15.0))
+                                            .text_color(t.text_primary)
+                                            .child("FlyClip"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
-                                            .text_color(SECONDARY)
-                                            .child("此操作将永久删除本地扩展文件"),
+                                            .text_size(px(11.0))
+                                            .text_color(t.text_muted)
+                                            .child(format!("v{}", self.version)),
                                     ),
                             ),
                     )
-                    .child(
-                        div()
-                            .p(px(14.0))
-                            .bg(rgba_const(0x1a1b20ff))
-                            .border_1()
-                            .border_color(rgba_const(0x2d303aff))
-                            .rounded(px(10.0))
-                            .text_size(px(13.0))
-                            .text_color(TEXT)
-                            .child(format!(
-                                "确定要彻底卸载扩展【{}】吗？卸载后该扩展的划词动作将立即移除。",
-                                name
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(10.0))
-                            .pt(px(6.0))
-                            .child(
-                                div()
-                                    .id("cancel-delete-btn")
-                                    .px(px(16.0))
-                                    .py(px(8.0))
-                                    .rounded(px(8.0))
-                                    .bg(rgba_const(0x2a2c35ff))
-                                    .hover(|s| s.bg(rgba_const(0x353844ff)))
-                                    .text_size(px(13.0))
-                                    .text_color(TEXT)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.delete_dialog = None;
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child("取消"),
-                            )
-                            .child(
-                                div()
-                                    .id("confirm-delete-btn")
-                                    .px(px(18.0))
-                                    .py(px(8.0))
-                                    .rounded(px(8.0))
-                                    .bg(DANGER)
-                                    .hover(|s| s.bg(rgba_const(0xf0655dff)))
-                                    .text_size(px(13.0))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgba_const(0xffffffff))
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.delete_dialog = None;
-                                            this.expanded_options = None;
-                                            cx.notify();
-                                            (this.on_delete_extension)(index, cx);
-                                        }),
-                                    )
-                                    .child("确认卸载"),
-                            ),
-                    ),
+                    .child(nav),
             )
     }
-}
 
-/// A small navigation icon.
-fn nav_icon(path: &'static str, tint: gpui::Rgba) -> impl IntoElement {
-    svg().path(path).size(px(15.0)).text_color(tint)
-}
+    fn banner_element(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let banner = self.banner.as_ref()?;
+        let t = &self.theme;
 
-/// Booleans travel as the strings the matching tier compares against.
-fn toggle_value(on: &bool) -> String {
-    if *on { "0" } else { "1" }.to_string()
-}
+        let bg_color = if banner.is_error {
+            t.danger_subtle
+        } else {
+            t.success_subtle
+        };
+        let border_color = if banner.is_error { t.danger } else { t.success };
+        let text_color = if banner.is_error { t.danger } else { t.success };
+        let icon_path = if banner.is_error {
+            "icons/error.svg"
+        } else {
+            "icons/check.svg"
+        };
 
-/// A toggle in the shape Windows users know, drawn from primitives.
-///
-/// Purely visual: the enclosing interactive element owns the click.
-fn switch(on: bool) -> impl IntoElement {
-    div()
-        .w(px(38.0))
-        .h(px(22.0))
-        .flex()
-        .items_center()
-        .px(px(3.0))
-        .rounded(px(11.0))
-        .map(|s| {
-            if on {
-                s.justify_end()
-            } else {
-                s.justify_start()
-            }
-        })
-        .bg(if on { ACCENT } else { TRACK_OFF })
-        .child(
+        Some(
             div()
-                .size(px(16.0))
-                .rounded_full()
-                .bg(rgba_const(0xffffffff)),
+                .id("settings-banner")
+                .p(px(12.0))
+                .rounded(px(10.0))
+                .bg(bg_color)
+                .border_1()
+                .border_color(border_color)
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(svg().path(icon_path).size(px(16.0)).text_color(text_color))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(text_color)
+                                .child(banner.message.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("banner-close")
+                        .size(px(20.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .hover(|h| h.bg(t.hover_overlay))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.banner = None;
+                                cx.notify();
+                            }),
+                        )
+                        .child("✕"),
+                ),
         )
-}
-
-impl SettingsView {
-    fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let items: &[(&'static str, &'static str, Page)] = &[
-            ("icons/home.svg", "概览", Page::Overview),
-            ("icons/grid.svg", "扩展", Page::Extensions),
-            ("icons/sliders.svg", "常规", Page::General),
-            ("icons/info.svg", "关于", Page::About),
-        ];
-
-        let mut nav = div().flex().flex_col().gap(px(2.0));
-        for (icon, label, page) in items {
-            let selected = self.page == *page;
-            nav = nav.child(
-                div()
-                    .id(*label)
-                    .h(px(34.0))
-                    .px(px(10.0))
-                    .rounded(px(8.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .map(|s| {
-                        if selected {
-                            s.bg(SELECTED)
-                        } else {
-                            s.hover(|h| h.bg(HOVER))
-                        }
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.set_page(*page, cx);
-                        }),
-                    )
-                    .child(nav_icon(icon, if selected { TEXT } else { SECONDARY }))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(if selected { TEXT } else { SECONDARY })
-                            .child(*label),
-                    ),
-            );
-        }
-
-        div()
-            .w(px(190.0))
-            .h_full()
-            .flex()
-            .flex_col()
-            .px(px(14.0))
-            .py(px(18.0))
-            .gap(px(4.0))
-            .child(
-                div()
-                    .text_size(px(21.0))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child("flyclip"),
-            )
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(MUTED)
-                    .child("划词动作条"),
-            )
-            .child(div().h(px(18.0)))
-            .child(nav)
-            .child(div().flex_1())
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(MUTED)
-                    .child(format!("v{}", self.version)),
-            )
     }
 
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.page {
             Page::Overview => self.overview(cx).into_any_element(),
-            Page::Extensions => self.extensions(window, cx).into_any_element(),
+            Page::Extensions => self.extensions_page(window, cx).into_any_element(),
             Page::General => self.general(cx).into_any_element(),
             Page::About => self.about().into_any_element(),
         }
     }
 
     fn heading(&self, title: &str, subtitle: &str) -> impl IntoElement {
+        let t = &self.theme;
         div()
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(px(3.0))
+            .flex_1()
+            .min_w(px(0.0))
             .child(
                 div()
                     .text_size(px(20.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(t.text_primary)
                     .child(title.to_string()),
             )
             .child(
                 div()
                     .text_size(px(13.0))
-                    .text_color(SECONDARY)
+                    .text_color(t.text_secondary)
                     .child(subtitle.to_string()),
             )
     }
 
     fn card(&self, children: Vec<gpui::AnyElement>) -> impl IntoElement {
-        let mut card = div()
-            .bg(CARD)
+        let t = &self.theme;
+        div()
+            .p(px(16.0))
+            .bg(t.card_bg)
             .border_1()
-            .border_color(CARD_BORDER)
-            .rounded(px(10.0))
-            .px(px(16.0))
-            .py(px(14.0))
+            .border_color(t.card_border)
+            .rounded(px(12.0))
             .flex()
             .flex_col()
-            .gap(px(10.0));
-        for child in children {
-            card = card.child(child);
-        }
-        card
+            .gap(px(14.0))
+            .children(children)
     }
 
-    fn overview(&self, cx: &Context<Self>) -> impl IntoElement {
-        let stat = |label: &str, value: String| {
-            div()
-                .flex_1()
-                .bg(CARD)
-                .border_1()
-                .border_color(CARD_BORDER)
-                .rounded(px(10.0))
-                .px(px(16.0))
-                .py(px(14.0))
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(SECONDARY)
-                        .child(label.to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(px(18.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(value),
-                )
-        };
+    fn toggle_row(
+        &self,
+        id_str: &str,
+        title: &str,
+        description: &str,
+        on: bool,
+        callback: impl Fn(&mut Self, &mut Context<Self>) + 'static + Copy,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = &self.theme;
 
         div()
+            .id(gpui::SharedString::from(format!("row-toggle-{id_str}")))
             .flex()
-            .flex_col()
-            .gap(px(18.0))
-            .child(self.heading("概览", "flyclip 正在后台运行。"))
-            .child(self.card(vec![
+            .items_center()
+            .justify_between()
+            .gap(px(16.0))
+            .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(12.0))
+                    .flex_col()
+                    .gap(px(2.0))
+                    .flex_1()
+                    .min_w(px(0.0))
                     .child(
                         div()
-                            .flex_1()
+                            .text_size(px(13.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(t.text_primary)
+                            .child(title.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(t.text_secondary)
+                            .child(description.to_string()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            callback(this, cx);
+                        }),
+                    )
+                    .child(self.render_switch(on)),
+            )
+            .into_any_element()
+    }
+
+    fn render_switch(&self, on: bool) -> impl IntoElement {
+        let t = &self.theme;
+        let track_bg = if on { t.track_on } else { t.track_off };
+
+        div()
+            .w(px(38.0))
+            .h(px(22.0))
+            .p(px(2.0))
+            .rounded_full()
+            .bg(track_bg)
+            .flex()
+            .items_center()
+            .map(|s| {
+                if on {
+                    s.justify_end()
+                } else {
+                    s.justify_start()
+                }
+            })
+            .child(div().size(px(18.0)).rounded_full().bg(t.thumb).shadow_sm())
+    }
+
+    // ==========================================
+    // OVERVIEW PAGE
+    // ==========================================
+    fn overview(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = &self.theme;
+        let i = &self.i18n;
+
+        let enabled_exts = self.extensions.iter().filter(|e| e.enabled).count();
+        let total_exts = self.extensions.len();
+
+        let stat_card =
+            |icon: &'static str, label: &'static str, value: String, sub: &'static str| {
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .p(px(14.0))
+                    .bg(t.card_bg)
+                    .border_1()
+                    .border_color(t.card_border)
+                    .rounded(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
                             .flex()
-                            .flex_col()
-                            .gap(px(3.0))
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
                             .child(
                                 div()
-                                    .text_size(px(15.0))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(if self.auto_trigger {
-                                        "自动划词已启用"
-                                    } else {
-                                        "自动划词已暂停"
-                                    }),
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .text_size(px(12.0))
+                                    .text_color(t.text_secondary)
+                                    .child(label),
                             )
                             .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(SECONDARY)
-                                    .child(if self.auto_trigger {
-                                        "选择文本后显示动作条"
-                                    } else {
-                                        "按快捷键或从托盘重新启用"
-                                    }),
+                                svg()
+                                    .path(icon)
+                                    .size(px(16.0))
+                                    .text_color(t.accent)
+                                    .flex_shrink_0(),
                             ),
                     )
                     .child(
                         div()
-                            .id("overview-auto")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    (this.on_toggle_auto)(cx);
-                                }),
-                            )
-                            .child(switch(self.auto_trigger)),
+                            .text_size(px(17.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(t.text_primary)
+                            .child(value),
                     )
-                .into_any_element(),
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(t.text_muted)
+                            .child(sub),
+                    )
+            };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .child(self.heading(i.overview_title(), i.overview_subtitle()))
+            .child(
+                // 3 Metric cards
+                div()
+                    .flex()
+                    .gap(px(12.0))
+                    .child(stat_card(
+                        "icons/check.svg",
+                        i.stat_mode(),
+                        if self.auto_trigger {
+                            i.mode_auto().to_string()
+                        } else {
+                            i.mode_passive().to_string()
+                        },
+                        i.status_running_desc(),
+                    ))
+                    .child(stat_card(
+                        "icons/extensions.svg",
+                        i.stat_extensions(),
+                        format!("{enabled_exts} / {total_exts}"),
+                        i.t("个扩展已就绪", "extensions active"),
+                    ))
+                    .child(stat_card(
+                        "icons/grid.svg",
+                        i.stat_actions(),
+                        format!("{}", self.action_count),
+                        i.t("个划词动作已编译", "actions compiled"),
+                    )),
+            )
+            .child(
+                // Live interactive Action Bar preview
+                div()
+                    .p(px(16.0))
+                    .bg(t.card_bg)
+                    .border_1()
+                    .border_color(t.card_border)
+                    .rounded(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(16.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.5))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(t.text_primary)
+                                            .child(i.quick_preview()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(t.text_secondary)
+                                            .child(i.quick_preview_desc()),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .py(px(16.0))
+                            .rounded(px(8.0))
+                            .bg(t.bg)
+                            .border_1()
+                            .border_color(t.card_border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                // Mock Bar Pill
+                                div()
+                                    .h(px(38.0))
+                                    .px(px(8.0))
+                                    .bg(t.pill_bg)
+                                    .border_1()
+                                    .border_color(t.pill_border)
+                                    .rounded(px(8.0))
+                                    .shadow_lg()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .size(px(28.0))
+                                            .rounded(px(6.0))
+                                            .hover(|h| h.bg(t.hover_overlay))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                svg()
+                                                    .path("icons/copy.svg")
+                                                    .size(px(15.0))
+                                                    .text_color(t.text_primary),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .size(px(28.0))
+                                            .rounded(px(6.0))
+                                            .hover(|h| h.bg(t.hover_overlay))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                svg()
+                                                    .path("icons/search.svg")
+                                                    .size(px(15.0))
+                                                    .text_color(t.text_primary),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .size(px(28.0))
+                                            .rounded(px(6.0))
+                                            .hover(|h| h.bg(t.hover_overlay))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                svg()
+                                                    .path("icons/link.svg")
+                                                    .size(px(15.0))
+                                                    .text_color(t.text_primary),
+                                            ),
+                                    )
+                                    .child(div().w(px(1.0)).h(px(16.0)).bg(t.card_border))
+                                    .child(
+                                        div()
+                                            .px(px(8.0))
+                                            .py(px(4.0))
+                                            .rounded(px(6.0))
+                                            .hover(|h| h.bg(t.hover_overlay))
+                                            .text_size(px(12.0))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(t.text_primary)
+                                            .child(i.t("搜索", "Search")),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(8.0))
+                                            .py(px(4.0))
+                                            .rounded(px(6.0))
+                                            .hover(|h| h.bg(t.hover_overlay))
+                                            .text_size(px(12.0))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(t.text_primary)
+                                            .child(i.t("翻译", "Translate")),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(self.card(vec![
+                self.toggle_row(
+                    "auto-overview",
+                    i.auto_trigger_label(),
+                    i.auto_trigger_desc(),
+                    self.auto_trigger,
+                    |this, cx| (this.on_toggle_auto)(cx),
+                    cx,
+                ),
+                self.toggle_row(
+                    "hold-overview",
+                    i.hold_trigger_label(),
+                    i.hold_trigger_desc(),
+                    self.hold_trigger,
+                    |this, cx| (this.on_toggle_hold)(cx),
+                    cx,
+                ),
             ]))
+    }
+
+    // ==========================================
+    // EXTENSIONS HUB PAGE
+    // ==========================================
+    fn extensions_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme.clone();
+        let i = self.i18n;
+
+        let query = self.search_input.read(cx).text().trim().to_lowercase();
+
+        let mut matching_indices = Vec::new();
+        for (index, row) in self.extensions.iter().enumerate() {
+            if !query.is_empty() {
+                let match_name = row.name.to_lowercase().contains(&query);
+                let match_detail = row.detail.to_lowercase().contains(&query);
+                if !match_name && !match_detail {
+                    continue;
+                }
+            }
+            matching_indices.push(index);
+        }
+
+        let mut list = div().flex().flex_col().gap(px(10.0));
+        for index in matching_indices {
+            let ext_element = self.extension_card(index, window, cx);
+            list = list.child(ext_element);
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
             .child(
                 div()
                     .flex()
-                    .gap(px(12.0))
-                    .child(stat("可用动作", self.action_count.to_string()))
-                    .child(stat(
-                        "已启用扩展",
-                        format!(
-                            "{}/{}",
-                            self.extensions.iter().filter(|e| e.enabled).count(),
-                            self.extensions.len()
-                        ),
-                    ))
-                    .child(stat(
-                        "划词快捷键",
-                        if self.hotkey_active {
-                            self.hotkey.clone()
-                        } else {
-                            format!("{}（未生效）", self.hotkey)
-                        },
-                    )),
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .child(self.heading(i.ext_title(), i.ext_subtitle()))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("btn-open-ext-folder")
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(7.0))
+                                    .bg(t.card_bg)
+                                    .border_1()
+                                    .border_color(t.card_border)
+                                    .hover(|h| h.border_color(t.card_border_hover))
+                                    .cursor_pointer()
+                                    .text_size(px(12.0))
+                                    .text_color(t.text_primary)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            (this.on_open_extensions)(cx);
+                                        }),
+                                    )
+                                    .child("📂")
+                                    .child(i.open_ext_folder()),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-explore-market")
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(7.0))
+                                    .bg(t.accent)
+                                    .hover(|h| h.bg(t.accent_hover))
+                                    .cursor_pointer()
+                                    .text_size(px(12.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgba_const(0xffffffff))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|_, _, _, _| {
+                                            let _ = flyclip_exec::open_url(
+                                                "https://flyclip-app.github.io/extensions/",
+                                            );
+                                        }),
+                                    )
+                                    .child("🚀")
+                                    .child(i.visit_ext_market()),
+                            ),
+                    ),
             )
-    }
+            .child({
+                let is_search_focused = self.search_input.read(cx).focus_handle.is_focused(window);
+                let has_query = !self.search_input.read(cx).text().is_empty();
+                let search_focus_handle = self.search_input.read(cx).focus_handle.clone();
 
-    fn extensions(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut list = div().flex().flex_col().gap(px(8.0));
-        let rows = self.extensions.clone();
-        for (index, row) in rows.iter().enumerate() {
-            let movable_up = index > 0;
-            let movable_down = index + 1 < self.extensions.len();
-            let has_options = !row.options.is_empty() && !row.failed;
-
-            let up = div()
-                .id(("ext-up", index))
-                .w(px(20.0))
-                .h(px(20.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(5.0))
-                .text_size(px(11.0))
-                .map(|s| {
-                    if movable_up {
-                        s.text_color(SECONDARY)
-                            .hover(|h| h.bg(HOVER).text_color(TEXT))
-                    } else {
-                        s.text_color(MUTED)
-                    }
-                })
-                .child("↑")
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        (this.on_move_extension)(index, -1, cx);
-                    }),
-                );
-
-            let down = div()
-                .id(("ext-down", index))
-                .w(px(20.0))
-                .h(px(20.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(5.0))
-                .text_size(px(11.0))
-                .map(|s| {
-                    if movable_down {
-                        s.text_color(SECONDARY)
-                            .hover(|h| h.bg(HOVER).text_color(TEXT))
-                    } else {
-                        s.text_color(MUTED)
-                    }
-                })
-                .child("↓")
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        (this.on_move_extension)(index, 1, cx);
-                    }),
-                );
-
-            // Opens (and closes) the options panel. A click here must not
-            // toggle the extension, hence the stop_propagation.
-            let gear = has_options.then(|| {
                 div()
-                    .id(("ext-opts", index))
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
-                    .text_size(px(11.5))
-                    .text_color(SECONDARY)
-                    .hover(|h| h.bg(HOVER).text_color(TEXT))
-                    .child(if self.expanded_options == Some(index) {
-                        "收起"
-                    } else {
-                        "选项"
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.expanded_options = if this.expanded_options == Some(index) {
-                                None
-                            } else {
-                                Some(index)
-                            };
-                            cx.notify();
-                        }),
-                    )
-            });
-
-            let badge = match &row.kind {
-                ExtensionKind::Builtin => div()
-                    .px(px(6.0))
-                    .py(px(1.5))
-                    .rounded(px(4.0))
-                    .bg(rgba_const(0xffffff0d))
-                    .text_size(px(10.5))
-                    .text_color(MUTED)
-                    .child("内置"),
-                ExtensionKind::Local => div()
-                    .px(px(6.0))
-                    .py(px(1.5))
-                    .rounded(px(4.0))
-                    .bg(rgba_const(0x6e768122))
-                    .text_size(px(10.5))
-                    .text_color(SECONDARY)
-                    .child("本地"),
-                ExtensionKind::Online { .. } => div()
-                    .px(px(6.0))
-                    .py(px(1.5))
-                    .rounded(px(4.0))
-                    .bg(rgba_const(0x2da44e20))
-                    .text_size(px(10.5))
-                    .text_color(rgba_const(0x3fb950ff))
-                    .child("在线"),
-            };
-
-            // Update button for online extensions
-            let update_btn = row.is_online().then(|| {
-                div()
-                    .id(("ext-update", index))
-                    .w(px(26.0))
-                    .h(px(26.0))
+                    .id("ext-search-input")
+                    .track_focus(&search_focus_handle)
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .rounded(px(6.0))
-                    .bg(rgba_const(0x2da44e18))
-                    .hover(|h| h.bg(rgba_const(0x2da44e35)))
-                    .child(
-                        svg()
-                            .path("icons/refresh.svg")
-                            .size(px(13.0))
-                            .text_color(rgba_const(0x3fb950ff)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            (this.on_update_extension)(index, cx);
-                        }),
-                    )
-            });
-
-            // Delete / Uninstall button for user-installed extensions (not built-in)
-            let trash = (!row.is_builtin()).then(|| {
-                div()
-                    .id(("ext-del", index))
-                    .w(px(26.0))
-                    .h(px(26.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.0))
-                    .bg(rgba_const(0xe5534b1a))
-                    .hover(|h| h.bg(rgba_const(0xe5534b35)))
-                    .child(
-                        svg()
-                            .path("icons/trash.svg")
-                            .size(px(14.0))
-                            .text_color(DANGER),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.delete_dialog = Some(index);
-                            cx.notify();
-                        }),
-                    )
-            });
-
-            list = list.child(
-                div()
-                    .id(("extension", index))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .px(px(14.0))
-                    .py(px(11.0))
-                    .bg(CARD)
+                    .gap(px(10.0))
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .bg(t.card_bg)
                     .border_1()
-                    .border_color(CARD_BORDER)
-                    .rounded(px(10.0))
-                    .hover(|h| h.bg(HOVER))
+                    .border_color(if is_search_focused {
+                        t.accent
+                    } else {
+                        t.card_border
+                    })
+                    .rounded(px(9.0))
+                    .cursor_text()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            (this.on_toggle_extension)(index, cx);
+                        cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                            this.search_input.update(cx, |input, cx| {
+                                input.focus_handle.focus(window, cx);
+                                input.start_blink(cx);
+                                input.on_mouse_down(event.position, cx);
+                            });
                         }),
                     )
-                    .child(up)
-                    .child(down)
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                        this.search_input.update(cx, |input, cx| {
+                            input.handle_key_down(event, window, cx);
+                        });
+                    }))
+                    .child(svg().path("icons/search.svg").size(px(15.0)).text_color(
+                        if is_search_focused {
+                            t.accent
+                        } else {
+                            t.text_muted
+                        },
+                    ))
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.5))
+                            .text_color(t.text_primary)
+                            .child(self.search_input.clone()),
+                    )
+                    .children(if has_query {
+                        Some(
+                            div()
+                                .id("btn-clear-search")
+                                .px(px(4.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .hover(|h| h.bg(t.hover_overlay))
+                                .cursor_pointer()
+                                .text_size(px(11.0))
+                                .text_color(t.text_muted)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.search_input.update(cx, |input, cx| {
+                                            input.clear(cx);
+                                        });
+                                    }),
+                                )
+                                .child("✕"),
+                        )
+                    } else {
+                        None
+                    })
+            })
+            .child(list)
+    }
+
+    fn extension_card(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = self.theme.clone();
+        let i = self.i18n;
+
+        let Some(row) = self.extensions.get(index).cloned() else {
+            return div().into_any_element();
+        };
+
+        let has_options = !row.options.is_empty();
+        let is_expanded = self.expanded_options == Some(index);
+        let enabled = row.enabled;
+        let is_builtin = row.is_builtin();
+        let is_online = row.is_online();
+        let can_move_up = index > 0;
+        let can_move_down = index + 1 < self.extensions.len();
+
+        let tag_label = match row.kind {
+            ExtensionKind::Builtin => i.tag_builtin(),
+            ExtensionKind::Online { .. } => i.tag_online(),
+            ExtensionKind::Local => i.tag_local(),
+        };
+
+        let initial_char = row.name.chars().next().unwrap_or('★');
+
+        let mut card_container = div()
+            .id(gpui::SharedString::from(format!("ext-card-{index}")))
+            .bg(t.card_bg)
+            .border_1()
+            .border_color(t.card_border)
+            .rounded(px(10.0))
+            .flex()
+            .flex_col();
+
+        let top_row = div()
+            .p(px(14.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(
+                        // Extension Icon Badge
+                        div()
+                            .size(px(36.0))
+                            .flex_shrink_0()
+                            .rounded(px(8.0))
+                            .bg(t.accent_subtle)
+                            .border_1()
+                            .border_color(t.accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_size(px(15.0))
+                            .text_color(t.accent)
+                            .child(initial_char.to_string()),
+                    )
+                    .child(
+                        div()
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
+                            .flex_1()
+                            .min_w(px(0.0))
                             .child(
                                 div()
                                     .flex()
@@ -1154,237 +1164,242 @@ impl SettingsView {
                                         div()
                                             .text_size(px(13.5))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(if row.failed { DANGER } else { TEXT })
+                                            .text_color(t.text_primary)
                                             .child(row.name.clone()),
                                     )
-                                    .child(badge),
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded(px(4.0))
+                                            .bg(t.bg)
+                                            .border_1()
+                                            .border_color(t.card_border)
+                                            .text_size(px(10.5))
+                                            .text_color(t.text_muted)
+                                            .child(tag_label),
+                                    ),
                             )
                             .child(
                                 div()
                                     .text_size(px(12.0))
-                                    .text_color(SECONDARY)
+                                    .text_color(t.text_secondary)
                                     .child(row.detail.clone()),
                             ),
-                    )
-                    .children(gear)
-                    .children(update_btn)
-                    .children(trash)
-                    .child(if row.failed {
-                        div().child("")
-                    } else {
-                        div().child(switch(row.enabled))
-                    }),
-            );
-
-            if self.expanded_options == Some(index) && has_options {
-                list = list.child(self.options_panel(index, window, cx));
-            }
-        }
-
-        if self.extensions.is_empty() {
-            list = list.child(
-                div()
-                    .py(px(24.0))
-                    .flex()
-                    .justify_center()
-                    .text_size(px(13.0))
-                    .text_color(SECONDARY)
-                    .child("还没有扩展。把扩展的 JSON 放进扩展目录即可。"),
-            );
-        }
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(18.0))
-            .child(self.heading("扩展", "以 JSON 文件安装的额外动作。"))
+                    ),
+            )
             .child(
-                div().flex().justify_end().child(
-                    div()
-                        .id("open-extensions")
-                        .flex()
-                        .items_center()
-                        .gap(px(7.0))
-                        .px(px(12.0))
-                        .py(px(6.0))
-                        .rounded(px(7.0))
-                        .bg(ACCENT)
-                        .hover(|h| h.bg(rgba_const(0x6b97ffff)))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                (this.on_open_extensions)(cx);
-                            }),
-                        )
-                        .child(nav_icon("icons/folder.svg", rgba_const(0xffffffff)))
-                        .child(
+                // Right controls
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .children(if can_move_up {
+                        Some(
                             div()
-                                .text_size(px(12.5))
-                                .text_color(rgba_const(0xffffffff))
-                                .child("打开扩展目录"),
-                        ),
-                ),
-            )
-            .child(list)
-    }
-
-    fn general(&self, cx: &Context<Self>) -> impl IntoElement {
-        // Which switch a row belongs to, so the click handler can be a plain
-        // `Copy` capture instead of borrowing the callback out of `self`.
-        #[derive(Clone, Copy)]
-        enum Setting {
-            Auto,
-            Fallback,
-            Hold,
-            Autostart,
-        }
-        use Setting::{Auto, Autostart, Fallback, Hold};
-
-        let row = |title: &str, detail: &str, on: bool, setting: Setting| {
-            div()
-                .id(match setting {
-                    Auto => "gen-auto",
-                    Fallback => "gen-fallback",
-                    Hold => "gen-hold",
-                    Autostart => "gen-autostart",
-                })
-                .flex()
-                .items_center()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(13.5))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(title.to_string()),
-                        )
-                        .child(
-                            div()
+                                .size(px(26.0))
+                                .rounded(px(6.0))
+                                .hover(|h| h.bg(t.hover_overlay))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .text_size(px(12.0))
-                                .text_color(SECONDARY)
-                                .child(detail.to_string()),
-                        ),
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| match setting {
-                        Auto => (this.on_toggle_auto)(cx),
-                        Fallback => (this.on_toggle_fallback)(cx),
-                        Hold => (this.on_toggle_hold)(cx),
-                        Autostart => (this.on_toggle_autostart)(cx),
+                                .text_color(t.text_secondary)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        (this.on_move_extension)(index, -1, cx);
+                                    }),
+                                )
+                                .child("▲"),
+                        )
+                    } else {
+                        Some(
+                            div()
+                                .size(px(26.0))
+                                .rounded(px(6.0))
+                                .cursor_default()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.0))
+                                .text_color(t.text_muted)
+                                .child("▲"),
+                        )
+                    })
+                    .children(if can_move_down {
+                        Some(
+                            div()
+                                .size(px(26.0))
+                                .rounded(px(6.0))
+                                .hover(|h| h.bg(t.hover_overlay))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.0))
+                                .text_color(t.text_secondary)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        (this.on_move_extension)(index, 1, cx);
+                                    }),
+                                )
+                                .child("▼"),
+                        )
+                    } else {
+                        Some(
+                            div()
+                                .size(px(26.0))
+                                .rounded(px(6.0))
+                                .cursor_default()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.0))
+                                .text_color(t.text_muted)
+                                .child("▼"),
+                        )
+                    })
+                    .child(
+                        // Toggle switch
+                        div()
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    (this.on_toggle_extension)(index, cx);
+                                }),
+                            )
+                            .child(self.render_switch(enabled)),
+                    )
+                    .children(if has_options {
+                        Some(
+                            div()
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded(px(6.0))
+                                .bg(if is_expanded { t.accent_subtle } else { t.bg })
+                                .border_1()
+                                .border_color(if is_expanded { t.accent } else { t.card_border })
+                                .hover(|h| h.border_color(t.card_border_hover))
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .text_color(if is_expanded {
+                                    t.accent
+                                } else {
+                                    t.text_secondary
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        if this.expanded_options == Some(index) {
+                                            this.expanded_options = None;
+                                        } else {
+                                            this.expanded_options = Some(index);
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(format!("⚙ {}", i.options())),
+                        )
+                    } else {
+                        None
+                    })
+                    .children(if is_online {
+                        Some(
+                            div()
+                                .size(px(26.0))
+                                .rounded(px(6.0))
+                                .hover(|h| h.bg(t.hover_overlay))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.0))
+                                .text_color(t.accent)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        (this.on_update_extension)(index, cx);
+                                    }),
+                                )
+                                .child("🔄"),
+                        )
+                    } else {
+                        None
+                    })
+                    .children(if !is_builtin {
+                        Some(
+                            div()
+                                .size(px(26.0))
+                                .rounded(px(6.0))
+                                .hover(|h| h.bg(t.danger_subtle))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.0))
+                                .text_color(t.danger)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.delete_dialog = Some(index);
+                                        cx.notify();
+                                    }),
+                                )
+                                .child("🗑"),
+                        )
+                    } else {
+                        None
                     }),
-                )
-                .child(switch(on))
-        };
-
-        let info = |label: &str, value: String| {
-            div()
-                .flex()
-                .items_center()
-                .child(div().flex_1().text_size(px(13.5)).child(label.to_string()))
-                .child(div().text_size(px(13.0)).text_color(SECONDARY).child(value))
-        };
-
-        let mut rows = vec![
-            row(
-                "自动划词",
-                "选中文字后立即弹出动作条",
-                self.auto_trigger,
-                Auto,
-            )
-            .into_any_element(),
-            row(
-                "剪贴板捕获",
-                "在应用不配合时回退用剪贴板读取选区",
-                self.clipboard_fallback,
-                Fallback,
-            )
-            .into_any_element(),
-            row(
-                "长按弹出",
-                "在任意位置按住鼠标左键约半秒，弹出粘贴动作条",
-                self.hold_trigger,
-                Hold,
-            )
-            .into_any_element(),
-            row(
-                "开机自启",
-                "登录 Windows 时自动运行",
-                self.start_with_windows,
-                Autostart,
-            )
-            .into_any_element(),
-            info("划词快捷键", self.hotkey.clone()).into_any_element(),
-            info("动作条偏移", format!("{} px", self.bar_offset)).into_any_element(),
-        ];
-
-        if !self.hotkey_active {
-            rows.push(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(DANGER)
-                    .child(format!(
-                        "快捷键 {} 未能注册：可能已被其他程序占用。可在设置文件中修改。",
-                        self.hotkey
-                    ))
-                    .into_any_element(),
             );
-        }
-        if self.clipboard_stood_down {
-            rows.push(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(DANGER)
-                    .child("有程序正占用剪贴板，剪贴板捕获暂时不可用。")
-                    .into_any_element(),
-            );
+
+        card_container = card_container.child(top_row);
+
+        if is_expanded && has_options {
+            let options_panel = self.options_panel(index, window, cx);
+            card_container = card_container.child(options_panel);
         }
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(18.0))
-            .child(self.heading("常规", "什么时候弹出，以及用什么方式读取选区。"))
-            .child(self.card(rows))
+        card_container.into_any_element()
     }
 
-    /// The expanded options panel under a row: one control per declared
-    /// option, writing back through `on_set_option`.
     fn options_panel(
         &mut self,
         ext_index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let t = &self.theme;
         let Some(row) = self.extensions.get(ext_index).cloned() else {
             return div().into_any_element();
         };
 
         let mut panel = div()
-            .mx(px(6.0))
-            .px(px(14.0))
-            .py(px(10.0))
-            .bg(CARD)
+            .mx(px(14.0))
+            .mb(px(14.0))
+            .p(px(14.0))
+            .bg(t.bg)
             .border_1()
-            .border_color(CARD_BORDER)
-            .rounded(px(10.0))
+            .border_color(t.card_border)
+            .rounded(px(8.0))
             .flex()
             .flex_col()
-            .gap(px(8.0));
+            .gap(px(10.0));
 
         for field in &row.options {
             let label = div()
-                .w(px(120.0))
-                .flex()
+                .w(px(140.0))
                 .flex_none()
-                .items_center()
                 .text_size(px(12.5))
-                .text_color(SECONDARY)
+                .text_color(t.text_secondary)
                 .child(field.label.clone());
 
             let control: gpui::AnyElement = match &field.kind {
@@ -1392,109 +1407,273 @@ impl SettingsView {
                     let on = field.value == "1";
                     let id = field.id.clone();
                     div()
-                        .id(gpui::SharedString::from(format!(
-                            "opt-toggle-{ext_index}-{}",
-                            field.id
-                        )))
+                        .cursor_pointer()
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
-                                (this.on_set_option)(ext_index, id.clone(), toggle_value(&on), cx);
+                                let new_val = if on { "0" } else { "1" };
+                                (this.on_set_option)(
+                                    ext_index,
+                                    id.clone(),
+                                    new_val.to_string(),
+                                    cx,
+                                );
                             }),
                         )
-                        .child(switch(on))
+                        .child(self.render_switch(on))
                         .into_any_element()
                 }
 
                 OptionFieldKind::Choice { values, labels } => {
-                    let mut chips = div().flex().flex_wrap().gap(px(6.0));
-                    for (value_index, value) in values.iter().enumerate() {
-                        let selected = *value == field.value;
-                        let label_text = labels
-                            .get(value_index)
-                            .cloned()
-                            .unwrap_or_else(|| value.clone());
-                        let value = value.clone();
-                        chips = chips.child(
+                    let opt_key = format!("{}:{}", row.id, field.id);
+                    let is_open = self.open_option_dropdown.as_deref() == Some(&opt_key);
+
+                    let selected_index = values.iter().position(|v| v == &field.value);
+                    let current_label = selected_index
+                        .and_then(|idx| labels.get(idx).cloned())
+                        .unwrap_or_else(|| field.value.clone());
+
+                    let mut dropdown = div()
+                        .id(gpui::ElementId::Name(
+                            format!("opt-dd-cnt-{ext_index}-{}", field.id).into(),
+                        ))
+                        .relative()
+                        .w(px(220.0));
+
+                    let opt_key_for_toggle = opt_key.clone();
+                    let trigger = div()
+                        .id(gpui::ElementId::Name(
+                            format!("opt-dd-trig-{ext_index}-{}", field.id).into(),
+                        ))
+                        .h(px(32.0))
+                        .px(px(10.0))
+                        .rounded(px(6.0))
+                        .bg(t.input_bg)
+                        .border_1()
+                        .border_color(if is_open { t.accent } else { t.input_border })
+                        .hover(|h| h.border_color(t.card_border_hover))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if this.open_option_dropdown.as_deref() == Some(&opt_key_for_toggle)
+                                {
+                                    this.open_option_dropdown = None;
+                                } else {
+                                    this.open_option_dropdown = Some(opt_key_for_toggle.clone());
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .child(
                             div()
-                                .id(gpui::SharedString::from(format!(
-                                    "opt-chip-{ext_index}-{}-{value_index}",
-                                    field.id
-                                )))
-                                .px(px(10.0))
-                                .py(px(4.0))
-                                .rounded(px(7.0))
-                                .text_size(px(12.0))
-                                .map(|s| {
-                                    if selected {
-                                        s.bg(ACCENT).text_color(rgba_const(0xffffffff))
+                                .text_size(px(12.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(t.text_primary)
+                                .truncate()
+                                .child(current_label),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(t.text_muted)
+                                .child(if is_open { "▲" } else { "▼" }),
+                        );
+
+                    dropdown = dropdown.child(trigger);
+
+                    if is_open {
+                        let mut menu = div()
+                            .id(gpui::ElementId::Name(
+                                format!("opt-dd-menu-{ext_index}-{}", field.id).into(),
+                            ))
+                            .p(px(4.0))
+                            .rounded(px(8.0))
+                            .bg(t.card_bg)
+                            .border_1()
+                            .border_color(t.card_border)
+                            .shadow_lg()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0));
+
+                        for (value_index, value) in values.iter().enumerate() {
+                            let is_selected = value == &field.value;
+                            let label_text = labels
+                                .get(value_index)
+                                .cloned()
+                                .unwrap_or_else(|| value.clone());
+                            let val = value.clone();
+                            let f_id = field.id.clone();
+
+                            menu = menu.child(
+                                div()
+                                    .id(gpui::ElementId::Name(
+                                        format!("opt-item-{ext_index}-{}-{value_index}", field.id)
+                                            .into(),
+                                    ))
+                                    .px(px(10.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .hover(|h| h.bg(t.hover_overlay))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.open_option_dropdown = None;
+                                            (this.on_set_option)(
+                                                ext_index,
+                                                f_id.clone(),
+                                                val.clone(),
+                                                cx,
+                                            );
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(if is_selected {
+                                                gpui::FontWeight::BOLD
+                                            } else {
+                                                gpui::FontWeight::NORMAL
+                                            })
+                                            .text_color(if is_selected {
+                                                t.accent
+                                            } else {
+                                                t.text_primary
+                                            })
+                                            .child(label_text),
+                                    )
+                                    .children(if is_selected {
+                                        Some(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(t.accent)
+                                                .child("✓"),
+                                        )
                                     } else {
-                                        s.bg(TRACK_OFF)
-                                            .text_color(SECONDARY)
-                                            .hover(|h| h.text_color(TEXT))
-                                    }
-                                })
-                                .child(label_text)
-                                .on_mouse_down(MouseButton::Left, {
-                                    let field_id = field.id.clone();
-                                    cx.listener(move |this, _, _, cx| {
-                                        (this.on_set_option)(
-                                            ext_index,
-                                            field_id.clone(),
-                                            value.clone(),
-                                            cx,
-                                        );
-                                    })
-                                }),
+                                        None
+                                    }),
+                            );
+                        }
+
+                        dropdown = dropdown.child(
+                            gpui::deferred(
+                                div()
+                                    .absolute()
+                                    .top_full()
+                                    .left_0()
+                                    .mt(px(4.0))
+                                    .w(px(220.0))
+                                    .child(menu),
+                            )
+                            .with_priority(1),
                         );
                     }
-                    chips.into_any_element()
+
+                    dropdown.into_any_element()
                 }
 
                 OptionFieldKind::Text { .. } | OptionFieldKind::Secret => {
-                    let multiline = matches!(field.kind, OptionFieldKind::Text { multiline: true });
-                    // Keyed by extension slot + option id, so the editing
-                    // state survives re-renders (which happen on every write).
-                    let key: gpui::SharedString =
-                        format!("opt-input-{ext_index}-{}", field.id).into();
-                    let element_id = gpui::ElementId::Name(key.clone());
-                    let initial = field.value.clone();
-                    let state = gpui_elements::editable_text::EditableTextState::use_keyed_init(
-                        element_id.clone(),
-                        window,
-                        cx,
-                        move |_, _| {
-                            gpui_elements::editable_text::StringStorage::from(initial.clone())
-                        },
-                    );
+                    let is_secret = matches!(field.kind, OptionFieldKind::Secret);
+                    let opt_key = format!("{}:{}", row.id, field.id);
+                    let not_set_str = self.i18n.t("未设置", "Not set").to_string();
 
-                    // One subscription per field, on the frame it first appears.
-                    if self.subscribed_text.insert(key.to_string()) {
-                        let id = field.id.clone();
+                    let input_entity = if let Some(existing) = self.option_inputs.get(&opt_key) {
+                        let current_val = existing.read(cx).text().to_string();
+                        if existing.read(cx).is_secret != is_secret {
+                            existing.update(cx, |input, cx| {
+                                input.set_secret(is_secret, cx);
+                            });
+                        }
+                        if !existing.read(cx).focus_handle.is_focused(window)
+                            && current_val != field.value
+                        {
+                            existing.update(cx, |input, cx| {
+                                input.set_text_silent(field.value.clone(), cx);
+                            });
+                        }
+                        existing.clone()
+                    } else {
+                        let val = field.value.clone();
+                        let entity = cx.new(|cx| {
+                            let mut ti = crate::text_input::TextInput::new(not_set_str, cx);
+                            ti.set_secret(is_secret, cx);
+                            ti.set_text_silent(val, cx);
+                            ti
+                        });
+                        let ext_idx = ext_index;
+                        let f_id = field.id.clone();
                         cx.subscribe(
-                            &state,
-                            move |this,
-                                  state,
-                                  _: &gpui_elements::editable_text::TextChanged,
-                                  cx| {
-                                let text = state.read(cx).as_str().to_string();
-                                (this.on_set_option)(ext_index, id.clone(), text, cx);
+                            &entity,
+                            move |this, _, event: &crate::text_input::TextInputEvent, cx| {
+                                if let crate::text_input::TextInputEvent::Change(text) = event {
+                                    (this.on_set_option)(ext_idx, f_id.clone(), text.clone(), cx);
+                                }
                             },
                         )
                         .detach();
-                    }
+                        self.option_inputs.insert(opt_key.clone(), entity.clone());
+                        entity
+                    };
 
-                    gpui_elements::editable_text::text_input(element_id)
-                        .state(state.downgrade())
-                        .multiline(multiline)
-                        .placeholder("未设置")
-                        .placeholder_color(gpui::hsla(0.0, 0.0, 0.63, 1.0))
-                        .h(if multiline { px(72.0) } else { px(28.0) })
-                        .px(px(8.0))
+                    let is_focused = input_entity.read(cx).focus_handle.is_focused(window);
+                    let focus_handle = input_entity.read(cx).focus_handle.clone();
+                    let input_for_click = input_entity.clone();
+                    let input_for_key = input_entity.clone();
+
+                    div()
+                        .id(gpui::ElementId::Name(
+                            format!("opt-input-box-{ext_index}-{}", field.id).into(),
+                        ))
+                        .track_focus(&focus_handle)
+                        .w(px(220.0))
+                        .h(px(32.0))
+                        .px(px(10.0))
+                        .bg(t.input_bg)
                         .border_1()
-                        .border_color(CARD_BORDER)
-                        .rounded(px(7.0))
+                        .border_color(if is_focused { t.accent } else { t.input_border })
+                        .rounded(px(6.0))
+                        .cursor_text()
+                        .flex()
+                        .items_center()
                         .text_size(px(12.5))
+                        .text_color(t.text_primary)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |_this, event: &gpui::MouseDownEvent, window, cx| {
+                                input_for_click.update(cx, |inp, cx| {
+                                    inp.focus_handle.focus(window, cx);
+                                    inp.start_blink(cx);
+                                    inp.on_mouse_down(event.position, cx);
+                                });
+                            }),
+                        )
+                        .on_key_down(cx.listener(
+                            move |_this, event: &gpui::KeyDownEvent, window, cx| {
+                                input_for_key.update(cx, |inp, cx| {
+                                    inp.handle_key_down(event, window, cx);
+                                });
+                            },
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .items_center()
+                                .child(input_entity.clone()),
+                        )
                         .into_any_element()
                 }
             };
@@ -1512,28 +1691,1031 @@ impl SettingsView {
         panel.into_any_element()
     }
 
-    fn about(&self) -> impl IntoElement {
+    // ==========================================
+    // GENERAL PREFERENCES PAGE
+    // ==========================================
+    fn theme_dropdown(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        let t = &self.theme;
+        let i = &self.i18n;
+
+        let options = [
+            (ThemeMode::System, i.theme_system(), "🖥️"),
+            (ThemeMode::Dark, i.theme_dark(), "🌙"),
+            (ThemeMode::Light, i.theme_light(), "☀️"),
+        ];
+
+        let (_cur_mode, cur_label, cur_icon) = options
+            .iter()
+            .find(|(m, _, _)| *m == self.theme_mode)
+            .cloned()
+            .unwrap_or((ThemeMode::System, i.theme_system(), "🖥️"));
+
+        let is_open = self.theme_menu_open;
+
+        let mut dropdown = div().id("theme-dropdown-container").relative().w(px(180.0));
+
+        let trigger = div()
+            .id("theme-dropdown-trigger")
+            .px(px(12.0))
+            .py(px(7.0))
+            .rounded(px(8.0))
+            .bg(t.input_bg)
+            .border_1()
+            .border_color(if is_open { t.accent } else { t.card_border })
+            .hover(|h| h.border_color(t.card_border_hover))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.theme_menu_open = !this.theme_menu_open;
+                    this.lang_menu_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().text_size(px(13.0)).child(cur_icon))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(t.text_primary)
+                            .child(cur_label),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(t.text_muted)
+                    .child(if is_open { "▲" } else { "▼" }),
+            );
+
+        dropdown = dropdown.child(trigger);
+
+        if is_open {
+            let mut menu = div()
+                .id("theme-dropdown-menu")
+                .p(px(4.0))
+                .rounded(px(8.0))
+                .bg(t.card_bg)
+                .border_1()
+                .border_color(t.card_border)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(2.0));
+
+            for (mode, label, icon) in options {
+                let active = self.theme_mode == mode;
+                menu = menu.child(
+                    div()
+                        .id(gpui::SharedString::from(format!(
+                            "theme-opt-{}",
+                            mode.as_str()
+                        )))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .hover(|h| h.bg(t.hover_overlay))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.theme_menu_open = false;
+                                (this.on_set_theme)(mode, cx);
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().text_size(px(13.0)).child(icon))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(if active {
+                                            gpui::FontWeight::BOLD
+                                        } else {
+                                            gpui::FontWeight::NORMAL
+                                        })
+                                        .text_color(if active { t.accent } else { t.text_primary })
+                                        .child(label),
+                                ),
+                        )
+                        .children(if active {
+                            Some(div().text_size(px(12.0)).text_color(t.accent).child("✓"))
+                        } else {
+                            None
+                        }),
+                );
+            }
+
+            dropdown = dropdown.child(
+                gpui::deferred(
+                    div()
+                        .absolute()
+                        .top_full()
+                        .right_0()
+                        .mt(px(4.0))
+                        .w(px(180.0))
+                        .child(menu),
+                )
+                .with_priority(1),
+            );
+        }
+
+        dropdown.into_any_element()
+    }
+
+    fn lang_dropdown(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        let t = &self.theme;
+        let i = &self.i18n;
+
+        let options = [
+            (Language::System, i.lang_system(), "🌐", "Auto"),
+            (Language::Zh, "简体中文", "🇨🇳", "zh-CN"),
+            (Language::En, "English", "🇺🇸", "en-US"),
+        ];
+
+        let (_cur_lang, cur_label, cur_icon, _) = options
+            .iter()
+            .find(|(l, _, _, _)| *l == self.language)
+            .cloned()
+            .unwrap_or((Language::System, i.lang_system(), "🌐", "Auto"));
+
+        let is_open = self.lang_menu_open;
+
+        let mut dropdown = div().id("lang-dropdown-container").relative().w(px(180.0));
+
+        let trigger = div()
+            .id("lang-dropdown-trigger")
+            .px(px(12.0))
+            .py(px(7.0))
+            .rounded(px(8.0))
+            .bg(t.input_bg)
+            .border_1()
+            .border_color(if is_open { t.accent } else { t.card_border })
+            .hover(|h| h.border_color(t.card_border_hover))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.lang_menu_open = !this.lang_menu_open;
+                    this.theme_menu_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().text_size(px(13.0)).child(cur_icon))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(t.text_primary)
+                            .child(cur_label),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(t.text_muted)
+                    .child(if is_open { "▲" } else { "▼" }),
+            );
+
+        dropdown = dropdown.child(trigger);
+
+        if is_open {
+            let mut menu = div()
+                .id("lang-dropdown-menu")
+                .p(px(4.0))
+                .rounded(px(8.0))
+                .bg(t.card_bg)
+                .border_1()
+                .border_color(t.card_border)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(2.0));
+
+            for (lang, label, icon, code) in options {
+                let active = self.language == lang;
+                menu = menu.child(
+                    div()
+                        .id(gpui::SharedString::from(format!(
+                            "lang-opt-{}",
+                            lang.as_str()
+                        )))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .hover(|h| h.bg(t.hover_overlay))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.lang_menu_open = false;
+                                (this.on_set_language)(lang, cx);
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().text_size(px(13.0)).child(icon))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(if active {
+                                            gpui::FontWeight::BOLD
+                                        } else {
+                                            gpui::FontWeight::NORMAL
+                                        })
+                                        .text_color(if active { t.accent } else { t.text_primary })
+                                        .child(label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(if active { t.accent } else { t.text_muted })
+                                .child(if active { "✓" } else { code }),
+                        ),
+                );
+            }
+
+            dropdown = dropdown.child(
+                gpui::deferred(
+                    div()
+                        .absolute()
+                        .top_full()
+                        .right_0()
+                        .mt(px(4.0))
+                        .w(px(180.0))
+                        .child(menu),
+                )
+                .with_priority(1),
+            );
+        }
+
+        dropdown.into_any_element()
+    }
+
+    // ==========================================
+    // GENERAL PREFERENCES PAGE
+    // ==========================================
+    fn general(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = &self.theme;
+        let i = &self.i18n;
+
+        let cur_offset = self.bar_offset;
+
         div()
             .flex()
             .flex_col()
-            .gap(px(18.0))
-            .child(self.heading("关于", "选中文本，即刻动作。"))
-            .child(self.card(vec![
+            .gap(px(20.0))
+            .child(self.heading(i.gen_title(), i.gen_subtitle()))
+            .child(
+                // Trigger section
                 div()
-                    .text_size(px(15.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(format!("flyclip v{}", self.version))
-                    .into_any_element(),
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child(i.group_trigger()),
+                    )
+                    .child(
+                        self.card(vec![
+                            self.toggle_row(
+                                "auto-gen",
+                                i.auto_trigger_label(),
+                                i.auto_trigger_desc(),
+                                self.auto_trigger,
+                                |this, cx| (this.on_toggle_auto)(cx),
+                                cx,
+                            ),
+                            self.toggle_row(
+                                "hold-gen",
+                                i.hold_trigger_label(),
+                                i.hold_trigger_desc(),
+                                self.hold_trigger,
+                                |this, cx| (this.on_toggle_hold)(cx),
+                                cx,
+                            ),
+                            self.toggle_row(
+                                "fallback-gen",
+                                i.fallback_label(),
+                                i.fallback_desc(),
+                                self.clipboard_fallback,
+                                |this, cx| (this.on_toggle_fallback)(cx),
+                                cx,
+                            ),
+                        ]),
+                    ),
+            )
+            .child(
+                // Hotkey section
                 div()
-                    .text_size(px(12.5))
-                    .text_color(SECONDARY)
-                    .child("Windows 划词动作条，界面由 GPUI 渲染。")
-                    .into_any_element(),
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child(i.group_hotkey()),
+                    )
+                    .child(
+                        self.card(vec![
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.5))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(t.text_primary)
+                                                .child(i.hotkey_label()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(t.text_secondary)
+                                                .child(i.hotkey_desc()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(px(12.0))
+                                        .py(px(6.0))
+                                        .rounded(px(7.0))
+                                        .bg(t.bg)
+                                        .border_1()
+                                        .border_color(t.card_border)
+                                        .text_size(px(13.0))
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(t.accent)
+                                        .child(self.hotkey.clone()),
+                                )
+                                .into_any_element(),
+                        ]),
+                    ),
+            )
+            .child(
+                // Appearance & Theme section
                 div()
-                    .text_size(px(12.5))
-                    .text_color(SECONDARY)
-                    .child("github.com/flyclip/flyclip")
-                    .into_any_element(),
-            ]))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child(i.group_appearance()),
+                    )
+                    .child(
+                        self.card(vec![
+                            // Row 1: Theme Dropdown
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.5))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(t.text_primary)
+                                                .child(i.t("主题模式", "Theme Mode")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(t.text_secondary)
+                                                .child(i.t("选择深色、浅色模式或跟随系统深浅色设置", "Choose dark, light mode or match OS appearance")),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .child(self.theme_dropdown(cx)),
+                                )
+                                .into_any_element(),
+
+                            // Row 2: Language Dropdown
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.5))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(t.text_primary)
+                                                .child(i.t("显示语言", "Display Language")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(t.text_secondary)
+                                                .child(i.t("默认自动跟随电脑系统语言，也可手动指定", "Defaults to matching system language, or can be set manually")),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .child(self.lang_dropdown(cx)),
+                                )
+                                .into_any_element(),
+
+                            // Row 3: Bar Offset
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.5))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(t.text_primary)
+                                                .child(i.bar_offset_label()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(t.text_secondary)
+                                                .child(i.bar_offset_desc()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .size(px(26.0))
+                                                .rounded(px(6.0))
+                                                .bg(t.bg)
+                                                .border_1()
+                                                .border_color(t.card_border)
+                                                .hover(|h| h.border_color(t.card_border_hover))
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(13.0))
+                                                .text_color(t.text_primary)
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        (this.on_set_bar_offset)(cur_offset - 2, cx);
+                                                    }),
+                                                )
+                                                .child("-"),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(50.0))
+                                                .flex()
+                                                .justify_center()
+                                                .text_size(px(13.0))
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(t.text_primary)
+                                                .child(format!("{cur_offset} px")),
+                                        )
+                                        .child(
+                                            div()
+                                                .size(px(26.0))
+                                                .rounded(px(6.0))
+                                                .bg(t.bg)
+                                                .border_1()
+                                                .border_color(t.card_border)
+                                                .hover(|h| h.border_color(t.card_border_hover))
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(13.0))
+                                                .text_color(t.text_primary)
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        (this.on_set_bar_offset)(cur_offset + 2, cx);
+                                                    }),
+                                                )
+                                                .child("+"),
+                                        ),
+                                )
+                                .into_any_element(),
+                        ]),
+                    ),
+            )
+            .child(
+                // System Integration
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child(i.group_system()),
+                    )
+                    .child(
+                        self.card(vec![
+                            self.toggle_row(
+                                "autostart-gen",
+                                i.autostart_label(),
+                                i.autostart_desc(),
+                                self.start_with_windows,
+                                |this, cx| (this.on_toggle_autostart)(cx),
+                                cx,
+                            ),
+                        ]),
+                    ),
+            )
+    }
+
+    // ==========================================
+    // ABOUT PAGE
+    // ==========================================
+    fn about(&self) -> impl IntoElement {
+        let t = &self.theme;
+        let i = &self.i18n;
+
+        let link_card = |icon: &'static str, title: &'static str, url: &'static str| {
+            div()
+                .p(px(14.0))
+                .rounded(px(10.0))
+                .bg(t.card_bg)
+                .border_1()
+                .border_color(t.card_border)
+                .hover(|h| h.border_color(t.accent))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_between()
+                .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                    let _ = flyclip_exec::open_url(url);
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().text_size(px(16.0)).child(icon))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(t.text_primary)
+                                .child(title),
+                        ),
+                )
+                .child(div().text_size(px(12.0)).text_color(t.accent).child("↗"))
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .child(
+                // Hero Banner
+                div()
+                    .p(px(24.0))
+                    .rounded(px(14.0))
+                    .bg(t.card_bg)
+                    .border_1()
+                    .border_color(t.card_border)
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(14.0))
+                            .child(
+                                div()
+                                    .size(px(48.0))
+                                    .rounded(px(12.0))
+                                    .bg(t.accent)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        svg()
+                                            .path("icons/paste.svg")
+                                            .size(px(24.0))
+                                            .text_color(rgba_const(0xffffffff)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(20.0))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(t.text_primary)
+                                            .child("FlyClip"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(t.accent)
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .child(format!("Release v{}", self.version)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(t.text_secondary)
+                            .child(i.about_tagline()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(link_card(
+                        "🌐",
+                        i.about_website(),
+                        "https://flyclip-app.github.io",
+                    ))
+                    .child(link_card(
+                        "🧩",
+                        i.about_market(),
+                        "https://flyclip-app.github.io/extensions/",
+                    ))
+                    .child(link_card(
+                        "💻",
+                        i.about_repo(),
+                        "https://github.com/flyclip-app/flyclip",
+                    ))
+                    .child(link_card(
+                        "📜",
+                        i.about_license(),
+                        "https://github.com/flyclip-app/flyclip/blob/main/LICENSE",
+                    )),
+            )
+            .child(
+                div()
+                    .p(px(14.0))
+                    .rounded(px(10.0))
+                    .bg(t.bg)
+                    .text_size(px(12.0))
+                    .text_color(t.text_muted)
+                    .flex()
+                    .justify_between()
+                    .child("Built with Rust, GPUI, and QuickJS")
+                    .child("MIT License © 2026 FlyClip Contributors"),
+            )
+    }
+
+    // ==========================================
+    // DIALOG OVERLAYS
+    // ==========================================
+    fn install_dialog_overlay(
+        &self,
+        dialog: &InstallDialog,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = &self.theme;
+        let i = &self.i18n;
+
+        let name = dialog.name.clone();
+        let id_label = dialog
+            .id
+            .clone()
+            .unwrap_or_else(|| "com.flyclip.extension".to_string());
+        let source_label = dialog.source.clone();
+
+        div()
+            .id("install-dialog-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgba_const(0x0a0b0dbb))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                div()
+                    .id("install-dialog-modal")
+                    .w(px(460.0))
+                    .bg(t.card_bg)
+                    .border_1()
+                    .border_color(t.card_border)
+                    .rounded(px(14.0))
+                    .p(px(24.0))
+                    .shadow_xl()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .size(px(42.0))
+                                    .rounded(px(10.0))
+                                    .bg(t.accent_subtle)
+                                    .border_1()
+                                    .border_color(t.accent)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        svg()
+                                            .path("icons/grid.svg")
+                                            .size(px(20.0))
+                                            .text_color(t.accent),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(16.0))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(t.text_primary)
+                                            .child(i.install_title()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(t.text_secondary)
+                                            .child(i.install_warning()),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p(px(14.0))
+                            .bg(t.bg)
+                            .border_1()
+                            .border_color(t.card_border)
+                            .rounded(px(8.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .text_size(px(13.0))
+                                    .child(div().text_color(t.text_secondary).child("Name"))
+                                    .child(
+                                        div()
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(t.text_primary)
+                                            .child(name),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .text_size(px(12.0))
+                                    .child(div().text_color(t.text_secondary).child("ID"))
+                                    .child(div().text_color(t.text_muted).child(id_label)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .text_size(px(12.0))
+                                    .child(div().text_color(t.text_secondary).child("Source"))
+                                    .child(div().text_color(t.accent).child(source_label)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .id("btn-cancel-install")
+                                    .px(px(16.0))
+                                    .py(px(7.0))
+                                    .rounded(px(7.0))
+                                    .bg(t.bg)
+                                    .border_1()
+                                    .border_color(t.card_border)
+                                    .hover(|h| h.border_color(t.card_border_hover))
+                                    .cursor_pointer()
+                                    .text_size(px(13.0))
+                                    .text_color(t.text_secondary)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            (this.on_cancel_install)(cx);
+                                        }),
+                                    )
+                                    .child(i.cancel()),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-confirm-install")
+                                    .px(px(16.0))
+                                    .py(px(7.0))
+                                    .rounded(px(7.0))
+                                    .bg(t.accent)
+                                    .hover(|h| h.bg(t.accent_hover))
+                                    .cursor_pointer()
+                                    .text_size(px(13.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgba_const(0xffffffff))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            (this.on_confirm_install)(cx);
+                                        }),
+                                    )
+                                    .child(i.confirm()),
+                            ),
+                    ),
+            )
+    }
+
+    fn delete_dialog_overlay(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = &self.theme;
+        let i = &self.i18n;
+
+        let ext_name = self
+            .extensions
+            .get(index)
+            .map(|e| e.name.clone())
+            .unwrap_or_default();
+
+        div()
+            .id("delete-dialog-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgba_const(0x0a0b0dbb))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(400.0))
+                    .bg(t.card_bg)
+                    .border_1()
+                    .border_color(t.card_border)
+                    .rounded(px(14.0))
+                    .p(px(22.0))
+                    .shadow_xl()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .text_size(px(16.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(t.danger)
+                            .child(i.delete_title()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(t.text_secondary)
+                            .child(format!("{}【{}】？", i.delete_warning(), ext_name)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .px(px(14.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(t.bg)
+                                    .border_1()
+                                    .border_color(t.card_border)
+                                    .cursor_pointer()
+                                    .text_size(px(12.5))
+                                    .text_color(t.text_secondary)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.delete_dialog = None;
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(i.cancel()),
+                            )
+                            .child(
+                                div()
+                                    .px(px(14.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(t.danger)
+                                    .cursor_pointer()
+                                    .text_size(px(12.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgba_const(0xffffffff))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.delete_dialog = None;
+                                            (this.on_delete_extension)(index, cx);
+                                        }),
+                                    )
+                                    .child(i.delete()),
+                            ),
+                    ),
+            )
     }
 }

@@ -78,7 +78,9 @@ fn main() {
                     unsafe { SetCursorPos(900, 500).ok().expect("set cursor") };
                     std::thread::sleep(std::time::Duration::from_millis(40));
                     let mut cursor = POINT::default();
-                    unsafe { GetCursorPos(&mut cursor) };
+                    unsafe {
+                        let _ = GetCursorPos(&mut cursor);
+                    };
                     bar.show_at(Anchor::at(
                         flyclip_core::Point::new(cursor.x, cursor.y),
                         Place::Below,

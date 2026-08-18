@@ -583,27 +583,83 @@ fn build_options(root: &Value, warnings: &mut Vec<String>) -> Vec<OptionDef> {
 /// Read a possibly-localised string.
 ///
 /// The value is either a plain string or a language map. Preference goes to the
-/// user's language, then English (which the format requires), then whatever is
-/// there — an extension in one language only should still be usable.
+/// user's language (including dialect/region matches like zh-CN, zh-Hans, zh_CN),
+/// then English (which the format requires), then whatever is there.
 fn localized(value: Option<&Value>) -> Option<String> {
     match value? {
         Value::String(s) => Some(s.clone()),
         Value::Object(map) => {
             let preferred = user_language();
-            map.get(&preferred)
-                .or_else(|| preferred.split('-').next().and_then(|base| map.get(base)))
-                .or_else(|| map.get("en"))
-                .or_else(|| map.values().next())
-                .and_then(as_string)
+            let preferred_lower = preferred.to_ascii_lowercase();
+            let preferred_base = preferred_lower
+                .split(['-', '_', ' '])
+                .next()
+                .unwrap_or(&preferred_lower);
+
+            // 1. Exact match (case-insensitive & separator-agnostic, e.g. "zh-cn" == "zh cn" == "zh_CN")
+            let preferred_clean = preferred_lower.replace(['-', '_', ' '], "");
+            if let Some(val) = map.iter().find_map(|(k, v)| {
+                let k_clean = k.to_ascii_lowercase().replace(['-', '_', ' '], "");
+                if k_clean == preferred_clean {
+                    as_string(v)
+                } else {
+                    None
+                }
+            }) {
+                return Some(val);
+            }
+
+            // 2. Base language prefix match (e.g. preferred is "zh", match "zh-CN", "zh-Hans", "zh_CN", "zh cn")
+            if let Some(val) = map.iter().find_map(|(k, v)| {
+                let k_lower = k.to_ascii_lowercase();
+                let k_base = k_lower.split(['-', '_', ' ']).next().unwrap_or(&k_lower);
+                if k_base == preferred_base {
+                    as_string(v)
+                } else {
+                    None
+                }
+            }) {
+                return Some(val);
+            }
+
+            // 3. Fallback to English ("en", "en-US", "en-GB", "en_US", "en us")
+            if let Some(val) = map.iter().find_map(|(k, v)| {
+                let k_lower = k.to_ascii_lowercase();
+                let k_base = k_lower.split(['-', '_', ' ']).next().unwrap_or(&k_lower);
+                if k_base == "en" { as_string(v) } else { None }
+            }) {
+                return Some(val);
+            }
+
+            // 4. Fallback to whatever first entry exists in the map
+            map.values().find_map(as_string)
         }
         _ => None,
     }
 }
 
-fn user_language() -> String {
-    std::env::var("FLYCLIP_LANG")
-        .unwrap_or_else(|_| "en".into())
-        .to_ascii_lowercase()
+static PREFERRED_LANGUAGE: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+pub fn set_preferred_language(lang: impl Into<String>) {
+    if let Ok(mut lock) = PREFERRED_LANGUAGE.write() {
+        *lock = Some(lang.into().to_ascii_lowercase());
+    }
+}
+
+pub fn user_language() -> String {
+    if let Ok(lock) = PREFERRED_LANGUAGE.read()
+        && let Some(lang) = lock.as_deref()
+    {
+        return lang.to_ascii_lowercase();
+    }
+    if let Ok(val) = std::env::var("FLYCLIP_LANG") {
+        return val.to_ascii_lowercase();
+    }
+    if flyclip_core::system_is_chinese() {
+        "zh".into()
+    } else {
+        "en".into()
+    }
 }
 
 fn as_string(value: &Value) -> Option<String> {
@@ -612,7 +668,10 @@ fn as_string(value: &Value) -> Option<String> {
 
 fn string_list(value: Option<&Value>) -> Vec<String> {
     match value {
-        Some(Value::Array(items)) => items.iter().filter_map(as_string).collect(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| localized(Some(item)).or_else(|| as_string(item)))
+            .collect(),
         Some(Value::String(one)) => vec![one.clone()],
         _ => Vec::new(),
     }
@@ -828,11 +887,24 @@ mod tests {
 
     #[test]
     fn localized_strings_prefer_english_then_anything() {
+        set_preferred_language("en");
         let built = build(json!({
             "name": { "en": "Search", "zh-hans": "搜索" },
             "url": "https://x"
         }));
         assert_eq!(built.extension.name, "Search");
+
+        set_preferred_language("zh");
+        let built_zh = build(json!({
+            "name": { "en": "Search", "zh cn": "搜索" },
+            "description": { "en": "Translate with tool", "zh-CN": "使用工具翻译" },
+            "url": "https://x"
+        }));
+        assert_eq!(built_zh.extension.name, "搜索");
+        assert_eq!(
+            built_zh.extension.description.as_deref(),
+            Some("使用工具翻译")
+        );
 
         let only_other = build(json!({ "name": { "de": "Suche" }, "url": "https://x" }));
         assert_eq!(only_other.extension.name, "Suche");

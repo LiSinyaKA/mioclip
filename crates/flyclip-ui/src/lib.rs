@@ -3,16 +3,22 @@
 pub mod assets;
 pub mod bar;
 pub mod bar_view;
+pub mod i18n;
 pub mod settings_view;
+pub mod text_input;
+pub mod theme;
 pub mod tooltip;
 pub mod win;
 
 pub use bar::Bar;
 pub use bar_view::{BarEntry, BarView, Icon, named_icon};
+pub use i18n::{I18n, Language};
 pub use settings_view::{
     Banner, ExtensionKind, ExtensionRow, InstallDialog, OptionField, OptionFieldKind, Page,
     SettingsCallbacks, SettingsView,
 };
+pub use text_input::TextInput;
+pub use theme::{Theme, ThemeMode};
 pub use tooltip::Tooltip;
 
 /// [`gpui::rgba`], as a `const fn` — GPUI's own is not, and colour tables want

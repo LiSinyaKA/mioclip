@@ -19,3 +19,43 @@ pub use hook::MouseHook;
 pub use hook::gesture::{
     Event, GestureDetector, MouseEventKind, RawMouseEvent, Trigger, TriggerKind,
 };
+
+#[cfg(windows)]
+pub fn system_is_chinese() -> bool {
+    unsafe {
+        let lang_id = windows::Win32::Globalization::GetUserDefaultUILanguage();
+        (lang_id & 0x00FF) == 0x0004
+    }
+}
+
+#[cfg(not(windows))]
+pub fn system_is_chinese() -> bool {
+    std::env::var("LANG")
+        .map(|s| s.starts_with("zh"))
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+pub fn system_is_dark() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::w;
+    let mut data: u32 = 1;
+    let mut size: u32 = 4;
+    let res = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut data as *mut u32 as *mut _),
+            Some(&mut size),
+        )
+    };
+    if res.is_ok() { data == 0 } else { true }
+}
+
+#[cfg(not(windows))]
+pub fn system_is_dark() -> bool {
+    true
+}

@@ -1735,6 +1735,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "fancy-regex",
+ "flyclip-core",
  "serde",
  "serde_json",
  "thiserror 2.0.19",
@@ -1760,6 +1761,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "unicode-segmentation",
  "windows 0.62.2",
 ]
 
