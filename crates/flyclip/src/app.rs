@@ -1522,7 +1522,51 @@ fn describe_row(
         failed: matches!(entry.state, flyclip_ext::registry::ExtensionState::Failed),
         kind,
         options: option_fields(entry, &None),
+        actions: action_infos(entry),
     }
+}
+
+fn action_infos(entry: &ExtensionEntry) -> Vec<flyclip_ui::ExtensionActionInfo> {
+    use flyclip_ext::model::ActionKind;
+    use flyclip_ext::requirement::Requirement;
+
+    let Some(extension) = &entry.extension else {
+        return Vec::new();
+    };
+
+    extension
+        .actions
+        .iter()
+        .map(|action| {
+            let icon_name = action.icon.clone().or_else(|| match &action.kind {
+                ActionKind::Builtin { command } => match command.as_str() {
+                    "copy" => Some("copy".into()),
+                    "paste" => Some("paste".into()),
+                    "mail" => Some("mail".into()),
+                    "upper" => Some("upper".into()),
+                    "lower" => Some("lower".into()),
+                    _ => None,
+                },
+                ActionKind::Url { .. } => Some("link".into()),
+                _ => None,
+            });
+
+            let is_paste = match &action.kind {
+                ActionKind::Builtin { command } if command == "paste" => true,
+                _ => action
+                    .requirements
+                    .specs()
+                    .iter()
+                    .any(|s| s.requirement == Requirement::Paste),
+            };
+
+            flyclip_ui::ExtensionActionInfo {
+                title: action.title.clone().unwrap_or_else(|| entry.name.clone()),
+                icon_name,
+                is_paste,
+            }
+        })
+        .collect()
 }
 
 /// The option controls an extension's panel shows, current values resolved
@@ -1685,7 +1729,7 @@ fn builtin_entries() -> Vec<ExtensionEntry> {
     const CONFIGS: &[(&str, &str)] = &[
         (
             "flyclip.paste",
-            r#"{ "name": { "en": "Paste", "zh": "粘贴" }, "description": { "en": "Paste text from clipboard", "zh": "粘贴剪贴板文本" }, "actions": [{ "title": { "en": "Paste", "zh": "粘贴" }, "icon": "paste", "command": "paste" }] }"#,
+            r#"{ "name": { "en": "Paste", "zh": "粘贴" }, "description": { "en": "Paste text from clipboard", "zh": "粘贴剪贴板文本" }, "actions": [{ "title": { "en": "Paste", "zh": "粘贴" }, "icon": "paste", "command": "paste", "requirements": ["paste"] }] }"#,
         ),
         (
             "flyclip.copy",

@@ -224,32 +224,28 @@ fn stale(happened_at: u32, bar_shown_at: u32) -> bool {
     (happened_at.wrapping_sub(bar_shown_at) as i32) < 0
 }
 
-/// The selection a long press stands for: whatever is on the clipboard.
+/// The selection a long press stands for: an empty text selection at the cursor point.
 ///
-/// There is no selected text to read — that is the point of the gesture — so
-/// the actions offered are matched against the clipboard's contents and the
-/// paste action is what the whole thing exists for. Never deferred: the text
-/// is already on the clipboard, reading it again buys nothing.
+/// There is no selected text — that is the point of the gesture — so
+/// the actions offered are matched against empty text `""`. Only actions with
+/// `requirements: ["paste"]` (or actions that do not require non-empty text)
+/// will match and appear.
 fn hold_selection(trigger: &flyclip_core::hook::gesture::Trigger) -> Option<Selection> {
-    let text = flyclip_core::capture::clipboard::read_text()?;
-    if text.trim().is_empty() {
-        return None;
-    }
-
     let hwnd = flyclip_core::win::foreground_window();
     let process = hwnd
         .and_then(flyclip_core::win::process_name)
         .unwrap_or_default();
 
     Some(Selection {
-        text,
+        text: String::new(),
         deferred: false,
-        method: flyclip_core::CaptureMethod::Clipboard,
+        method: flyclip_core::CaptureMethod::UiAutomation,
         pos_level: flyclip_core::PosLevel::MouseSingle,
         mouse_start: trigger.mouse_start,
         mouse_end: trigger.mouse_end,
         process,
         hwnd: hwnd.map(|h| h.0 as isize).unwrap_or(0),
+        trigger_kind: Some(flyclip_core::hook::gesture::TriggerKind::Hold),
         ..Selection::default()
     })
 }

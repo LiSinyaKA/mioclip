@@ -27,7 +27,6 @@ const ICON: gpui::Rgba = rgba_const(0xf0f0f2ff);
 const HOVER: gpui::Rgba = rgba_const(0xffffff24);
 const PRESSED: gpui::Rgba = rgba_const(0xffffff40);
 const TEXT: gpui::Rgba = rgba_const(0xeceef2f2);
-const SEPARATOR: gpui::Rgba = rgba_const(0xffffff33);
 
 /// An icon the bar knows how to draw.
 ///
@@ -45,7 +44,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    fn path(self) -> Option<&'static str> {
+    pub fn path(self) -> Option<&'static str> {
         match self {
             Self::Copy => Some("icons/copy.svg"),
             Self::Paste => Some("icons/paste.svg"),
@@ -56,7 +55,7 @@ impl Icon {
         }
     }
 
-    fn glyph(self) -> Option<char> {
+    pub fn glyph(self) -> Option<char> {
         match self {
             Self::Upper => Some('A'),
             Self::Lower => Some('a'),
@@ -137,14 +136,7 @@ impl Render for BarView {
             .border_1()
             .border_color(PILL_BORDER);
 
-        let mut prev_builtin: Option<bool> = None;
         for (index, entry) in self.entries.clone().iter().enumerate() {
-            // A single separator where the built-ins end and the extensions
-            // begin, the way PopClip sets off its extension group.
-            if prev_builtin == Some(true) && !entry.builtin {
-                pill = pill.child(div().mx(px(4.0)).w(px(1.0)).h(px(20.0)).bg(SEPARATOR));
-            }
-            prev_builtin = Some(entry.builtin);
             pill = pill.child(self.button(index, entry, cx));
         }
 
@@ -212,22 +204,15 @@ impl BarView {
 /// window must be sized *before* it is placed — see [`crate::bar::Bar`].
 pub fn estimate_width(entries: &[BarEntry]) -> f32 {
     let mut width = PADDING * 2.0;
-    let mut separators = 0.0;
-    let mut prev_builtin: Option<bool> = None;
     for (i, entry) in entries.iter().enumerate() {
         if i > 0 {
             width += GAP;
         }
-        if prev_builtin == Some(true) && !entry.builtin {
-            separators += 1.0;
-        }
-        prev_builtin = Some(entry.builtin);
         width += match entry.icon {
             Some(_) => BUTTON,
             None => text_width(&entry.title),
         };
     }
-    width += separators * 9.0;
     width.max(48.0)
 }
 

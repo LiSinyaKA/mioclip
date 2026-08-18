@@ -172,15 +172,23 @@ pub struct Selection {
     pub process: String,
     /// Foreground window handle at capture time, as a raw pointer value.
     pub hwnd: isize,
+    /// The gesture kind that provoked this selection, if known.
+    pub trigger_kind: Option<crate::hook::gesture::TriggerKind>,
 }
 
 impl Selection {
+    /// Whether this selection was triggered by a mouse-hold gesture.
+    pub fn is_hold(&self) -> bool {
+        self.trigger_kind == Some(crate::hook::gesture::TriggerKind::Hold)
+    }
+
     /// Whether there is nothing here worth showing a bar for.
     ///
-    /// A [deferred](Self::deferred) selection is *not* empty. Its text is
-    /// unread, not absent, and conflating the two would discard exactly the
-    /// selections that path exists to serve.
+    /// A [deferred](Self::deferred) selection or a [hold](Self::is_hold) is *not* empty.
     pub fn is_empty(&self) -> bool {
+        if self.is_hold() {
+            return false;
+        }
         !self.deferred && self.text.trim().is_empty()
     }
 
@@ -460,5 +468,29 @@ mod tests {
 
         let a = s.anchor(0).expect("the gesture is enough to place the bar");
         assert_eq!((a.x, a.avoid_bottom), (100, 516));
+    }
+
+    #[test]
+    fn a_hold_selection_is_not_empty() {
+        let s = Selection {
+            text: String::new(),
+            deferred: false,
+            trigger_kind: Some(crate::hook::gesture::TriggerKind::Hold),
+            ..Default::default()
+        };
+        assert!(s.is_hold());
+        assert!(!s.is_empty());
+    }
+
+    #[test]
+    fn a_hold_with_text_is_still_a_hold() {
+        let s = Selection {
+            text: "some text".into(),
+            deferred: false,
+            trigger_kind: Some(crate::hook::gesture::TriggerKind::Hold),
+            ..Default::default()
+        };
+        assert!(s.is_hold());
+        assert!(!s.is_empty());
     }
 }

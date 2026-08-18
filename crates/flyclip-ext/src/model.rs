@@ -347,8 +347,15 @@ fn build_action(value: &Value, warnings: &mut Vec<String>) -> Option<Action> {
             let strings = vec![as_string(one).unwrap_or_default()];
             Requirements::parse(&strings)
         }
-        // Omitted means `[text]`; an explicitly empty array means no conditions.
-        _ => (Requirements::default_text(), Vec::new()),
+        // Omitted means `[text]`; for paste commands, omitting requirements defaults to `[paste]`.
+        // An explicitly empty array means no conditions.
+        _ => {
+            if value.get("command").and_then(as_string).as_deref() == Some("paste") {
+                Requirements::parse(&["paste"])
+            } else {
+                (Requirements::default_text(), Vec::new())
+            }
+        }
     };
     warnings.extend(requirement_warnings);
 
@@ -957,5 +964,28 @@ mod tests {
             Extension::from_value(&json!({ "name": "a", "description": "nothing to do" })),
             Err(ModelError::NoActions)
         ));
+    }
+
+    #[test]
+    fn paste_command_defaults_to_paste_requirement() {
+        use crate::requirement::Requirement;
+
+        let built_paste = build(json!({
+            "name": "Paste Test",
+            "actions": [{ "title": "Paste", "command": "paste" }]
+        }));
+        assert_eq!(
+            built_paste.extension.actions[0].requirements.specs()[0].requirement,
+            Requirement::Paste
+        );
+
+        let built_copy = build(json!({
+            "name": "Copy Test",
+            "actions": [{ "title": "Copy", "command": "copy" }]
+        }));
+        assert_eq!(
+            built_copy.extension.actions[0].requirements.specs()[0].requirement,
+            Requirement::Text
+        );
     }
 }

@@ -69,6 +69,7 @@ impl Engine {
             mouse_end: trigger.mouse_end,
             process: process.clone(),
             hwnd: hwnd.0 as isize,
+            trigger_kind: Some(trigger.kind),
             ..Default::default()
         };
 
@@ -104,6 +105,19 @@ impl Engine {
             );
             return Some(Selection {
                 text,
+                method: CaptureMethod::UiAutomation,
+                pos_level: trigger.fallback_pos_level,
+                ..base
+            });
+        }
+
+        // If the gesture was a Hold and UIA yielded no selection, there is no
+        // text selection to copy from the clipboard; this is a caret / hold on
+        // an input field where paste-style actions apply.
+        if trigger.kind == crate::hook::gesture::TriggerKind::Hold {
+            return Some(Selection {
+                text: String::new(),
+                deferred: false,
                 method: CaptureMethod::UiAutomation,
                 pos_level: trigger.fallback_pos_level,
                 ..base

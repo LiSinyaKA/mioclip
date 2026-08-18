@@ -281,4 +281,34 @@ mod tests {
         let m = Matcher::new(Requirements::default_text()).with_required_apps(vec!["code".into()]);
         assert!(m.evaluate("x", "vscode.exe", &ctx()).is_none());
     }
+
+    #[test]
+    fn matching_empty_text_distinguishes_paste_from_text_actions() {
+        let paste_matcher = Matcher::new(reqs(&["paste"]));
+        assert!(paste_matcher.evaluate("", "notepad.exe", &ctx()).is_some());
+        assert!(
+            paste_matcher
+                .evaluate("   ", "notepad.exe", &ctx())
+                .is_some()
+        );
+        assert!(
+            paste_matcher
+                .evaluate("\n\t ", "notepad.exe", &ctx())
+                .is_some()
+        );
+
+        let text_matcher = Matcher::new(Requirements::default_text());
+        assert!(text_matcher.evaluate("", "notepad.exe", &ctx()).is_none());
+        assert!(
+            text_matcher
+                .evaluate("   ", "notepad.exe", &ctx())
+                .is_none()
+        );
+
+        let copy_matcher = Matcher::new(reqs(&["copy"]));
+        assert!(copy_matcher.evaluate("", "notepad.exe", &ctx()).is_none());
+
+        let url_matcher = Matcher::new(reqs(&["url"]));
+        assert!(url_matcher.evaluate("", "notepad.exe", &ctx()).is_none());
+    }
 }

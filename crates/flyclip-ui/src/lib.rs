@@ -16,8 +16,8 @@ pub use bar::Bar;
 pub use bar_view::{BarEntry, BarView, Icon, named_icon};
 pub use i18n::{I18n, Language};
 pub use settings_view::{
-    Banner, ExtensionKind, ExtensionRow, InstallDialog, OptionField, OptionFieldKind, Page,
-    RunningAppInfo, SettingsCallbacks, SettingsView,
+    Banner, ExtensionActionInfo, ExtensionKind, ExtensionRow, InstallDialog, OptionField,
+    OptionFieldKind, Page, RunningAppInfo, SettingsCallbacks, SettingsView,
 };
 pub use text_input::TextInput;
 pub use theme::{Theme, ThemeMode};

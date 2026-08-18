@@ -39,6 +39,14 @@ pub enum ExtensionKind {
     Online { source_url: String },
 }
 
+/// Information about one action inside an extension, used for dynamic live preview and execution.
+#[derive(Clone, Debug)]
+pub struct ExtensionActionInfo {
+    pub title: String,
+    pub icon_name: Option<String>,
+    pub is_paste: bool,
+}
+
 /// One row of the extension list.
 #[derive(Clone, Debug)]
 pub struct ExtensionRow {
@@ -50,6 +58,8 @@ pub struct ExtensionRow {
     pub kind: ExtensionKind,
     /// The options this extension declares, resolved to their current values.
     pub options: Vec<OptionField>,
+    /// The individual actions provided by this extension.
+    pub actions: Vec<ExtensionActionInfo>,
 }
 
 impl ExtensionRow {
@@ -865,7 +875,7 @@ impl SettingsView {
         let enabled_exts = self.extensions.iter().filter(|e| e.enabled).count();
         let total_exts = self.extensions.len();
 
-        let stat_card = |icon: &'static str, label: String, value: String, sub: String| {
+        let stat_card = |icon: &'static str, label: String, tooltip_text: String, value: String| {
             div()
                 .flex_1()
                 .min_w(px(0.0))
@@ -876,7 +886,7 @@ impl SettingsView {
                 .rounded(px(12.0))
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .child(
                     div()
                         .flex()
@@ -885,11 +895,33 @@ impl SettingsView {
                         .gap(px(6.0))
                         .child(
                             div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_size(px(12.0))
-                                .text_color(t.text_secondary)
-                                .child(label),
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(t.text_secondary)
+                                        .child(label),
+                                )
+                                .child(
+                                    div()
+                                        .id("stat-ext-info")
+                                        .tooltip(move |_window, cx| {
+                                            cx.new(|_| SettingsTooltip::new(tooltip_text.clone()))
+                                                .into()
+                                        })
+                                        .size(px(18.0))
+                                        .rounded(px(4.0))
+                                        .hover(|h| h.bg(t.hover_overlay))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(11.5))
+                                        .text_color(t.text_muted)
+                                        .child("ⓘ"),
+                                ),
                         )
                         .child(
                             svg()
@@ -906,13 +938,168 @@ impl SettingsView {
                         .text_color(t.text_primary)
                         .child(value),
                 )
+        };
+
+        let toggle_card =
+            |id_str: &'static str,
+             label: String,
+             desc: String,
+             enabled: bool,
+             callback: Box<dyn Fn(&mut Self, &mut Context<Self>) + 'static>| {
+                div()
+                    .id(gpui::SharedString::from(format!(
+                        "overview-toggle-{id_str}"
+                    )))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .p(px(14.0))
+                    .bg(t.card_bg)
+                    .border_1()
+                    .border_color(t.card_border)
+                    .rounded(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .hover(|h| h.bg(t.hover_overlay))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            callback(this, cx);
+                        }),
+                    )
+                    // Row 1: Label + Info Tooltip Button
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(t.text_secondary)
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .id(gpui::SharedString::from(format!("info-btn-{id_str}")))
+                                    .tooltip(move |_window, cx| {
+                                        cx.new(|_| SettingsTooltip::new(desc.clone())).into()
+                                    })
+                                    .size(px(18.0))
+                                    .rounded(px(4.0))
+                                    .hover(|h| h.bg(t.hover_overlay))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.5))
+                                    .text_color(t.text_muted)
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child("ⓘ"),
+                            ),
+                    )
+                    // Row 2: Toggle Switch (left) + Status Text (right)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(self.render_switch(enabled))
+                            .child(
+                                div()
+                                    .text_size(px(14.5))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(if enabled {
+                                        t.text_primary
+                                    } else {
+                                        t.text_muted
+                                    })
+                                    .child(if enabled { i.enabled() } else { i.disabled() }),
+                            ),
+                    )
+            };
+
+        let mock_icon_btn = |path: &'static str| {
+            div()
+                .size(px(32.0))
+                .rounded(px(8.0))
+                .hover(|h| h.bg(rgba_const(0xffffff24)))
+                .flex()
+                .items_center()
+                .justify_center()
                 .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(t.text_muted)
-                        .child(sub),
+                    svg()
+                        .path(path)
+                        .size(px(17.0))
+                        .text_color(rgba_const(0xf0f0f2ff)),
                 )
         };
+
+        let mock_glyph_btn = |glyph: char| {
+            div()
+                .size(px(32.0))
+                .rounded(px(8.0))
+                .hover(|h| h.bg(rgba_const(0xffffff24)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgba_const(0xf0f0f2ff))
+                        .child(glyph.to_string()),
+                )
+        };
+
+        let mock_text_btn = |label: String| {
+            div()
+                .h(px(32.0))
+                .px(px(9.0))
+                .rounded(px(8.0))
+                .hover(|h| h.bg(rgba_const(0xffffff24)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(rgba_const(0xeceef2f2))
+                .child(label)
+        };
+
+        let render_preview_btn = |act: &ExtensionActionInfo| -> gpui::AnyElement {
+            if let Some(icon_str) = act.icon_name.as_deref() {
+                if let Some(icon) = crate::bar_view::named_icon(icon_str) {
+                    if let Some(path) = icon.path() {
+                        return mock_icon_btn(path).into_any_element();
+                    } else if let Some(glyph) = icon.glyph() {
+                        return mock_glyph_btn(glyph).into_any_element();
+                    }
+                }
+            }
+            mock_text_btn(act.title.clone()).into_any_element()
+        };
+
+        // 1. Collect all enabled actions in their EXACT live user-configured order
+        let mut selection_buttons = Vec::new();
+        for ext in self.extensions.iter().filter(|e| e.enabled && !e.failed) {
+            for act in &ext.actions {
+                selection_buttons.push(render_preview_btn(act));
+            }
+        }
+
+        // 2. Collect paste actions in their EXACT live user-configured order
+        let mut hold_buttons = Vec::new();
+        for ext in self.extensions.iter().filter(|e| e.enabled && !e.failed) {
+            for act in &ext.actions {
+                if act.is_paste {
+                    hold_buttons.push(render_preview_btn(act));
+                }
+            }
+        }
 
         div()
             .flex()
@@ -920,42 +1107,37 @@ impl SettingsView {
             .gap(px(20.0))
             .child(self.page_title(i.overview_title()))
             .child(
-                // 4 Metric cards
+                // 3 Top Cards: Auto-Trigger Toggle Card, Hold-Trigger Toggle Card, Extension Count Card
                 div()
                     .flex()
                     .flex_wrap()
                     .gap(px(12.0))
-                    .child(stat_card(
-                        "icons/check.svg",
-                        i.stat_mode(),
-                        if self.auto_trigger {
-                            i.mode_auto().to_string()
-                        } else {
-                            i.mode_passive().to_string()
-                        },
-                        i.status_running_desc(),
+                    // Card 1: Auto Text Selection Toggle Card
+                    .child(toggle_card(
+                        "auto",
+                        i.auto_trigger_label(),
+                        i.auto_trigger_desc(),
+                        self.auto_trigger,
+                        Box::new(|this, cx| (this.on_toggle_auto)(cx)),
                     ))
+                    // Card 2: Hold Trigger Toggle Card
+                    .child(toggle_card(
+                        "hold",
+                        i.hold_trigger_label(),
+                        i.hold_trigger_desc(),
+                        self.hold_trigger,
+                        Box::new(|this, cx| (this.on_toggle_hold)(cx)),
+                    ))
+                    // Card 3: Mounted Extensions Count Card
                     .child(stat_card(
                         "icons/extensions.svg",
                         i.stat_extensions(),
-                        format!("{enabled_exts} / {total_exts}"),
                         i.ext_active(),
-                    ))
-                    .child(stat_card(
-                        "icons/grid.svg",
-                        i.stat_actions(),
-                        format!("{}", self.action_count),
-                        i.actions_compiled(),
-                    ))
-                    .child(stat_card(
-                        "icons/sliders.svg",
-                        i.nav_rules(),
-                        format!("{}", self.excluded_apps.len() + self.excluded_urls.len()),
-                        i.rules_active(),
+                        format!("{enabled_exts} / {total_exts}"),
                     )),
             )
             .child(
-                // Live interactive Action Bar preview
+                // 1. Text Selection Mode Preview Card
                 div()
                     .p(px(16.0))
                     .bg(t.card_bg)
@@ -968,29 +1150,20 @@ impl SettingsView {
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(16.0))
+                            .flex_col()
+                            .gap(px(2.0))
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.5))
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(t.text_primary)
-                                            .child(i.quick_preview()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(t.text_secondary)
-                                            .child(i.quick_preview_desc()),
-                                    ),
+                                    .text_size(px(13.5))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(t.text_primary)
+                                    .child(i.preview_selection_title()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(t.text_secondary)
+                                    .child(i.preview_selection_desc()),
                             ),
                     )
                     .child(
@@ -1003,108 +1176,92 @@ impl SettingsView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(
-                                // Mock Bar Pill
+                            .child(if selection_buttons.is_empty() {
                                 div()
-                                    .h(px(38.0))
-                                    .px(px(8.0))
-                                    .bg(t.pill_bg)
+                                    .text_size(px(12.5))
+                                    .text_color(t.text_muted)
+                                    .child(i.no_active_extensions())
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .h(px(40.0))
+                                    .px(px(4.0))
+                                    .bg(rgba_const(0x2b2b2ef2))
                                     .border_1()
-                                    .border_color(t.pill_border)
+                                    .border_color(rgba_const(0xffffff1c))
                                     .rounded(px(8.0))
                                     .shadow_lg()
                                     .flex()
                                     .items_center()
-                                    .gap(px(4.0))
-                                    .child(
-                                        div()
-                                            .size(px(28.0))
-                                            .rounded(px(6.0))
-                                            .hover(|h| h.bg(t.hover_overlay))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(
-                                                svg()
-                                                    .path("icons/copy.svg")
-                                                    .size(px(15.0))
-                                                    .text_color(t.text_primary),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .size(px(28.0))
-                                            .rounded(px(6.0))
-                                            .hover(|h| h.bg(t.hover_overlay))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(
-                                                svg()
-                                                    .path("icons/search.svg")
-                                                    .size(px(15.0))
-                                                    .text_color(t.text_primary),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .size(px(28.0))
-                                            .rounded(px(6.0))
-                                            .hover(|h| h.bg(t.hover_overlay))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(
-                                                svg()
-                                                    .path("icons/link.svg")
-                                                    .size(px(15.0))
-                                                    .text_color(t.text_primary),
-                                            ),
-                                    )
-                                    .child(div().w(px(1.0)).h(px(16.0)).bg(t.card_border))
-                                    .child(
-                                        div()
-                                            .px(px(8.0))
-                                            .py(px(4.0))
-                                            .rounded(px(6.0))
-                                            .hover(|h| h.bg(t.hover_overlay))
-                                            .text_size(px(12.0))
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(t.text_primary)
-                                            .child(i.preview_search()),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(8.0))
-                                            .py(px(4.0))
-                                            .rounded(px(6.0))
-                                            .hover(|h| h.bg(t.hover_overlay))
-                                            .text_size(px(12.0))
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(t.text_primary)
-                                            .child(i.preview_translate()),
-                                    ),
-                            ),
+                                    .gap(px(2.0))
+                                    .children(selection_buttons)
+                                    .into_any_element()
+                            }),
                     ),
             )
-            .child(self.card(vec![
-                self.toggle_row(
-                    "auto-overview",
-                    i.auto_trigger_label(),
-                    i.auto_trigger_desc(),
-                    self.auto_trigger,
-                    |this, cx| (this.on_toggle_auto)(cx),
-                    cx,
-                ),
-                self.toggle_row(
-                    "hold-overview",
-                    i.hold_trigger_label(),
-                    i.hold_trigger_desc(),
-                    self.hold_trigger,
-                    |this, cx| (this.on_toggle_hold)(cx),
-                    cx,
-                ),
-            ]))
+            .child(
+                // 2. Long-Press / Paste Mode Preview Card
+                div()
+                    .p(px(16.0))
+                    .bg(t.card_bg)
+                    .border_1()
+                    .border_color(t.card_border)
+                    .rounded(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(t.text_primary)
+                                    .child(i.preview_hold_title()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(t.text_secondary)
+                                    .child(i.preview_hold_desc()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .py(px(16.0))
+                            .rounded(px(8.0))
+                            .bg(t.bg)
+                            .border_1()
+                            .border_color(t.card_border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(if hold_buttons.is_empty() {
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(t.text_muted)
+                                    .child(i.no_active_paste_extensions())
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .h(px(40.0))
+                                    .px(px(4.0))
+                                    .bg(rgba_const(0x2b2b2ef2))
+                                    .border_1()
+                                    .border_color(rgba_const(0xffffff1c))
+                                    .rounded(px(8.0))
+                                    .shadow_lg()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.0))
+                                    .children(hold_buttons)
+                                    .into_any_element()
+                            }),
+                    ),
+            )
     }
 
     // ==========================================

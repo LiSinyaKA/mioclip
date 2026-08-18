@@ -144,6 +144,9 @@ impl I18n {
     pub fn status_running_desc(&self) -> String {
         self.t("overview.status_running_desc")
     }
+    pub fn status_paused_desc(&self) -> String {
+        self.t("overview.status_paused_desc")
+    }
     pub fn stat_extensions(&self) -> String {
         self.t("overview.stat_extensions")
     }
@@ -159,12 +162,6 @@ impl I18n {
     pub fn mode_passive(&self) -> String {
         self.t("overview.mode_passive")
     }
-    pub fn quick_preview(&self) -> String {
-        self.t("overview.quick_preview")
-    }
-    pub fn quick_preview_desc(&self) -> String {
-        self.t("overview.quick_preview_desc")
-    }
     pub fn ext_active(&self) -> String {
         self.t("overview.ext_active")
     }
@@ -174,11 +171,32 @@ impl I18n {
     pub fn rules_active(&self) -> String {
         self.t("overview.rules_active")
     }
+    pub fn preview_selection_title(&self) -> String {
+        self.t("overview.preview_selection_title")
+    }
+    pub fn preview_selection_desc(&self) -> String {
+        self.t("overview.preview_selection_desc")
+    }
+    pub fn preview_hold_title(&self) -> String {
+        self.t("overview.preview_hold_title")
+    }
+    pub fn preview_hold_desc(&self) -> String {
+        self.t("overview.preview_hold_desc")
+    }
     pub fn preview_search(&self) -> String {
         self.t("overview.preview_search")
     }
     pub fn preview_translate(&self) -> String {
         self.t("overview.preview_translate")
+    }
+    pub fn preview_paste(&self) -> String {
+        self.t("overview.preview_paste")
+    }
+    pub fn no_active_extensions(&self) -> String {
+        self.t("overview.no_active_extensions")
+    }
+    pub fn no_active_paste_extensions(&self) -> String {
+        self.t("overview.no_active_paste_extensions")
     }
 
     // Extensions Page
