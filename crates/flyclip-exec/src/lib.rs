@@ -66,9 +66,14 @@ pub struct Invocation<'a> {
 pub enum Effect {
     None,
     /// Show the result. `pastable` means the window may offer click-to-paste.
-    ShowResult { text: String, pastable: bool },
+    ShowResult {
+        text: String,
+        pastable: bool,
+    },
     /// A tick or a cross.
-    ShowStatus { ok: bool },
+    ShowStatus {
+        ok: bool,
+    },
     /// Show the bar again for the same selection.
     Reappear,
 }

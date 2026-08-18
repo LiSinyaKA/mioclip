@@ -6,8 +6,8 @@
 //! notifies FlyClip to download/install the extension.
 
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ, RegCloseKey, RegCreateKeyExW,
-    RegSetValueExW, REG_OPTION_NON_VOLATILE,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+    RegCreateKeyExW, RegSetValueExW,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -53,16 +53,26 @@ pub fn register() -> anyhow::Result<()> {
     };
 
     let desc = HSTRING::from("URL:FlyClip Protocol");
-    let desc_bytes: &[u8] = unsafe {
-        std::slice::from_raw_parts(desc.as_ptr() as *const u8, (desc.len() + 1) * 2)
-    };
+    let desc_bytes: &[u8] =
+        unsafe { std::slice::from_raw_parts(desc.as_ptr() as *const u8, (desc.len() + 1) * 2) };
     let _ = unsafe { RegSetValueExW(root_key.0, PCWSTR::null(), None, REG_SZ, Some(desc_bytes)) };
 
     let url_protocol = HSTRING::from("");
     let url_protocol_bytes: &[u8] = unsafe {
-        std::slice::from_raw_parts(url_protocol.as_ptr() as *const u8, (url_protocol.len() + 1) * 2)
+        std::slice::from_raw_parts(
+            url_protocol.as_ptr() as *const u8,
+            (url_protocol.len() + 1) * 2,
+        )
     };
-    let _ = unsafe { RegSetValueExW(root_key.0, w!("URL Protocol"), None, REG_SZ, Some(url_protocol_bytes)) };
+    let _ = unsafe {
+        RegSetValueExW(
+            root_key.0,
+            w!("URL Protocol"),
+            None,
+            REG_SZ,
+            Some(url_protocol_bytes),
+        )
+    };
 
     // 2. Command key: HKCU\Software\Classes\flyclip\shell\open\command
     let Some(cmd_key) = Key::create(COMMAND_KEY) else {

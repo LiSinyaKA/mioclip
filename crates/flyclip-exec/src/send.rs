@@ -59,7 +59,10 @@ pub fn play(steps: &[KeyStep]) -> usize {
 /// Send one chord. `false` means the key does not exist on this layout.
 fn press(chord: &Chord) -> bool {
     let Some((vk, implied)) = resolve(chord.key) else {
-        tracing::warn!(?chord, "no key on the active layout produces this character");
+        tracing::warn!(
+            ?chord,
+            "no key on the active layout produces this character"
+        );
         return false;
     };
 

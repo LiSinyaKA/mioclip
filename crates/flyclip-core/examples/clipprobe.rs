@@ -17,9 +17,7 @@ use std::time::{Duration, Instant};
 
 use flyclip_core::capture::clipboard::write_text;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, GetOpenClipboardWindow, OpenClipboard,
-};
+use windows::Win32::System::DataExchange::{CloseClipboard, GetOpenClipboardWindow, OpenClipboard};
 
 const ROUNDS: usize = 10;
 /// Long enough to expose a pathological holder without hanging the probe.
@@ -68,8 +66,10 @@ fn main() {
 /// It is the path the capture chain now prefers, and a silent failure there
 /// would just look like the old slowness coming back.
 fn check_ole() {
-    println!("
---- OLE read path ---");
+    println!(
+        "
+--- OLE read path ---"
+    );
     let marker = "flyclip OLE check 中文 42";
     if !write_text(marker) {
         println!("  could not set the clipboard; skipping");
@@ -78,7 +78,10 @@ fn check_ole() {
     let started = Instant::now();
     match flyclip_core::capture::ole::read_text() {
         Some(text) if text == marker => {
-            println!("  ok, {} ms, round-tripped exactly", started.elapsed().as_millis());
+            println!(
+                "  ok, {} ms, round-tripped exactly",
+                started.elapsed().as_millis()
+            );
         }
         Some(text) => println!("  MISMATCH: wrote {marker:?}, read {text:?}"),
         None => println!("  FAILED: the OLE path returned nothing"),
@@ -135,7 +138,10 @@ fn report(rounds: &[Round]) {
     println!("--- results ---");
     for (i, round) in rounds.iter().enumerate() {
         let holder = round.holder.as_deref().unwrap_or("-");
-        println!("  round {i:>2}  {:>5} ms   {holder}", round.waited.as_millis());
+        println!(
+            "  round {i:>2}  {:>5} ms   {holder}",
+            round.waited.as_millis()
+        );
     }
     println!("\n  median {median} ms, worst {worst} ms");
 
@@ -148,10 +154,7 @@ fn report(rounds: &[Round]) {
         println!("  Noticeable, not the difference between instant and a second.");
     } else {
         let culprits: Vec<&str> = {
-            let mut seen: Vec<&str> = rounds
-                .iter()
-                .filter_map(|r| r.holder.as_deref())
-                .collect();
+            let mut seen: Vec<&str> = rounds.iter().filter_map(|r| r.holder.as_deref()).collect();
             seen.sort_unstable();
             seen.dedup();
             seen

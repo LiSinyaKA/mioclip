@@ -197,7 +197,9 @@ mod tests {
             .with_regex(r"^https://(.+)$")
             .unwrap();
 
-        let got = m.evaluate("去看看 apple.com 吧", "chrome.exe", &ctx()).unwrap();
+        let got = m
+            .evaluate("去看看 apple.com 吧", "chrome.exe", &ctx())
+            .unwrap();
         assert_eq!(got.narrowed, "https://apple.com");
         assert_eq!(got.matched, "https://apple.com");
         assert_eq!(got.captures[1], "apple.com");
@@ -209,7 +211,9 @@ mod tests {
             .with_regex(r"\d{4}-\d{2}-\d{2}")
             .unwrap();
 
-        let got = m.evaluate("due on 2026-08-04 sharp", "x.exe", &ctx()).unwrap();
+        let got = m
+            .evaluate("due on 2026-08-04 sharp", "x.exe", &ctx())
+            .unwrap();
         assert_eq!(got.narrowed, "due on 2026-08-04 sharp");
         assert_eq!(got.matched, "2026-08-04");
     }
@@ -235,7 +239,9 @@ mod tests {
         let m = Matcher::new(Requirements::default_text())
             .with_regex(r"(?<=://)[^/]+")
             .unwrap();
-        let got = m.evaluate("https://example.com/path", "x.exe", &ctx()).unwrap();
+        let got = m
+            .evaluate("https://example.com/path", "x.exe", &ctx())
+            .unwrap();
         assert_eq!(got.matched, "example.com");
     }
 
@@ -247,24 +253,23 @@ mod tests {
 
     #[test]
     fn required_apps_gates_by_process() {
-        let m = Matcher::new(Requirements::default_text())
-            .with_required_apps(vec!["code.exe".into()]);
+        let m =
+            Matcher::new(Requirements::default_text()).with_required_apps(vec!["code.exe".into()]);
         assert!(m.evaluate("x", "code.exe", &ctx()).is_some());
         assert!(m.evaluate("x", "notepad.exe", &ctx()).is_none());
     }
 
     #[test]
     fn excluded_apps_blocks_by_process() {
-        let m = Matcher::new(Requirements::default_text())
-            .with_excluded_apps(vec!["excel.exe".into()]);
+        let m =
+            Matcher::new(Requirements::default_text()).with_excluded_apps(vec!["excel.exe".into()]);
         assert!(m.evaluate("x", "excel.exe", &ctx()).is_none());
         assert!(m.evaluate("x", "notepad.exe", &ctx()).is_some());
     }
 
     #[test]
     fn app_matching_ignores_case_and_optional_exe() {
-        let m = Matcher::new(Requirements::default_text())
-            .with_required_apps(vec!["Code".into()]);
+        let m = Matcher::new(Requirements::default_text()).with_required_apps(vec!["Code".into()]);
         assert!(m.evaluate("x", "code.exe", &ctx()).is_some());
         assert!(m.evaluate("x", "CODE.EXE", &ctx()).is_some());
     }
@@ -273,8 +278,7 @@ mod tests {
     /// enabling actions in the wrong app.
     #[test]
     fn app_matching_is_not_substring_based() {
-        let m = Matcher::new(Requirements::default_text())
-            .with_required_apps(vec!["code".into()]);
+        let m = Matcher::new(Requirements::default_text()).with_required_apps(vec!["code".into()]);
         assert!(m.evaluate("x", "vscode.exe", &ctx()).is_none());
     }
 }

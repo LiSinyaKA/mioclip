@@ -107,10 +107,7 @@ impl Tray {
             }
         }));
 
-        Ok(Self {
-            _icon: tray,
-            auto,
-        })
+        Ok(Self { _icon: tray, auto })
     }
 
     /// Keep the tick next to 自动划词 in step with the real state, which the

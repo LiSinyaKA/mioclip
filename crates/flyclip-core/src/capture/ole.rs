@@ -265,7 +265,9 @@ fn clipboard_object() -> Option<IDataObject> {
                     // One program holding it the whole time is a different
                     // problem from a queue of them, and only the first is
                     // something the user can act on.
-                    if handoffs == 1 && let Some(holder) = chain.first() {
+                    if handoffs == 1
+                        && let Some(holder) = chain.first()
+                    {
                         super::clipboard::note_slow_holder(waited_ms, holder);
                     }
                 }

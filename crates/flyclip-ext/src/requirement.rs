@@ -408,10 +408,7 @@ mod tests {
 
     #[test]
     fn copy_is_a_synonym_for_text() {
-        assert_eq!(
-            parse(&["copy"]).specs()[0].requirement,
-            Requirement::Text
-        );
+        assert_eq!(parse(&["copy"]).specs()[0].requirement, Requirement::Text);
     }
 
     #[test]

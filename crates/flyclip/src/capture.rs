@@ -299,6 +299,9 @@ mod tests {
         let before = u32::MAX - 10;
         let after = 10u32; // 20 ms later, across the wrap
         assert!(!stale(after, before), "later, despite the smaller number");
-        assert!(stale(before, after), "and the reverse still reads as earlier");
+        assert!(
+            stale(before, after),
+            "and the reverse still reads as earlier"
+        );
     }
 }

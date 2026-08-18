@@ -241,7 +241,10 @@ mod tests {
 
     #[test]
     fn finds_emails() {
-        assert_eq!(find_emails("write to a.b@example.com now"), vec!["a.b@example.com"]);
+        assert_eq!(
+            find_emails("write to a.b@example.com now"),
+            vec!["a.b@example.com"]
+        );
         assert_eq!(find_emails("x@y.co, z@w.org"), vec!["x@y.co", "z@w.org"]);
         assert!(find_emails("no address here").is_empty());
     }
@@ -285,7 +288,10 @@ mod tests {
     fn expands_a_defined_env_var() {
         // SAFETY: single-threaded test process; no other thread reads the env.
         unsafe { std::env::set_var("FLYCLIP_TEST_DIR", r"C:\testroot") };
-        assert_eq!(expand_path(r"%FLYCLIP_TEST_DIR%\file.txt"), r"C:\testroot\file.txt");
+        assert_eq!(
+            expand_path(r"%FLYCLIP_TEST_DIR%\file.txt"),
+            r"C:\testroot\file.txt"
+        );
     }
 
     /// Blanking an unknown variable would turn `%TYPO%\file` into `\file`,

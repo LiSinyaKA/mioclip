@@ -14,7 +14,9 @@ use std::thread::JoinHandle;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSORINFO, CallNextHookEx, GetCursorInfo, GetForegroundWindow, GetMessageW, GetWindowRect,
     HC_ACTION, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
@@ -175,20 +177,20 @@ fn snapshot(message: u32, info: &MSLLHOOKSTRUCT) -> Option<RawMouseEvent> {
         }
 
         let mut rect = RECT::default();
-        let window_rect =
-            if !hwnd.is_invalid() && unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
-                Rect {
-                    left: rect.left,
-                    top: rect.top,
-                    right: rect.right,
-                    bottom: rect.bottom,
-                }
-            } else {
-                // A window we cannot measure is one we cannot vouch for; report
-                // no window so the same-window guard rejects the gesture.
-                hwnd = HWND::default();
-                Rect::default()
-            };
+        let window_rect = if !hwnd.is_invalid() && unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok()
+        {
+            Rect {
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+            }
+        } else {
+            // A window we cannot measure is one we cannot vouch for; report
+            // no window so the same-window guard rejects the gesture.
+            hwnd = HWND::default();
+            Rect::default()
+        };
 
         (cursor, hwnd.0 as isize, window_rect)
     } else {

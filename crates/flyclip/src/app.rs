@@ -213,7 +213,10 @@ pub fn build(cx: &mut App, settings: Settings, shared: Arc<Shared>) -> anyhow::R
     cx.spawn(async move |cx| {
         let _frame = frame;
         while let Ok(event) = rx.recv().await {
-            if weak.update(cx, |frame, cx| frame.handle(event, cx)).is_err() {
+            if weak
+                .update(cx, |frame, cx| frame.handle(event, cx))
+                .is_err()
+            {
                 break;
             }
         }
@@ -336,11 +339,12 @@ impl AppFrame {
             }
         } else {
             for (index, offer) in self.actions.iter().enumerate() {
-                let Some(hit) = offer.action.matcher.evaluate(
-                    &selection.text,
-                    &selection.process,
-                    &context,
-                ) else {
+                let Some(hit) =
+                    offer
+                        .action
+                        .matcher
+                        .evaluate(&selection.text, &selection.process, &context)
+                else {
                     continue;
                 };
                 entries.push(entry_for(&offer.action, offer.builtin));
@@ -452,49 +456,39 @@ impl AppFrame {
             SettingsView::new(
                 env!("CARGO_PKG_VERSION"),
                 SettingsCallbacks {
-                    toggle_auto: Box::new(reenter(
-                        weak.clone(),
-                        |frame, cx| frame.set_auto_trigger(!frame.settings.auto_trigger, cx),
-                    )),
-                    toggle_fallback: Box::new(reenter(
-                        weak.clone(),
-                        |frame, cx| {
-                            frame.set_clipboard_fallback(!frame.settings.clipboard_fallback, cx)
-                        },
-                    )),
-                    toggle_hold: Box::new(reenter(
-                        weak.clone(),
-                        |frame, cx| frame.set_hold_trigger(!frame.settings.hold_trigger, cx),
-                    )),
-                    toggle_autostart: Box::new(reenter(
-                        weak.clone(),
-                        |frame, cx| {
-                            frame.set_start_with_windows(!frame.settings.start_with_windows, cx)
-                        },
-                    )),
+                    toggle_auto: Box::new(reenter(weak.clone(), |frame, cx| {
+                        frame.set_auto_trigger(!frame.settings.auto_trigger, cx)
+                    })),
+                    toggle_fallback: Box::new(reenter(weak.clone(), |frame, cx| {
+                        frame.set_clipboard_fallback(!frame.settings.clipboard_fallback, cx)
+                    })),
+                    toggle_hold: Box::new(reenter(weak.clone(), |frame, cx| {
+                        frame.set_hold_trigger(!frame.settings.hold_trigger, cx)
+                    })),
+                    toggle_autostart: Box::new(reenter(weak.clone(), |frame, cx| {
+                        frame.set_start_with_windows(!frame.settings.start_with_windows, cx)
+                    })),
                     open_extensions: Box::new(reenter(weak.clone(), |frame, _| {
                         frame.open_extensions_dir()
                     })),
                     toggle_extension: Box::new({
                         let weak = weak.clone();
                         move |index, cx: &mut App| {
-                            let _ =
-                                weak.update(cx, |frame, cx| frame.toggle_extension(index, cx));
+                            let _ = weak.update(cx, |frame, cx| frame.toggle_extension(index, cx));
                         }
                     }),
                     move_extension: Box::new({
                         let weak = weak.clone();
                         move |index, delta, cx: &mut App| {
-                            let _ = weak
-                                .update(cx, |frame, cx| frame.move_extension(index, delta, cx));
+                            let _ =
+                                weak.update(cx, |frame, cx| frame.move_extension(index, delta, cx));
                         }
                     }),
                     set_option: Box::new({
                         let weak = weak.clone();
                         move |index, option, value, cx: &mut App| {
-                            let _ = weak.update(cx, |frame, cx| {
-                                frame.set_option(index, option, value, cx)
-                            });
+                            let _ = weak
+                                .update(cx, |frame, cx| frame.set_option(index, option, value, cx));
                         }
                     }),
                     confirm_install: Box::new(reenter(weak.clone(), |frame, cx| {
@@ -506,15 +500,13 @@ impl AppFrame {
                     delete_extension: Box::new({
                         let weak = weak.clone();
                         move |index, cx: &mut App| {
-                            let _ =
-                                weak.update(cx, |frame, cx| frame.delete_extension(index, cx));
+                            let _ = weak.update(cx, |frame, cx| frame.delete_extension(index, cx));
                         }
                     }),
                     update_extension: Box::new({
                         let weak = weak.clone();
                         move |index, cx: &mut App| {
-                            let _ =
-                                weak.update(cx, |frame, cx| frame.update_extension(index, cx));
+                            let _ = weak.update(cx, |frame, cx| frame.update_extension(index, cx));
                         }
                     }),
                 },
@@ -522,8 +514,7 @@ impl AppFrame {
         });
         view.update(cx, |view, cx| self.publish(view, cx));
 
-        let bounds =
-            gpui::Bounds::centered(None, gpui::size(gpui::px(860.0), gpui::px(560.0)), cx);
+        let bounds = gpui::Bounds::centered(None, gpui::size(gpui::px(860.0), gpui::px(560.0)), cx);
         let handle = match cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -548,7 +539,11 @@ impl AppFrame {
         self.settings_window = Some(handle);
     }
 
-    fn show_install_dialog(&mut self, req: crate::protocol::InstallRequest, cx: &mut gpui::Context<AppFrame>) {
+    fn show_install_dialog(
+        &mut self,
+        req: crate::protocol::InstallRequest,
+        cx: &mut gpui::Context<AppFrame>,
+    ) {
         self.pending_install = Some(req.clone());
         self.show_main(cx);
 
@@ -606,13 +601,10 @@ impl AppFrame {
 
             // Spawn native Rust streaming download thread
             std::thread::spawn(move || {
-                let res = crate::downloader::download_file_streaming(
-                    &url_clone,
-                    &dest_clone,
-                    move |p| {
+                let res =
+                    crate::downloader::download_file_streaming(&url_clone, &dest_clone, move |p| {
                         let _ = tx.send_blocking(p);
-                    },
-                );
+                    });
                 if let Err(e) = res {
                     tracing::error!("download failed: {e}");
                 }
@@ -643,13 +635,17 @@ impl AppFrame {
                         frame.pending_install = None;
                         let success = dest.exists();
                         if success {
-                            frame.settings.extension_sources.insert(ext_id.clone(), url.clone());
+                            frame
+                                .settings
+                                .extension_sources
+                                .insert(ext_id.clone(), url.clone());
                             frame.persist();
                         }
 
                         // Reload all extensions into runtime and UI
                         let (extensions, actions) = load_all(&frame.settings);
-                        let options = flatten_options(&extensions, &frame.settings.extension_options);
+                        let options =
+                            flatten_options(&extensions, &frame.settings.extension_options);
                         frame.extensions = extensions;
                         frame.actions = Arc::new(actions);
                         frame.options = Arc::new(options);
@@ -663,7 +659,10 @@ impl AppFrame {
                                 }
                             } else {
                                 flyclip_ui::Banner {
-                                    message: format!("扩展【{}】安装失败，请检查网络连接或扩展源。", ext_name),
+                                    message: format!(
+                                        "扩展【{}】安装失败，请检查网络连接或扩展源。",
+                                        ext_name
+                                    ),
                                     is_error: true,
                                 }
                             };
@@ -689,7 +688,10 @@ impl AppFrame {
                 tracing::error!("could not write snippet to {}: {e}", config_file.display());
                 false
             } else {
-                tracing::info!("extension snippet installed successfully at {}", config_file.display());
+                tracing::info!(
+                    "extension snippet installed successfully at {}",
+                    config_file.display()
+                );
                 true
             };
 
@@ -712,7 +714,10 @@ impl AppFrame {
                             }
                         } else {
                             flyclip_ui::Banner {
-                                message: format!("扩展【{}】安装失败，请检查文件写入权限。", ext_name),
+                                message: format!(
+                                    "扩展【{}】安装失败，请检查文件写入权限。",
+                                    ext_name
+                                ),
                                 is_error: true,
                             }
                         };
@@ -833,7 +838,10 @@ impl AppFrame {
                         }
                     } else {
                         flyclip_ui::Banner {
-                            message: format!("扩展【{}】卸载失败，文件可能被占用或无删除权限。", ext_name),
+                            message: format!(
+                                "扩展【{}】卸载失败，文件可能被占用或无删除权限。",
+                                ext_name
+                            ),
                             is_error: true,
                         }
                     };
@@ -946,7 +954,13 @@ impl AppFrame {
 
     /// An extension option changed: store it, and let the matching pipeline
     /// see the new value on the next selection.
-    fn set_option(&mut self, index: usize, option: String, value: String, cx: &mut gpui::Context<AppFrame>) {
+    fn set_option(
+        &mut self,
+        index: usize,
+        option: String,
+        value: String,
+        cx: &mut gpui::Context<AppFrame>,
+    ) {
         let Some(entry) = self.extensions.get(index) else {
             return;
         };
@@ -1027,8 +1041,7 @@ impl AppFrame {
                 row
             })
             .collect();
-        view.clipboard_stood_down =
-            flyclip_core::capture::clipboard::stood_down();
+        view.clipboard_stood_down = flyclip_core::capture::clipboard::stood_down();
         cx.notify();
     }
 
@@ -1163,12 +1176,14 @@ fn guess_icon(action: &CompiledAction) -> Option<Icon> {
 }
 
 /// Describe an extension for the list in the settings window.
-fn describe_row(entry: &ExtensionEntry, kind: flyclip_ui::ExtensionKind) -> flyclip_ui::ExtensionRow {
+fn describe_row(
+    entry: &ExtensionEntry,
+    kind: flyclip_ui::ExtensionKind,
+) -> flyclip_ui::ExtensionRow {
     let detail = match &entry.state {
-        flyclip_ext::registry::ExtensionState::Failed => entry
-            .error
-            .clone()
-            .unwrap_or_else(|| "无法加载".into()),
+        flyclip_ext::registry::ExtensionState::Failed => {
+            entry.error.clone().unwrap_or_else(|| "无法加载".into())
+        }
         _ => {
             let mut detail = format!("{} 个动作", entry.action_count);
             if !entry.warnings.is_empty() {
@@ -1278,9 +1293,7 @@ fn load_all(settings: &Settings) -> (Vec<ExtensionEntry>, Vec<Offer>) {
     // Apply the user's off-switches…
     for entry in &mut entries {
         if !matches!(entry.state, flyclip_ext::registry::ExtensionState::Failed)
-            && settings
-                .disabled_extensions
-                .contains(&entry_id(entry))
+            && settings.disabled_extensions.contains(&entry_id(entry))
         {
             entry.disable();
         }
@@ -1324,10 +1337,12 @@ fn compose(entries: &[ExtensionEntry]) -> Vec<Offer> {
                     tracing::warn!("{}: {warning}", entry.name);
                 }
                 let builtin = is_builtin(entry);
-                actions.extend(compiled.actions.into_iter().map(|action| Offer {
-                    action,
-                    builtin,
-                }));
+                actions.extend(
+                    compiled
+                        .actions
+                        .into_iter()
+                        .map(|action| Offer { action, builtin }),
+                );
             }
             Err(e) => tracing::warn!("{}: {e}", entry.name),
         }

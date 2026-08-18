@@ -8,8 +8,8 @@
 
 use flyclip_core::{Point, Rect};
 use gpui::{
-    App, Context, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
-    div, point, prelude::*, px, size,
+    App, Context, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div,
+    point, prelude::*, px, size,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -97,7 +97,9 @@ impl Tooltip {
                 }
             },
         )?;
-        let hwnd = handle.update(cx, |_, window, _| win::hwnd_of(window).expect("native handle"))?;
+        let hwnd = handle.update(cx, |_, window, _| {
+            win::hwnd_of(window).expect("native handle")
+        })?;
         Ok(Self { handle, hwnd })
     }
 

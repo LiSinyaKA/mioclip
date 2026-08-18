@@ -37,7 +37,10 @@ fn nudge(dx: i32, dy: i32) {
 
 fn main() -> anyhow::Result<()> {
     let origin = win::cursor_pos();
-    println!("installing WH_MOUSE_LL … (cursor at {},{})", origin.x, origin.y);
+    println!(
+        "installing WH_MOUSE_LL … (cursor at {},{})",
+        origin.x, origin.y
+    );
 
     let (_hook, events) = MouseHook::start()?;
     println!("hook installed, nudging cursor\n");

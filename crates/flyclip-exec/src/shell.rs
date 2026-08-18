@@ -119,8 +119,12 @@ pub(super) fn run(
 
     let status = wait(&mut child)?;
 
-    let stdout = stdout_handle.and_then(|h| h.join().ok()).unwrap_or_default();
-    let stderr = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
     let _ = stdin_handle.and_then(|h| h.join().ok());
 
     if !status.success() {
@@ -153,7 +157,11 @@ fn plan(
 ) -> Result<(PathBuf, Vec<String>, PathBuf), crate::ExecError> {
     let script = match source {
         ScriptSource::Inline(code) => {
-            let suffix = match interpreter.unwrap_or_default().to_ascii_lowercase().as_str() {
+            let suffix = match interpreter
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .as_str()
+            {
                 "python" | "python3" => ".py",
                 "node" => ".js",
                 "cmd" => ".cmd",
@@ -271,8 +279,8 @@ mod tests {
         );
         let options = HashMap::new();
         let inv = invocation("hello", &options);
-        let result = run(&source, None, None, None, Some("test-id"), &inv)
-            .expect("the script runs");
+        let result =
+            run(&source, None, None, None, Some("test-id"), &inv).expect("the script runs");
         assert_eq!(result.as_deref(), Some("[hello] from tests.exe alt=0"));
     }
 
@@ -293,9 +301,11 @@ mod tests {
     fn a_failing_script_reports_its_status() {
         let source = ScriptSource::Inline("exit 3".into());
         let options = HashMap::new();
-        let err =
-            run(&source, None, None, None, None, &invocation("x", &options)).unwrap_err();
-        assert!(matches!(err, crate::ExecError::ScriptStatus { code: 3, .. }));
+        let err = run(&source, None, None, None, None, &invocation("x", &options)).unwrap_err();
+        assert!(matches!(
+            err,
+            crate::ExecError::ScriptStatus { code: 3, .. }
+        ));
     }
 
     #[test]

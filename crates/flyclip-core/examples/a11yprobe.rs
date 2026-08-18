@@ -108,7 +108,10 @@ fn main() -> anyhow::Result<()> {
         println!("either interface, and something other than accessibility is");
         println!("how other tools read it.");
     } else {
-        println!("{} source(s) returned text, no clipboard involved:", probe.found.len());
+        println!(
+            "{} source(s) returned text, no clipboard involved:",
+            probe.found.len()
+        );
         for (where_, how, text) in &probe.found {
             println!("  [{where_}] {how}: {}", show(text));
         }

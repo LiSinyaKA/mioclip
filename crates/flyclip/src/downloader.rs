@@ -1,8 +1,8 @@
 //! Native Rust streaming downloader with real-time progress reporting.
 
+use anyhow::{Context, Result};
 use std::io::{Read, Write};
 use std::path::Path;
-use anyhow::{Context, Result};
 
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
@@ -14,11 +14,7 @@ pub struct DownloadProgress {
 }
 
 /// Download a remote file with chunked streaming and progress callback.
-pub fn download_file_streaming<F>(
-    url: &str,
-    dest: &Path,
-    mut on_progress: F,
-) -> Result<()>
+pub fn download_file_streaming<F>(url: &str, dest: &Path, mut on_progress: F) -> Result<()>
 where
     F: FnMut(DownloadProgress) + Send + 'static,
 {
@@ -84,8 +80,13 @@ where
     if dest.exists() {
         let _ = std::fs::remove_file(dest);
     }
-    std::fs::rename(&temp_dest, dest)
-        .with_context(|| format!("could not rename {} to {}", temp_dest.display(), dest.display()))?;
+    std::fs::rename(&temp_dest, dest).with_context(|| {
+        format!(
+            "could not rename {} to {}",
+            temp_dest.display(),
+            dest.display()
+        )
+    })?;
 
     on_progress(DownloadProgress {
         downloaded_bytes: downloaded,

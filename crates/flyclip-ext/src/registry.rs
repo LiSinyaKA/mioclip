@@ -90,10 +90,10 @@ fn unpack_archives(root: &Path) {
             .map(|item| item.path())
             .filter(|path| {
                 path.is_file()
-                    && path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| e.eq_ignore_ascii_case("flyclipextz") || e.eq_ignore_ascii_case("popclipextz"))
+                    && path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                        e.eq_ignore_ascii_case("flyclipextz")
+                            || e.eq_ignore_ascii_case("popclipextz")
+                    })
             })
             .collect::<Vec<_>>(),
         Err(_) => return,
@@ -198,24 +198,26 @@ fn common_prefix(names: &mut Vec<String>) -> Option<String> {
     let first = names.first()?;
     let slash = first.find(['/', '\\'])?;
     let prefix = first[..=slash].to_string();
-    names.iter().all(|name| name.starts_with(&prefix)).then_some(prefix)
+    names
+        .iter()
+        .all(|name| name.starts_with(&prefix))
+        .then_some(prefix)
 }
 
 /// Load one package into a displayable management entry.
 pub fn load_entry(path: PathBuf) -> ExtensionEntry {
     match config::load_package(&path) {
         Ok(loaded) => match Extension::from_value(&loaded.value) {
-            Ok(Built { extension, warnings }) => ExtensionEntry {
+            Ok(Built {
+                extension,
+                warnings,
+            }) => ExtensionEntry {
                 path,
                 name: extension.name.clone(),
                 identifier: extension.identifier.clone(),
                 state: ExtensionState::Enabled,
                 action_count: extension.actions.len(),
-                warnings: loaded
-                    .warnings
-                    .into_iter()
-                    .chain(warnings)
-                    .collect(),
+                warnings: loaded.warnings.into_iter().chain(warnings).collect(),
                 error: None,
                 extension: Some(extension),
             },
@@ -305,13 +307,17 @@ mod tests {
         let archive = root.join("Zipped.flyclipextz");
         write_zip(
             &archive,
-            &[
-                ("Zipped.flyclipext/Config.json", br#"{"name":"Zipped","url":"https://x.com"}"#.to_vec()),
-            ],
+            &[(
+                "Zipped.flyclipext/Config.json",
+                br#"{"name":"Zipped","url":"https://x.com"}"#.to_vec(),
+            )],
         );
 
         let entries = scan_directory(&root).unwrap();
-        assert!(entries.iter().any(|e| e.name == "Zipped"), "the zip unpacked and loaded");
+        assert!(
+            entries.iter().any(|e| e.name == "Zipped"),
+            "the zip unpacked and loaded"
+        );
         assert!(root.join("Zipped.flyclipext/Config.json").is_file());
     }
 
@@ -321,7 +327,10 @@ mod tests {
         let archive = root.join("Flat.flyclipextz");
         write_zip(
             &archive,
-            &[("Config.json", br#"{"name":"Flat","url":"https://x.com"}"#.to_vec())],
+            &[(
+                "Config.json",
+                br#"{"name":"Flat","url":"https://x.com"}"#.to_vec(),
+            )],
         );
 
         let entries = scan_directory(&root).unwrap();
@@ -335,7 +344,10 @@ mod tests {
         write_zip(
             &archive,
             &[
-                ("Config.json", br#"{"name":"Evil","url":"https://x.com"}"#.to_vec()),
+                (
+                    "Config.json",
+                    br#"{"name":"Evil","url":"https://x.com"}"#.to_vec(),
+                ),
                 ("../escaped.txt", b"gotcha".to_vec()),
             ],
         );
@@ -353,7 +365,10 @@ mod tests {
         let archive = root.join("Dup.flyclipextz");
         write_zip(
             &archive,
-            &[("Config.json", br#"{"name":"Dup","url":"https://x.com"}"#.to_vec())],
+            &[(
+                "Config.json",
+                br#"{"name":"Dup","url":"https://x.com"}"#.to_vec(),
+            )],
         );
         fs::create_dir_all(root.join("Dup.flyclipext")).unwrap();
         fs::write(

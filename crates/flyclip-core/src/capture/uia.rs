@@ -290,10 +290,7 @@ impl UiaCapture {
                 // First one wins: the nearest ancestor to the focus is the one
                 // most likely to be the control the user was actually in.
                 RangeRead::TextOnly(text) if attempt.text_only.is_none() => {
-                    tracing::debug!(
-                        "text {} level(s) above focus, but no geometry",
-                        depth + 1
-                    );
+                    tracing::debug!("text {} level(s) above focus, but no geometry", depth + 1);
                     attempt.text_only = Some(text);
                 }
                 RangeRead::NoPattern => without_pattern += 1,

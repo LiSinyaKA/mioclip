@@ -10,8 +10,14 @@ use gpui::{AssetSource, SharedString};
 /// Every icon this build knows about, as `(path, bytes)`.
 const ICONS: &[(&str, &[u8])] = &[
     ("icons/copy.svg", include_bytes!("../assets/icons/copy.svg")),
-    ("icons/paste.svg", include_bytes!("../assets/icons/paste.svg")),
-    ("icons/search.svg", include_bytes!("../assets/icons/search.svg")),
+    (
+        "icons/paste.svg",
+        include_bytes!("../assets/icons/paste.svg"),
+    ),
+    (
+        "icons/search.svg",
+        include_bytes!("../assets/icons/search.svg"),
+    ),
     ("icons/link.svg", include_bytes!("../assets/icons/link.svg")),
     ("icons/mail.svg", include_bytes!("../assets/icons/mail.svg")),
     ("icons/home.svg", include_bytes!("../assets/icons/home.svg")),
@@ -25,8 +31,14 @@ const ICONS: &[(&str, &[u8])] = &[
         "icons/folder.svg",
         include_bytes!("../assets/icons/folder.svg"),
     ),
-    ("icons/trash.svg", include_bytes!("../assets/icons/trash.svg")),
-    ("icons/refresh.svg", include_bytes!("../assets/icons/refresh.svg")),
+    (
+        "icons/trash.svg",
+        include_bytes!("../assets/icons/trash.svg"),
+    ),
+    (
+        "icons/refresh.svg",
+        include_bytes!("../assets/icons/refresh.svg"),
+    ),
 ];
 
 pub struct Assets;

@@ -33,7 +33,10 @@ fn main() -> anyhow::Result<()> {
     }
 
     let args: Vec<String> = std::env::args().collect();
-    let url_arg = args.iter().skip(1).find(|arg| arg.starts_with("flyclip://") || arg.contains("install-extension"));
+    let url_arg = args
+        .iter()
+        .skip(1)
+        .find(|arg| arg.starts_with("flyclip://") || arg.contains("install-extension"));
 
     let Some(_claim) = single::claim() else {
         if let Some(url) = url_arg {

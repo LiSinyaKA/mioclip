@@ -76,9 +76,8 @@ pub fn after(
     inv: &Invocation<'_>,
     restore_pasteboard: bool,
 ) -> Result<Effect, ExecError> {
-    let need_result = |step: Step| -> Result<&str, ExecError> {
-        result.ok_or(ExecError::NoResult { step })
-    };
+    let need_result =
+        |step: Step| -> Result<&str, ExecError> { result.ok_or(ExecError::NoResult { step }) };
 
     Ok(match step {
         Step::Cut => {

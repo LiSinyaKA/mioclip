@@ -18,8 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE, SetWindowPos,
 };
 
+use crate::bar_view::{BAR_H, BarEntry, BarView};
 use crate::win;
-use crate::bar_view::{BarEntry, BarView, BAR_H};
 
 /// Reference DPI. Windows expresses scaling relative to this.
 const BASE_DPI: u32 = 96;
@@ -170,8 +170,9 @@ impl Bar {
             },
         )?;
 
-        let hwnd = handle
-            .update(cx, |_, window, _| win::hwnd_of(window).expect("native handle"))?;
+        let hwnd = handle.update(cx, |_, window, _| {
+            win::hwnd_of(window).expect("native handle")
+        })?;
         Ok(Self {
             handle,
             view,

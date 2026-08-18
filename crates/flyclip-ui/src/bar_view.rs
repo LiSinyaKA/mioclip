@@ -142,13 +142,7 @@ impl Render for BarView {
             // A single separator where the built-ins end and the extensions
             // begin, the way PopClip sets off its extension group.
             if prev_builtin == Some(true) && !entry.builtin {
-                pill = pill.child(
-                    div()
-                        .mx(px(4.0))
-                        .w(px(1.0))
-                        .h(px(20.0))
-                        .bg(SEPARATOR),
-                );
+                pill = pill.child(div().mx(px(4.0)).w(px(1.0)).h(px(20.0)).bg(SEPARATOR));
             }
             prev_builtin = Some(entry.builtin);
             pill = pill.child(self.button(index, entry, cx));

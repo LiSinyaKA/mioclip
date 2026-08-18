@@ -6,7 +6,7 @@ pub mod text;
 pub mod uia;
 
 use crate::hook::gesture::Trigger;
-use crate::types::{CaptureMethod, PosLevel, Point, Selection};
+use crate::types::{CaptureMethod, Point, PosLevel, Selection};
 use crate::win;
 
 /// Runs capture strategies in order of decreasing fidelity.
@@ -128,10 +128,12 @@ impl Engine {
         if !self.clipboard_enabled {
             return None;
         }
-        if !self
-            .clipboard
-            .should_attempt(trigger, &process, attempt.control_type, triggered_by_user)
-        {
+        if !self.clipboard.should_attempt(
+            trigger,
+            &process,
+            attempt.control_type,
+            triggered_by_user,
+        ) {
             tracing::debug!("clipboard tier declined for {process}");
             return None;
         }

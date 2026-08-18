@@ -252,9 +252,16 @@ impl Render for SettingsView {
 }
 
 impl SettingsView {
-    fn install_dialog_overlay(&self, dialog: &InstallDialog, cx: &Context<Self>) -> impl IntoElement {
+    fn install_dialog_overlay(
+        &self,
+        dialog: &InstallDialog,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let name = dialog.name.clone();
-        let id_label = dialog.id.clone().unwrap_or_else(|| "未指定唯一标识".to_string());
+        let id_label = dialog
+            .id
+            .clone()
+            .unwrap_or_else(|| "未指定唯一标识".to_string());
         let source_label = dialog.source.clone();
         let is_snippet = dialog.is_snippet;
 
@@ -519,11 +526,14 @@ impl SettingsView {
                         .hover(|h| h.bg(HOVER).text_color(TEXT))
                         .cursor_pointer()
                         .child("关闭")
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.banner = None;
-                            cx.notify();
-                        })),
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.banner = None;
+                                cx.notify();
+                            }),
+                        ),
                 ),
         )
     }
@@ -583,7 +593,12 @@ impl SettingsView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(svg().path("icons/trash.svg").size(px(20.0)).text_color(DANGER)),
+                                    .child(
+                                        svg()
+                                            .path("icons/trash.svg")
+                                            .size(px(20.0))
+                                            .text_color(DANGER),
+                                    ),
                             )
                             .child(
                                 div()
@@ -694,9 +709,20 @@ fn switch(on: bool) -> impl IntoElement {
         .items_center()
         .px(px(3.0))
         .rounded(px(11.0))
-        .map(|s| if on { s.justify_end() } else { s.justify_start() })
+        .map(|s| {
+            if on {
+                s.justify_end()
+            } else {
+                s.justify_start()
+            }
+        })
         .bg(if on { ACCENT } else { TRACK_OFF })
-        .child(div().size(px(16.0)).rounded_full().bg(rgba_const(0xffffffff)))
+        .child(
+            div()
+                .size(px(16.0))
+                .rounded_full()
+                .bg(rgba_const(0xffffffff)),
+        )
 }
 
 impl SettingsView {
@@ -733,10 +759,7 @@ impl SettingsView {
                             this.set_page(*page, cx);
                         }),
                     )
-                    .child(nav_icon(
-                        icon,
-                        if selected { TEXT } else { SECONDARY },
-                    ))
+                    .child(nav_icon(icon, if selected { TEXT } else { SECONDARY }))
                     .child(
                         div()
                             .text_size(px(13.0))
@@ -835,7 +858,12 @@ impl SettingsView {
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .child(div().text_size(px(12.0)).text_color(SECONDARY).child(label.to_string()))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(SECONDARY)
+                        .child(label.to_string()),
+                )
                 .child(
                     div()
                         .text_size(px(18.0))
@@ -937,16 +965,20 @@ impl SettingsView {
                 .text_size(px(11.0))
                 .map(|s| {
                     if movable_up {
-                        s.text_color(SECONDARY).hover(|h| h.bg(HOVER).text_color(TEXT))
+                        s.text_color(SECONDARY)
+                            .hover(|h| h.bg(HOVER).text_color(TEXT))
                     } else {
                         s.text_color(MUTED)
                     }
                 })
                 .child("↑")
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    (this.on_move_extension)(index, -1, cx);
-                }));
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        (this.on_move_extension)(index, -1, cx);
+                    }),
+                );
 
             let down = div()
                 .id(("ext-down", index))
@@ -959,16 +991,20 @@ impl SettingsView {
                 .text_size(px(11.0))
                 .map(|s| {
                     if movable_down {
-                        s.text_color(SECONDARY).hover(|h| h.bg(HOVER).text_color(TEXT))
+                        s.text_color(SECONDARY)
+                            .hover(|h| h.bg(HOVER).text_color(TEXT))
                     } else {
                         s.text_color(MUTED)
                     }
                 })
                 .child("↓")
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    (this.on_move_extension)(index, 1, cx);
-                }));
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        (this.on_move_extension)(index, 1, cx);
+                    }),
+                );
 
             // Opens (and closes) the options panel. A click here must not
             // toggle the extension, hence the stop_propagation.
@@ -986,15 +1022,18 @@ impl SettingsView {
                     } else {
                         "选项"
                     })
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.expanded_options = if this.expanded_options == Some(index) {
-                            None
-                        } else {
-                            Some(index)
-                        };
-                        cx.notify();
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.expanded_options = if this.expanded_options == Some(index) {
+                                None
+                            } else {
+                                Some(index)
+                            };
+                            cx.notify();
+                        }),
+                    )
             });
 
             let badge = match &row.kind {
@@ -1036,11 +1075,19 @@ impl SettingsView {
                     .rounded(px(6.0))
                     .bg(rgba_const(0x2da44e18))
                     .hover(|h| h.bg(rgba_const(0x2da44e35)))
-                    .child(svg().path("icons/refresh.svg").size(px(13.0)).text_color(rgba_const(0x3fb950ff)))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        (this.on_update_extension)(index, cx);
-                    }))
+                    .child(
+                        svg()
+                            .path("icons/refresh.svg")
+                            .size(px(13.0))
+                            .text_color(rgba_const(0x3fb950ff)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            (this.on_update_extension)(index, cx);
+                        }),
+                    )
             });
 
             // Delete / Uninstall button for user-installed extensions (not built-in)
@@ -1055,12 +1102,20 @@ impl SettingsView {
                     .rounded(px(6.0))
                     .bg(rgba_const(0xe5534b1a))
                     .hover(|h| h.bg(rgba_const(0xe5534b35)))
-                    .child(svg().path("icons/trash.svg").size(px(14.0)).text_color(DANGER))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.delete_dialog = Some(index);
-                        cx.notify();
-                    }))
+                    .child(
+                        svg()
+                            .path("icons/trash.svg")
+                            .size(px(14.0))
+                            .text_color(DANGER),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.delete_dialog = Some(index);
+                            cx.notify();
+                        }),
+                    )
             });
 
             list = list.child(
@@ -1183,7 +1238,7 @@ impl SettingsView {
             Hold,
             Autostart,
         }
-        use Setting::{Autostart, Auto, Fallback, Hold};
+        use Setting::{Auto, Autostart, Fallback, Hold};
 
         let row = |title: &str, detail: &str, on: bool, setting: Setting| {
             div()
@@ -1231,18 +1286,8 @@ impl SettingsView {
             div()
                 .flex()
                 .items_center()
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(13.5))
-                        .child(label.to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(SECONDARY)
-                        .child(value),
-                )
+                .child(div().flex_1().text_size(px(13.5)).child(label.to_string()))
+                .child(div().text_size(px(13.0)).text_color(SECONDARY).child(value))
         };
 
         let mut rows = vec![
@@ -1347,7 +1392,10 @@ impl SettingsView {
                     let on = field.value == "1";
                     let id = field.id.clone();
                     div()
-                        .id(gpui::SharedString::from(format!("opt-toggle-{ext_index}-{}", field.id)))
+                        .id(gpui::SharedString::from(format!(
+                            "opt-toggle-{ext_index}-{}",
+                            field.id
+                        )))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
@@ -1369,7 +1417,10 @@ impl SettingsView {
                         let value = value.clone();
                         chips = chips.child(
                             div()
-                                .id(gpui::SharedString::from(format!("opt-chip-{ext_index}-{}-{value_index}", field.id)))
+                                .id(gpui::SharedString::from(format!(
+                                    "opt-chip-{ext_index}-{}-{value_index}",
+                                    field.id
+                                )))
                                 .px(px(10.0))
                                 .py(px(4.0))
                                 .rounded(px(7.0))
@@ -1384,20 +1435,17 @@ impl SettingsView {
                                     }
                                 })
                                 .child(label_text)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    {
-                                        let field_id = field.id.clone();
-                                        cx.listener(move |this, _, _, cx| {
-                                            (this.on_set_option)(
-                                                ext_index,
-                                                field_id.clone(),
-                                                value.clone(),
-                                                cx,
-                                            );
-                                        })
-                                    },
-                                ),
+                                .on_mouse_down(MouseButton::Left, {
+                                    let field_id = field.id.clone();
+                                    cx.listener(move |this, _, _, cx| {
+                                        (this.on_set_option)(
+                                            ext_index,
+                                            field_id.clone(),
+                                            value.clone(),
+                                            cx,
+                                        );
+                                    })
+                                }),
                         );
                     }
                     chips.into_any_element()
@@ -1423,10 +1471,16 @@ impl SettingsView {
                     // One subscription per field, on the frame it first appears.
                     if self.subscribed_text.insert(key.to_string()) {
                         let id = field.id.clone();
-                        cx.subscribe(&state, move |this, state, _: &gpui_elements::editable_text::TextChanged, cx| {
-                            let text = state.read(cx).as_str().to_string();
-                            (this.on_set_option)(ext_index, id.clone(), text, cx);
-                        })
+                        cx.subscribe(
+                            &state,
+                            move |this,
+                                  state,
+                                  _: &gpui_elements::editable_text::TextChanged,
+                                  cx| {
+                                let text = state.read(cx).as_str().to_string();
+                                (this.on_set_option)(ext_index, id.clone(), text, cx);
+                            },
+                        )
                         .detach();
                     }
 
@@ -1445,12 +1499,18 @@ impl SettingsView {
                 }
             };
 
-            panel = panel.child(div().flex().items_center().gap(px(12.0)).child(label).child(control));
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(label)
+                    .child(control),
+            );
         }
 
         panel.into_any_element()
     }
-
 
     fn about(&self) -> impl IntoElement {
         div()

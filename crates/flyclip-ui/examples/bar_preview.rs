@@ -65,38 +65,40 @@ fn main() {
             });
 
             let mut variant = 0usize;
-            cx.spawn(async move |cx| loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(4000))
-                    .await;
-                let items = entries(variant);
-                variant += 1;
-                let _ = cx.update(|cx| bar.set_actions(items, cx));
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(4000))
+                        .await;
+                    let items = entries(variant);
+                    variant += 1;
+                    let _ = cx.update(|cx| bar.set_actions(items, cx));
 
-                // Park the mouse first so the bar lands at a known place.
-                unsafe { SetCursorPos(900, 500).ok().expect("set cursor") };
-                std::thread::sleep(std::time::Duration::from_millis(40));
-                let mut cursor = POINT::default();
-                unsafe { GetCursorPos(&mut cursor) };
-                bar.show_at(Anchor::at(
-                    flyclip_core::Point::new(cursor.x, cursor.y),
-                    Place::Below,
-                ));
-                rect.set(bar.placed_rect());
-                println!("shown; placed={:?}", bar.placed_rect());
+                    // Park the mouse first so the bar lands at a known place.
+                    unsafe { SetCursorPos(900, 500).ok().expect("set cursor") };
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    let mut cursor = POINT::default();
+                    unsafe { GetCursorPos(&mut cursor) };
+                    bar.show_at(Anchor::at(
+                        flyclip_core::Point::new(cursor.x, cursor.y),
+                        Place::Below,
+                    ));
+                    rect.set(bar.placed_rect());
+                    println!("shown; placed={:?}", bar.placed_rect());
 
-                // Hover a button, then leave.
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                let (x, y, _w, h) = bar.placed_rect();
-                unsafe { SetCursorPos(x + 50, y + h / 2).ok().expect("hover move") };
-                println!("hovering at ({},{})", x + 50, y + h / 2);
-                std::thread::sleep(std::time::Duration::from_millis(2500));
+                    // Hover a button, then leave.
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    let (x, y, _w, h) = bar.placed_rect();
+                    unsafe { SetCursorPos(x + 50, y + h / 2).ok().expect("hover move") };
+                    println!("hovering at ({},{})", x + 50, y + h / 2);
+                    std::thread::sleep(std::time::Duration::from_millis(2500));
 
-                unsafe { SetCursorPos(900, 680).ok().expect("move away") };
-                std::thread::sleep(std::time::Duration::from_millis(600));
-                tooltip.hide();
-                bar.hide();
-                println!("hidden");
+                    unsafe { SetCursorPos(900, 680).ok().expect("move away") };
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                    tooltip.hide();
+                    bar.hide();
+                    println!("hidden");
+                }
             })
             .detach();
         });

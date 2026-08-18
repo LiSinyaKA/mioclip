@@ -77,7 +77,10 @@ impl Step {
     /// Only the four clipboard commands are: the rest act on a result that does
     /// not exist until the action has run.
     fn valid_before(self) -> bool {
-        matches!(self, Self::Cut | Self::Copy | Self::Paste | Self::PastePlain)
+        matches!(
+            self,
+            Self::Cut | Self::Copy | Self::Paste | Self::PastePlain
+        )
     }
 }
 
@@ -158,9 +161,14 @@ pub struct Action {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OptionType {
-    String { multiline: bool },
+    String {
+        multiline: bool,
+    },
     Boolean,
-    Multiple { values: Vec<String>, labels: Vec<String> },
+    Multiple {
+        values: Vec<String>,
+        labels: Vec<String>,
+    },
     /// Persisted in the Windows credential manager, never in the config file.
     Secret,
     /// Display only.
@@ -243,8 +251,7 @@ impl Extension {
     pub fn from_value(root: &Value) -> Result<Built, ModelError> {
         let mut warnings = Vec::new();
 
-        let name = localized(root.get("name"))
-            .ok_or(ModelError::MissingName)?;
+        let name = localized(root.get("name")).ok_or(ModelError::MissingName)?;
 
         let platforms = build_platforms(root.get("platforms"));
 
@@ -253,7 +260,10 @@ impl Extension {
         for (index, value) in action_values.iter().enumerate() {
             match build_action(value, &mut warnings) {
                 Some(action) => actions.push(action),
-                None => warnings.push(format!("action {} has no recognised type; skipped", index + 1)),
+                None => warnings.push(format!(
+                    "action {} has no recognised type; skipped",
+                    index + 1
+                )),
             }
         }
 
@@ -352,7 +362,10 @@ fn build_action(value: &Value, warnings: &mut Vec<String>) -> Option<Action> {
         excluded_apps: string_list(value.get("excluded apps")),
         before: parse_step(value.get("before"), true, warnings),
         after: parse_step(value.get("after"), false, warnings),
-        stay_visible: value.get("stay visible").and_then(Value::as_bool).unwrap_or(false),
+        stay_visible: value
+            .get("stay visible")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         restore_pasteboard: value
             .get("restore pasteboard")
             .and_then(Value::as_bool)
@@ -366,7 +379,10 @@ fn action_kind(value: &Value, warnings: &mut Vec<String>) -> Option<ActionKind> 
     if let Some(url) = value.get("url").and_then(as_string) {
         return Some(ActionKind::Url {
             url,
-            clean_query: value.get("clean query").and_then(Value::as_bool).unwrap_or(false),
+            clean_query: value
+                .get("clean query")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             spaces_as_plus: value
                 .get("spaces as plus")
                 .and_then(Value::as_bool)
@@ -459,7 +475,10 @@ fn one_key_combo(value: &Value) -> Option<KeyCombo> {
         Value::Object(map) => {
             let key_code = map.get("key code")?.as_i64()?;
             let modifiers = map.get("modifiers").and_then(Value::as_i64).unwrap_or(0);
-            Some(KeyCombo::MacKeyCode { key_code, modifiers })
+            Some(KeyCombo::MacKeyCode {
+                key_code,
+                modifiers,
+            })
         }
         _ => None,
     }
@@ -479,9 +498,7 @@ fn parse_step(value: Option<&Value>, is_before: bool, warnings: &mut Vec<String>
     let raw = value.and_then(as_string)?;
     match Step::parse(&raw) {
         Some(step) if is_before && !step.valid_before() => {
-            warnings.push(format!(
-                "{raw:?} is not valid as a `before` step; ignored"
-            ));
+            warnings.push(format!("{raw:?} is not valid as a `before` step; ignored"));
             None
         }
         Some(step) => Some(step),
@@ -521,7 +538,10 @@ fn build_options(root: &Value, warnings: &mut Vec<String>) -> Vec<OptionDef> {
                 "secret" | "password" => OptionType::Secret,
                 "heading" => OptionType::Heading,
                 "string" => OptionType::String {
-                    multiline: item.get("multiline").and_then(Value::as_bool).unwrap_or(false),
+                    multiline: item
+                        .get("multiline")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 },
                 other => {
                     warnings.push(format!(
@@ -690,13 +710,19 @@ mod tests {
         let inline = build(json!({ "name": "a", "shell script": "echo" }));
         assert!(matches!(
             &inline.extension.actions[0].kind,
-            ActionKind::Shell { source: ScriptSource::Inline(_), .. }
+            ActionKind::Shell {
+                source: ScriptSource::Inline(_),
+                ..
+            }
         ));
 
         let file = build(json!({ "name": "a", "shell script file": "run.ps1" }));
         assert!(matches!(
             &file.extension.actions[0].kind,
-            ActionKind::Shell { source: ScriptSource::File(_), .. }
+            ActionKind::Shell {
+                source: ScriptSource::File(_),
+                ..
+            }
         ));
     }
 

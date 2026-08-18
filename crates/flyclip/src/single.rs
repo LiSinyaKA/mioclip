@@ -14,8 +14,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, FindWindowW, HWND_BROADCAST, PostMessageW, RegisterClassW,
-    RegisterWindowMessageW, SendMessageW, WINDOW_EX_STYLE, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_OVERLAPPED, WM_COPYDATA,
+    RegisterWindowMessageW, SendMessageW, WINDOW_EX_STYLE, WM_COPYDATA, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -68,7 +68,9 @@ pub fn forward_to_existing(payload: &str) {
     let window_title = HSTRING::from(WINDOW_TITLE);
     let target = unsafe { FindWindowW(WINDOW_CLASS, PCWSTR(window_title.as_ptr())) };
 
-    if let Ok(hwnd) = target && !hwnd.is_invalid() {
+    if let Ok(hwnd) = target
+        && !hwnd.is_invalid()
+    {
         let bytes = payload.as_bytes();
         let copy_data = CopyData {
             dw_data: 0x464C5943, // 'FLYC'
@@ -140,7 +142,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     if msg == WM_COPYDATA {
         let cds = unsafe { &*(l.0 as *const CopyData) };
         if !cds.lp_data.is_null() && cds.cb_data > 0 {
-            let slice = unsafe { std::slice::from_raw_parts(cds.lp_data as *const u8, cds.cb_data as usize) };
+            let slice = unsafe {
+                std::slice::from_raw_parts(cds.lp_data as *const u8, cds.cb_data as usize)
+            };
             if let Ok(text) = std::str::from_utf8(slice) {
                 crate::protocol::handle_url(text);
             }

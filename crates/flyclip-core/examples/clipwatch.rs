@@ -61,8 +61,9 @@ fn main() {
 fn owner() -> String {
     // SAFETY: returns the window that last set the clipboard, or null.
     match unsafe { GetClipboardOwner() } {
-        Ok(hwnd) if !hwnd.is_invalid() => flyclip_core::win::process_name(hwnd)
-            .unwrap_or_else(|| format!("hwnd {:?}", hwnd.0)),
+        Ok(hwnd) if !hwnd.is_invalid() => {
+            flyclip_core::win::process_name(hwnd).unwrap_or_else(|| format!("hwnd {:?}", hwnd.0))
+        }
         _ => "not saying (null owner window)".into(),
     }
 }

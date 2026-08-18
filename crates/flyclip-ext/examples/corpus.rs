@@ -18,23 +18,69 @@ use serde_json::Value;
 /// Top-level keys the model knows about, per docs/REQUIREMENTS.md.
 const KNOWN_TOP_LEVEL: &[&str] = &[
     // identity and metadata
-    "name", "icon", "identifier", "description", "macos version", "popclip version",
-    "module", "language", "entitlements", "options",
-    "show as", "auth service label", "offers multiple instances",
+    "name",
+    "icon",
+    "identifier",
+    "description",
+    "macos version",
+    "popclip version",
+    "module",
+    "language",
+    "entitlements",
+    "options",
+    "show as",
+    "auth service label",
+    "offers multiple instances",
     // actions
-    "action", "actions", "submenu",
+    "action",
+    "actions",
+    "submenu",
     // action fields, valid at top level as defaults
-    "title", "requirements", "regex", "excluded apps", "required apps",
-    "before", "after", "app", "apps", "stay visible", "capture html", "capture rtf",
+    "title",
+    "requirements",
+    "regex",
+    "excluded apps",
+    "required apps",
+    "before",
+    "after",
+    "app",
+    "apps",
+    "stay visible",
+    "capture html",
+    "capture rtf",
     "restore pasteboard",
     // action types
-    "url", "clean query", "spaces as plus", "key combo", "key combos",
-    "shell script", "shell script file", "interpreter", "stdin",
-    "javascript", "javascript file", "applescript", "applescript file",
-    "applescript call", "service name", "shortcut name",
+    "url",
+    "clean query",
+    "spaces as plus",
+    "key combo",
+    "key combos",
+    "shell script",
+    "shell script file",
+    "interpreter",
+    "stdin",
+    "javascript",
+    "javascript file",
+    "applescript",
+    "applescript file",
+    "applescript call",
+    "service name",
+    "shortcut name",
     // icon transforms
-    "preserve color", "preserve aspect", "flip x", "flip y", "move x", "move y",
-    "scale", "rotate", "square", "circle", "search", "strike", "filled", "monospaced",
+    "preserve color",
+    "preserve aspect",
+    "flip x",
+    "flip y",
+    "move x",
+    "move y",
+    "scale",
+    "rotate",
+    "square",
+    "circle",
+    "search",
+    "strike",
+    "filled",
+    "monospaced",
 ];
 
 #[derive(Default)]
@@ -109,7 +155,10 @@ fn main() {
                     for k in map.keys() {
                         *top_level_keys.entry(k.clone()).or_default() += 1;
                         if !KNOWN_TOP_LEVEL.contains(&k.as_str()) {
-                            unknown_keys.entry(k.clone()).or_default().push(bundle.clone());
+                            unknown_keys
+                                .entry(k.clone())
+                                .or_default()
+                                .push(bundle.clone());
                         }
                     }
                 }
@@ -185,15 +234,19 @@ fn main() {
         &regex_failed,
     );
 
-    println!("
---- typed model ---");
+    println!(
+        "
+--- typed model ---"
+    );
     println!("built {model_ok}, failed {}", model_failed.len());
     for f in &model_failed {
         println!("  FAIL {f}");
     }
 
-    println!("
---- runtime compile ---");
+    println!(
+        "
+--- runtime compile ---"
+    );
     println!("compiled {compile_ok}, failed {}", compile_failed.len());
     for f in &compile_failed {
         println!("  FAIL {f}");
@@ -206,8 +259,10 @@ fn main() {
         }
     }
 
-    println!("
---- action types ---");
+    println!(
+        "
+--- action types ---"
+    );
     let total_actions: usize = kinds.values().sum();
     let mut sorted: Vec<_> = kinds.iter().collect();
     sorted.sort_by(|a, b| b.1.cmp(a.1));
@@ -218,15 +273,20 @@ fn main() {
     println!("  {:<14} {total_actions:>4}", "total");
 
     if !unsupported_reasons.is_empty() {
-        println!("
---- why unsupported ---");
+        println!(
+            "
+--- why unsupported ---"
+        );
         for (kind, n) in &unsupported_reasons {
             println!("  {kind:<18} {n:>3}");
         }
     }
 
-    println!("
---- model warnings (first 12 of {}) ---", model_warnings.len());
+    println!(
+        "
+--- model warnings (first 12 of {}) ---",
+        model_warnings.len()
+    );
     for w in model_warnings.iter().take(12) {
         println!("  {w}");
     }
@@ -306,11 +366,17 @@ fn report(
     println!("--- parsing ---");
     let (mut ok, mut failed) = (0, 0);
     for (format, tally) in by_format {
-        println!("{format:<8} ok {:>3}   failed {:>3}", tally.ok, tally.failed);
+        println!(
+            "{format:<8} ok {:>3}   failed {:>3}",
+            tally.ok, tally.failed
+        );
         ok += tally.ok;
         failed += tally.failed;
     }
-    println!("{:<8} {unsupported:>6}   (deprecated Config.plist + module headers)", "skipped");
+    println!(
+        "{:<8} {unsupported:>6}   (deprecated Config.plist + module headers)",
+        "skipped"
+    );
     println!("\nparsed {ok} of {} attempted", ok + failed);
 
     for tally in by_format.values() {
@@ -352,7 +418,11 @@ fn report(
             } else {
                 String::new()
             };
-            println!("  {k:<28} {:>3}x  {}{more}", bundles.len(), sample.join(", "));
+            println!(
+                "  {k:<28} {:>3}x  {}{more}",
+                bundles.len(),
+                sample.join(", ")
+            );
         }
     }
 

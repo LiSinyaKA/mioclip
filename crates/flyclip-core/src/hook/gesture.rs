@@ -15,7 +15,7 @@
 //! * [`Event::Dismiss`] is ours. selection-hook has no such concept; Cherry
 //!   Studio implements bar dismissal a layer above it. flyclip needs it here.
 
-use crate::types::{PosLevel, Point, Rect};
+use crate::types::{Point, PosLevel, Rect};
 
 /// Minimum travel, in px, before a press-release counts as a drag.
 const MIN_DRAG_DISTANCE: i32 = 8;
@@ -275,9 +275,8 @@ impl GestureDetector {
         // Shift extends an existing selection. Checked only when nothing else
         // matched, and — faithfully to the original — without the same-window
         // or window-moved guards, and without the drag-time limit.
-        let detected = detected.or_else(|| {
-            (ev.shift && !ev.ctrl && !ev.alt).then_some(TriggerKind::ShiftClick)
-        });
+        let detected = detected
+            .or_else(|| (ev.shift && !ev.ctrl && !ev.alt).then_some(TriggerKind::ShiftClick));
 
         // Set unconditionally, and *not* cleared when a double-click fires: a
         // third quick click re-triggers, which is what you want, since triple
@@ -316,15 +315,17 @@ impl GestureDetector {
         let (mouse_start, mouse_end, fallback_pos_level) = match kind {
             TriggerKind::Drag => (self.last_down_pos, self.last_up_pos, PosLevel::MouseDual),
             // Both ends collapse onto the click itself — there is no span.
-            TriggerKind::DoubleClick => {
-                (self.last_up_pos, self.last_up_pos, PosLevel::MouseSingle)
-            }
+            TriggerKind::DoubleClick => (self.last_up_pos, self.last_up_pos, PosLevel::MouseSingle),
             // Spans from the previous click to this one, which is the range the
             // user just extended over.
             TriggerKind::ShiftClick => (self.prev_up_pos, self.last_up_pos, PosLevel::MouseDual),
             // Holds never reach this constructor — `tick` builds theirs — but
             // the arm keeps the match honest about the enum it lives over.
-            TriggerKind::Hold => (self.last_down_pos, self.last_down_pos, PosLevel::MouseSingle),
+            TriggerKind::Hold => (
+                self.last_down_pos,
+                self.last_down_pos,
+                PosLevel::MouseSingle,
+            ),
         };
 
         Trigger {
@@ -387,7 +388,10 @@ mod tests {
     #[test]
     fn hold_fires_once_after_the_threshold() {
         let mut d = detector();
-        assert!(matches!(d.on_event(ev(MouseEventKind::LeftDown, 100, 100, 1_000)), Some(Event::Dismiss)));
+        assert!(matches!(
+            d.on_event(ev(MouseEventKind::LeftDown, 100, 100, 1_000)),
+            Some(Event::Dismiss)
+        ));
 
         // Below the threshold: nothing, however often the poll ticks.
         assert!(d.tick(1_400, 500).is_none());
@@ -406,7 +410,10 @@ mod tests {
         d.on_event(ev(MouseEventKind::LeftDown, 100, 100, 1_000));
         assert!(trigger(d.tick(1_600, 500)).is_some());
         // The release must be inert: no drag, no shift-click capture.
-        assert!(d.on_event(ev(MouseEventKind::LeftUp, 105, 100, 1_700)).is_none());
+        assert!(
+            d.on_event(ev(MouseEventKind::LeftUp, 105, 100, 1_700))
+                .is_none()
+        );
     }
 
     #[test]
@@ -479,7 +486,12 @@ mod tests {
         let t = click(
             &mut d,
             ev(MouseEventKind::LeftDown, 100, 100, 1_000),
-            ev(MouseEventKind::LeftUp, 300, 100, 1_000 + MAX_DRAG_TIME_MS + 1),
+            ev(
+                MouseEventKind::LeftUp,
+                300,
+                100,
+                1_000 + MAX_DRAG_TIME_MS + 1,
+            ),
         );
         assert_eq!(t, None);
     }
@@ -617,7 +629,12 @@ mod tests {
         let mut d = detector();
         let mut down = ev(MouseEventKind::LeftDown, 100, 100, 1000);
         down.shift = true;
-        let mut up = ev(MouseEventKind::LeftUp, 100, 100, 1000 + MAX_DRAG_TIME_MS + 500);
+        let mut up = ev(
+            MouseEventKind::LeftUp,
+            100,
+            100,
+            1000 + MAX_DRAG_TIME_MS + 500,
+        );
         up.shift = true;
         assert_eq!(
             click(&mut d, down, up).map(|t| t.kind),

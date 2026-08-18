@@ -20,7 +20,7 @@ use gpui::{
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE,
+    GetCursorPos, HWND_TOPMOST, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
     SetWindowPos, ShowWindow,
 };
 
@@ -49,34 +49,30 @@ impl Render for SpikeBar {
                 .child(div().size(px(16.)).bg(rgba(0xffffffe8)))
         };
 
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(40.0))
-                    .px_2()
-                    .gap_1()
-                    .rounded(px(20.0))
-                    .bg(rgba(0x2b2b2ef2))
-                    .border_1()
-                    .border_color(rgba(0xffffff1a))
-                    .shadow_lg()
-                    .child(button("copy"))
-                    .child(button("search"))
-                    .child(div().w_px().h(px(20.)).bg(rgba(0xffffff33)))
-                    .child(button("open"))
-                    .child(
-                        div()
-                            .px_2()
-                            .text_size(px(13.))
-                            .text_color(rgba(0xffffffe0))
-                            .child(format!("{clicks} 次点击")),
-                    ),
-            )
+        div().size_full().flex().items_center().child(
+            div()
+                .flex()
+                .items_center()
+                .h(px(40.0))
+                .px_2()
+                .gap_1()
+                .rounded(px(20.0))
+                .bg(rgba(0x2b2b2ef2))
+                .border_1()
+                .border_color(rgba(0xffffff1a))
+                .shadow_lg()
+                .child(button("copy"))
+                .child(button("search"))
+                .child(div().w_px().h(px(20.)).bg(rgba(0xffffff33)))
+                .child(button("open"))
+                .child(
+                    div()
+                        .px_2()
+                        .text_size(px(13.))
+                        .text_color(rgba(0xffffffe0))
+                        .child(format!("{clicks} 次点击")),
+                ),
+        )
     }
 }
 
@@ -98,12 +94,7 @@ fn main() {
         let menu = muda::Menu::new();
         let quit = muda::MenuItem::with_id("quit", "退出 spike", true, None);
         menu.append(&quit).unwrap();
-        let icon = tray_icon::Icon::from_rgba(
-            vec![40u8; 32 * 32 * 4],
-            32,
-            32,
-        )
-        .unwrap();
+        let icon = tray_icon::Icon::from_rgba(vec![40u8; 32 * 32 * 4], 32, 32).unwrap();
         let tray = tray_icon::TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip("flyclip spike")
@@ -137,8 +128,12 @@ fn main() {
                     // 1+2. patch the styles gpui does not expose, before the
                     // first frame can flash anywhere.
                     if let Some(hwnd) = hwnd_of(window) {
-                        let current =
-                            unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(hwnd, windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE) };
+                        let current = unsafe {
+                            windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
+                                hwnd,
+                                windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE,
+                            )
+                        };
                         let wanted =
                             (windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE).0 as isize;
                         unsafe {
@@ -158,7 +153,9 @@ fn main() {
             .update(cx, |_, window, _| hwnd_of(window).expect("native handle"))
             .unwrap();
 
-        unsafe { let _ = ShowWindow(hwnd, SW_HIDE); };
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        };
 
         cx.spawn(async move |cx| {
             loop {
@@ -179,13 +176,17 @@ fn main() {
                         SWP_NOSIZE | SWP_NOACTIVATE,
                     )
                 };
-                unsafe { let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE); };
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                };
                 println!("shown at {:?}", (cursor.x, cursor.y));
 
                 cx.background_executor()
                     .timer(Duration::from_millis(1600))
                     .await;
-                unsafe { let _ = ShowWindow(hwnd, SW_HIDE); };
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                };
                 println!("hidden");
             }
         })

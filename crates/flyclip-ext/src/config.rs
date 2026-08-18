@@ -33,7 +33,9 @@ pub enum Format {
 pub enum ConfigError {
     #[error("no Config file found in {0}")]
     NotFound(String),
-    #[error("{path}: Config.plist is a macOS property list format no longer supported by FlyClip, please convert to Config.yaml or Config.json")]
+    #[error(
+        "{path}: Config.plist is a macOS property list format no longer supported by FlyClip, please convert to Config.yaml or Config.json"
+    )]
     UnsupportedFormat { path: String },
     #[error("reading {path}: {source}")]
     Io {
@@ -100,13 +102,13 @@ pub fn load_file(path: &Path, format: Format) -> Result<LoadedConfig, ConfigErro
     })?;
 
     let raw = match format {
-        Format::Json => serde_json::from_slice::<Value>(&text_or_bytes).map_err(|e| {
-            ConfigError::Parse {
+        Format::Json => {
+            serde_json::from_slice::<Value>(&text_or_bytes).map_err(|e| ConfigError::Parse {
                 path: display.clone(),
                 format,
                 message: e.to_string(),
-            }
-        })?,
+            })?
+        }
         Format::Yaml => {
             let text = String::from_utf8_lossy(&text_or_bytes);
             yaml_serde::from_str::<Value>(&text).map_err(|e| ConfigError::Parse {
@@ -259,10 +261,7 @@ mod tests {
     #[test]
     fn missing_config_is_an_error() {
         let dir = tempdir();
-        assert!(matches!(
-            load_package(&dir),
-            Err(ConfigError::NotFound(_))
-        ));
+        assert!(matches!(load_package(&dir), Err(ConfigError::NotFound(_))));
     }
 
     #[test]

@@ -42,9 +42,9 @@ use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::System::Ole::{
-    CF_BITMAP, CF_DSPBITMAP, CF_DSPENHMETAFILE, CF_DSPMETAFILEPICT, CF_DSPTEXT,
-    CF_ENHMETAFILE, CF_GDIOBJFIRST, CF_GDIOBJLAST, CF_LOCALE, CF_METAFILEPICT, CF_OEMTEXT,
-    CF_OWNERDISPLAY, CF_PALETTE, CF_PRIVATEFIRST, CF_PRIVATELAST, CF_TEXT, CF_UNICODETEXT,
+    CF_BITMAP, CF_DSPBITMAP, CF_DSPENHMETAFILE, CF_DSPMETAFILEPICT, CF_DSPTEXT, CF_ENHMETAFILE,
+    CF_GDIOBJFIRST, CF_GDIOBJLAST, CF_LOCALE, CF_METAFILEPICT, CF_OEMTEXT, CF_OWNERDISPLAY,
+    CF_PALETTE, CF_PRIVATEFIRST, CF_PRIVATELAST, CF_TEXT, CF_UNICODETEXT,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
@@ -268,13 +268,12 @@ impl ClipboardTier {
 
         // Staged-write apps skip Ctrl+Insert: their multi-stage writes make the
         // short poll budget unreliable, and a false negative costs a round trip.
-        let result = if !staged
-            && let Some(text) = self.try_copy(CopyKey::CtrlInsert, &backup, false)
-        {
-            Some(text)
-        } else {
-            self.try_copy(CopyKey::CtrlC, &backup, staged)
-        };
+        let result =
+            if !staged && let Some(text) = self.try_copy(CopyKey::CtrlInsert, &backup, false) {
+                Some(text)
+            } else {
+                self.try_copy(CopyKey::CtrlC, &backup, staged)
+            };
 
         // The whole point of this breakdown: when the tier is slow, say which
         // part of it was slow. Guessing at that has cost more time than any
@@ -366,9 +365,7 @@ impl ClipboardTier {
         // The app has written something, so it is ours to read. The second Ctrl
         // veto that used to stand here is gone for the reason given above: a
         // held modifier now belongs to the click, not to a copy in progress.
-        backup
-            .read_result_and_restore()
-            .filter(|t| !t.is_empty())
+        backup.read_result_and_restore().filter(|t| !t.is_empty())
     }
 }
 

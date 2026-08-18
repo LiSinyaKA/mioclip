@@ -9,7 +9,7 @@ pub mod hook;
 #[cfg(windows)]
 pub mod win;
 
-pub use types::{Anchor, CaptureMethod, Place, PosLevel, Point, Rect, Selection};
+pub use types::{Anchor, CaptureMethod, Place, Point, PosLevel, Rect, Selection};
 
 #[cfg(windows)]
 pub use capture::{Engine, fetch_deferred_text};

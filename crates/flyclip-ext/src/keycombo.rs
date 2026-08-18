@@ -227,7 +227,10 @@ pub fn parse_step(raw: &str) -> Result<(KeyStep, Vec<String>), KeyComboError> {
 /// Parse the `<modifiers> <key>` string form.
 pub fn parse_chord(raw: &str) -> Result<(Chord, Vec<String>), KeyComboError> {
     let mut tokens: Vec<&str> = raw.split_whitespace().collect();
-    let key_token = tokens.pop().ok_or(KeyComboError::Empty)?.to_ascii_lowercase();
+    let key_token = tokens
+        .pop()
+        .ok_or(KeyComboError::Empty)?
+        .to_ascii_lowercase();
 
     let mut modifiers = Modifiers::default();
     let mut numpad = false;
@@ -266,8 +269,8 @@ pub fn parse_chord(raw: &str) -> Result<(Chord, Vec<String>), KeyComboError> {
 /// A key token: a hex macOS code, a key name, or a single character.
 fn resolve_key(token: &str) -> Result<Key, KeyComboError> {
     if let Some(hex) = token.strip_prefix("0x") {
-        let code =
-            u16::from_str_radix(hex, 16).map_err(|_| KeyComboError::UnknownKey(token.to_string()))?;
+        let code = u16::from_str_radix(hex, 16)
+            .map_err(|_| KeyComboError::UnknownKey(token.to_string()))?;
         return mac_key_code(code);
     }
     if let Some(vk) = named_key(token) {
@@ -608,7 +611,10 @@ mod tests {
     #[test]
     fn windows_native_modifiers_are_accepted() {
         assert_eq!(chord("win r").modifiers, mods(false, false, false, true));
-        assert_eq!(chord("ctrl alt del").modifiers, mods(true, true, false, false));
+        assert_eq!(
+            chord("ctrl alt del").modifiers,
+            mods(true, true, false, false)
+        );
     }
 
     /// Both map to Ctrl, so the user has to be told the chord is not what the
@@ -666,7 +672,10 @@ mod tests {
 
     #[test]
     fn key_codes_with_no_windows_equivalent_are_reported() {
-        assert_eq!(mac_key_code(0x47), Err(KeyComboError::UnmappedKeyCode(0x47)));
+        assert_eq!(
+            mac_key_code(0x47),
+            Err(KeyComboError::UnmappedKeyCode(0x47))
+        );
     }
 
     #[test]
@@ -688,17 +697,17 @@ mod tests {
             parse_step("wait 50").unwrap().0,
             KeyStep::Wait(Duration::from_millis(50))
         );
-        assert!(matches!(
-            parse_step("wait"),
-            Err(KeyComboError::BadWait(_))
-        ));
+        assert!(matches!(parse_step("wait"), Err(KeyComboError::BadWait(_))));
     }
 
     /// `wait` is only a delay when it stands alone; it is also a perfectly good
     /// key name prefix.
     #[test]
     fn wait_needs_a_word_boundary() {
-        assert!(matches!(parse_step("waitx"), Err(KeyComboError::UnknownKey(_))));
+        assert!(matches!(
+            parse_step("waitx"),
+            Err(KeyComboError::UnknownKey(_))
+        ));
     }
 
     #[test]

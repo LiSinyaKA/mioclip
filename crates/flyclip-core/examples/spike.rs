@@ -28,7 +28,10 @@ fn main() -> anyhow::Result<()> {
     let (_hook, events) = MouseHook::start()?;
 
     println!("flyclip spike — drag, double-click or shift-click to select text");
-    println!("double-click time: {} ms · Ctrl+C to quit\n", win::double_click_time_ms());
+    println!(
+        "double-click time: {} ms · Ctrl+C to quit\n",
+        win::double_click_time_ms()
+    );
 
     for raw in events {
         let Some(Event::Trigger(trigger)) = detector.on_event(raw) else {
@@ -43,7 +46,11 @@ fn main() -> anyhow::Result<()> {
         match engine.capture(&trigger, false) {
             Some(s) => {
                 let preview: String = s.text.chars().take(60).collect();
-                let more = if s.text.chars().count() > 60 { "…" } else { "" };
+                let more = if s.text.chars().count() > 60 {
+                    "…"
+                } else {
+                    ""
+                };
                 println!(
                     "┌─ {:?} · {} · {} chars",
                     trigger.kind,
@@ -59,7 +66,10 @@ fn main() -> anyhow::Result<()> {
                     );
                 }
                 match s.anchor(0) {
-                    Some(a) => println!("└─ bar {:?} @ x={} clear of {}..{}\n", a.place, a.x, a.avoid_top, a.avoid_bottom),
+                    Some(a) => println!(
+                        "└─ bar {:?} @ x={} clear of {}..{}\n",
+                        a.place, a.x, a.avoid_top, a.avoid_bottom
+                    ),
                     None => println!("└─ bar @ cursor\n"),
                 }
             }

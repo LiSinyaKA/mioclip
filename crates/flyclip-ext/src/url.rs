@@ -175,8 +175,14 @@ mod tests {
     #[test]
     fn both_text_placeholders_work() {
         assert_eq!(plain("https://x/?q=***", "hi"), "https://x/?q=hi");
-        assert_eq!(plain("https://x/?q={popclip text}", "hi"), "https://x/?q=hi");
-        assert_eq!(plain("https://x/?q={flyclip text}", "hi"), "https://x/?q=hi");
+        assert_eq!(
+            plain("https://x/?q={popclip text}", "hi"),
+            "https://x/?q=hi"
+        );
+        assert_eq!(
+            plain("https://x/?q={flyclip text}", "hi"),
+            "https://x/?q=hi"
+        );
     }
 
     #[test]
@@ -207,13 +213,19 @@ mod tests {
 
     #[test]
     fn an_undeclared_option_resolves_to_empty() {
-        assert_eq!(plain("https://x/{popclip option nope}y", "a"), "https://x/y");
+        assert_eq!(
+            plain("https://x/{popclip option nope}y", "a"),
+            "https://x/y"
+        );
     }
 
     #[test]
     fn unrecognised_braces_survive() {
         assert_eq!(plain("https://x/{id}/***", "a"), "https://x/{id}/a");
-        assert_eq!(plain("https://x/{popclip wat}", "a"), "https://x/{popclip wat}");
+        assert_eq!(
+            plain("https://x/{popclip wat}", "a"),
+            "https://x/{popclip wat}"
+        );
         assert_eq!(plain("https://x/{unclosed", "a"), "https://x/{unclosed");
     }
 

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use flyclip_ext::ScriptSource;
 use rquickjs::{Context, Function, Runtime, Value};
 
-use crate::{send, ExecError, Invocation};
+use crate::{ExecError, Invocation, send};
 
 /// Default execution timeout for JavaScript actions.
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -692,14 +692,18 @@ globalThis.sleep = function(ms) {{
 
 #[cfg(all(test, windows))]
 mod tests {
-    use std::collections::HashMap;
-    use flyclip_ext::keycombo::Modifiers;
-    use crate::Invocation;
     use super::*;
+    use crate::Invocation;
+    use flyclip_ext::keycombo::Modifiers;
+    use std::collections::HashMap;
 
     static TEST_CLIPBOARD_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn test_inv<'a>(full: &'a str, matched: &'a str, options: &'a HashMap<String, String>) -> Invocation<'a> {
+    fn test_inv<'a>(
+        full: &'a str,
+        matched: &'a str,
+        options: &'a HashMap<String, String>,
+    ) -> Invocation<'a> {
         Invocation {
             full_text: full,
             matched,
@@ -771,7 +775,9 @@ mod tests {
     #[test]
     #[ignore = "touches real system clipboard and synthesises keystrokes"]
     fn javascript_popclip_alignment() {
-        let _lock = TEST_CLIPBOARD_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = TEST_CLIPBOARD_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let options = HashMap::new();
         let inv = test_inv("Full Selection Text", "Selection", &options);
         let code = ScriptSource::Inline(
@@ -858,7 +864,9 @@ mod tests {
     #[test]
     #[ignore = "touches real system clipboard and synthesises keystrokes"]
     fn javascript_clipboard_three_functions() {
-        let _lock = TEST_CLIPBOARD_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = TEST_CLIPBOARD_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let options = HashMap::new();
         let inv = test_inv("test", "test", &options);
         let code = ScriptSource::Inline(

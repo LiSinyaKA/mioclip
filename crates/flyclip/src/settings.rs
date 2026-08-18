@@ -50,7 +50,8 @@ pub struct Settings {
     pub disabled_extensions: Vec<String>,
     /// Option values the user has set, by extension identifier then option
     /// identifier. Anything absent uses the option's declared default.
-    pub extension_options: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    pub extension_options:
+        std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     /// Online update source URLs for extensions installed via online packages.
     pub extension_sources: std::collections::HashMap<String, String>,
     /// Every key we did not recognise, preserved as-is.
@@ -174,7 +175,10 @@ impl Settings {
                         ));
                         continue;
                     };
-                    let entry = settings.extension_options.entry(extension.clone()).or_default();
+                    let entry = settings
+                        .extension_options
+                        .entry(extension.clone())
+                        .or_default();
                     for (key, value) in fields {
                         match value.as_str() {
                             Some(text) => {
@@ -197,7 +201,9 @@ impl Settings {
             Some(Value::Object(sources)) => {
                 for (id, url_val) in sources {
                     if let Some(url_str) = url_val.as_str() {
-                        settings.extension_sources.insert(id.clone(), url_str.to_string());
+                        settings
+                            .extension_sources
+                            .insert(id.clone(), url_str.to_string());
                     }
                 }
             }
@@ -480,7 +486,11 @@ mod tests {
             bar_offset: -4,
             extension_order: vec!["flyclip.paste".into(), "a.popclipext".into()],
             disabled_extensions: vec!["b.popclipext".into()],
-            extension_options: [("com.flyclip.search".into(), [("engine".into(), "google".into())].into())].into(),
+            extension_options: [(
+                "com.flyclip.search".into(),
+                [("engine".into(), "google".into())].into(),
+            )]
+            .into(),
             extension_sources: std::collections::HashMap::new(),
             extra: Map::new(),
         };
