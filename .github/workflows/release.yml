@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Release (Windows x86_64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract version tag
+        id: get_version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag }}"
+          }
+          if ($tag -notmatch '^v\d+\.\d+\.\d+') {
+            Write-Error "Invalid version tag: $tag"
+            exit 1
+          }
+          $version = $tag.TrimStart('v')
+          echo "TAG=$tag" >> $env:GITHUB_OUTPUT
+          echo "VERSION=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Building release for tag: $tag, version: $version"
+
+      - name: Setup Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+
+      - name: Build Release Binary
+        run: cargo build --release --bin flyclip
+
+      - name: Package Portable Zip
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.get_version.outputs.VERSION }}"
+          $portableDir = "flyclip-portable"
+          New-Item -ItemType Directory -Force $portableDir | Out-Null
+          Copy-Item "target/release/flyclip.exe" "$portableDir/flyclip.exe"
+          Copy-Item "assets/flyclip_icon.ico" "$portableDir/flyclip_icon.ico"
+          if (Test-Path "README.md") { Copy-Item "README.md" "$portableDir/README.md" }
+          if (Test-Path "LICENSE") { Copy-Item "LICENSE" "$portableDir/LICENSE" }
+          Set-Content -Path "$portableDir/flyclip.portable" -Value "" -NoNewline
+          Compress-Archive -Path "$portableDir/*" -DestinationPath "flyclip-v${ver}-windows-x86_64-portable.zip"
+          Write-Host "Created portable archive: flyclip-v${ver}-windows-x86_64-portable.zip"
+
+      - name: Build Inno Setup Installer
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.get_version.outputs.VERSION }}"
+          $workspace = "$pwd"
+          & iscc /DAppVersion="$ver" /DSourceDir="$workspace\target\release" /O"." /F"flyclip-v${ver}-windows-x86_64-setup" "installer/windows/flyclip.iss"
+          Write-Host "Created installer: flyclip-v${ver}-windows-x86_64-setup.exe"
+
+      - name: Generate SHA256 Checksums
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Filter "flyclip-v*.zip", "flyclip-v*.exe"
+          $hashes = foreach ($f in $files) {
+            $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($f.Name)"
+          }
+          $hashes | Out-File -FilePath "SHA256SUMS.txt" -Encoding ascii
+          Write-Host "Generated SHA256SUMS.txt:"
+          Get-Content "SHA256SUMS.txt"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.get_version.outputs.TAG }}
+          name: FlyClip ${{ steps.get_version.outputs.TAG }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            flyclip-v*-windows-x86_64-setup.exe
+            flyclip-v*-windows-x86_64-portable.zip
+            SHA256SUMS.txt

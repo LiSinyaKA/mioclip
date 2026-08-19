@@ -23,6 +23,7 @@ pub enum Command {
     ShowMain,
     ToggleAuto,
     OpenExtensions,
+    CheckUpdate,
     Quit,
 }
 
@@ -34,6 +35,7 @@ impl Command {
             Self::ShowMain => "show-main",
             Self::ToggleAuto => "toggle-auto",
             Self::OpenExtensions => "open-extensions",
+            Self::CheckUpdate => "check-update",
             Self::Quit => "quit",
         }
     }
@@ -43,6 +45,7 @@ impl Command {
             Self::ShowMain,
             Self::ToggleAuto,
             Self::OpenExtensions,
+            Self::CheckUpdate,
             Self::Quit,
         ]
         .into_iter()
@@ -70,14 +73,20 @@ impl Tray {
             None,
         );
         let extensions = MenuItem::with_id(Command::OpenExtensions.id(), "扩展目录", true, None);
+        let update = MenuItem::with_id(Command::CheckUpdate.id(), "检查更新", true, None);
         let quit = MenuItem::with_id(Command::Quit.id(), "退出", true, None);
 
         menu.append(&show)?;
         menu.append(&auto)?;
         menu.append(&extensions)?;
+        menu.append(&update)?;
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&quit)?;
 
+        #[cfg(target_os = "windows")]
+        let image = Icon::from_resource(1, Some((32, 32)))
+            .or_else(|_| Icon::from_rgba(icon::rgba(), icon::SIZE, icon::SIZE))?;
+        #[cfg(not(target_os = "windows"))]
         let image = Icon::from_rgba(icon::rgba(), icon::SIZE, icon::SIZE)?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))

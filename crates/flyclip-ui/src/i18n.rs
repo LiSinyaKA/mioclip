@@ -577,6 +577,62 @@ impl I18n {
     pub fn type_exact(&self) -> String {
         self.t("rules.type_exact")
     }
+
+    // Update Dialog & Page
+    pub fn update_check_button(&self) -> String {
+        self.t("update.check_button")
+    }
+    pub fn update_checking(&self) -> String {
+        self.t("update.checking")
+    }
+    pub fn update_already_latest(&self) -> String {
+        self.t("update.already_latest")
+    }
+    pub fn update_found_new(&self) -> String {
+        self.t("update.found_new")
+    }
+    pub fn update_current_version(&self) -> String {
+        self.t("update.current_version")
+    }
+    pub fn update_latest_version(&self) -> String {
+        self.t("update.latest_version")
+    }
+    pub fn update_release_notes(&self) -> String {
+        self.t("update.release_notes")
+    }
+    pub fn update_update_now(&self) -> String {
+        self.t("update.update_now")
+    }
+    pub fn update_downloading(&self) -> String {
+        self.t("update.downloading")
+    }
+    pub fn update_open_release_page(&self) -> String {
+        self.t("update.open_release_page")
+    }
+    pub fn update_install_and_restart(&self) -> String {
+        self.t("update.install_and_restart")
+    }
+    pub fn update_later(&self) -> String {
+        self.t("update.later")
+    }
+    pub fn update_failed(&self) -> String {
+        self.t("update.failed")
+    }
+    pub fn update_portable_mode_badge(&self) -> String {
+        self.t("update.portable_mode_badge")
+    }
+    pub fn update_portable_mode_desc(&self) -> String {
+        self.t("update.portable_mode_desc")
+    }
+    pub fn update_download_portable_zip(&self) -> String {
+        self.t("update.download_portable_zip")
+    }
+    pub fn update_no_release_notes(&self) -> String {
+        self.t("update.no_release_notes")
+    }
+    pub fn update_ready_to_install_desc(&self) -> String {
+        self.t("update.ready_to_install_desc")
+    }
 }
 
 #[cfg(test)]

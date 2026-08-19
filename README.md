@@ -71,7 +71,7 @@ scripts\dev.bat -Example corpus      # 跑 PopClip 扩展语料
 
 ## 致谢与许可
 
-MIT，见 [LICENSE](LICENSE)。
+GPL-3.0，见 [LICENSE](LICENSE)。
 
 选区捕获逻辑移植自 [selection-hook](https://github.com/0xfullex/selection-hook)（MIT）——
 手势阈值、回退顺序、各家程序的行为绕行都是它作者趟出来的，见 [NOTICE](NOTICE)。

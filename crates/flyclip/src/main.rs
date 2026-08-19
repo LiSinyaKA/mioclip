@@ -29,6 +29,7 @@ mod protocol;
 mod settings;
 mod single;
 mod tray;
+pub(crate) mod updater;
 
 use settings::Settings;
 
@@ -54,6 +55,9 @@ fn main() -> anyhow::Result<()> {
         }
         return Ok(());
     };
+
+    // Clean up stale update temporary downloads
+    updater::cleanup_stale_updates();
 
     // Auto-register flyclip:// protocol in Windows registry
     if let Err(e) = protocol::register() {

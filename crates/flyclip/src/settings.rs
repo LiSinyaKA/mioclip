@@ -455,8 +455,25 @@ impl Settings {
     }
 }
 
-/// `%APPDATA%\flyclip`.
+/// Returns true if FlyClip is running in portable mode (with `flyclip.portable` or `data/` adjacent to exe).
+pub fn is_portable() -> bool {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            return exe_dir.join("flyclip.portable").exists() || exe_dir.join("data").exists();
+        }
+    }
+    false
+}
+
+/// `%APPDATA%\flyclip` or adjacent `data/` if `flyclip.portable` exists next to exe.
 pub fn config_dir() -> Option<PathBuf> {
+    if is_portable() {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                return Some(exe_dir.join("data"));
+            }
+        }
+    }
     std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("flyclip"))
 }
 

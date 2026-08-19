@@ -174,3 +174,26 @@ rules:
   type_whitelist: "Whitelist"
   type_wildcard: "Wildcard"
   type_exact: "Exact"
+
+update:
+  check_button: "Check for Updates"
+  checking: "Checking for updates..."
+  already_latest: "You're on the latest version"
+  found_new: "New Version Available"
+  current_version: "Current Version"
+  latest_version: "Latest Version"
+  release_notes: "Release Notes"
+  update_now: "Update Now"
+  downloading: "Downloading update..."
+  open_release_page: "View on GitHub"
+  install_and_restart: "Install and Restart"
+  later: "Later"
+  failed: "Check failed"
+  portable_mode_badge: "Portable Mode"
+  portable_mode_desc: "Running in portable mode. Please download the latest portable package and replace flyclip.exe (your local data/ folder remains intact):"
+  download_portable_zip: "Download Portable (.zip)"
+  no_release_notes: "No release notes provided."
+  ready_to_install_desc: "Installer package is ready. Click below to launch setup."
+
+
+
