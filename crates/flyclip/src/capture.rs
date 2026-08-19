@@ -18,7 +18,7 @@ use flyclip_core::{Engine, Event, GestureDetector, PosLevel, Selection, win};
 ///
 /// Only sets the worst-case latency of a hotkey press and of a settings toggle.
 /// Short enough not to be felt, long enough that an idle flyclip is idle.
-const POLL: Duration = Duration::from_millis(40);
+const POLL: Duration = Duration::from_millis(16);
 
 /// Settings the capture thread watches, shared with the UI thread.
 #[derive(Debug, Default)]

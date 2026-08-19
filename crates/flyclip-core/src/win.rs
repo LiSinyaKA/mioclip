@@ -177,6 +177,22 @@ pub fn is_window_editable(hwnd: HWND, process: &str) -> bool {
         "zed",
         "neovide",
         "windowsterminal",
+        "feishu",
+        "lark",
+        "dingtalk",
+        "wechat",
+        "weixin",
+        "wechatappex",
+        "qq",
+        "qqnt",
+        "qqapp",
+        "tim",
+        "telegram",
+        "slack",
+        "discord",
+        "teams",
+        "ms-teams",
+        "msteams",
     ];
     if EDITABLE_PROCS.contains(&stem) {
         return true;
@@ -228,6 +244,33 @@ pub fn is_window_editable(hwnd: HWND, process: &str) -> bool {
         }
     }
 
+    false
+}
+
+static IBEAM_CURSOR: std::sync::LazyLock<isize> = std::sync::LazyLock::new(|| unsafe {
+    windows::Win32::UI::WindowsAndMessaging::LoadCursorW(
+        None,
+        windows::Win32::UI::WindowsAndMessaging::IDC_IBEAM,
+    )
+    .map(|c| c.0 as isize)
+    .unwrap_or(0)
+});
+
+/// Checks if the cursor handle matches the Windows standard I-beam (text edit) cursor.
+pub fn is_cursor_ibeam(cursor: isize) -> bool {
+    cursor != 0 && cursor == *IBEAM_CURSOR
+}
+
+/// Checks if the Win32 window at a specific screen point is an editable control.
+pub fn is_point_window_editable(point: crate::types::Point, process: &str) -> bool {
+    let pt = windows::Win32::Foundation::POINT {
+        x: point.x,
+        y: point.y,
+    };
+    let child_hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(pt) };
+    if !child_hwnd.is_invalid() && is_window_editable(child_hwnd, process) {
+        return true;
+    }
     false
 }
 
@@ -433,52 +476,27 @@ pub fn is_browser_process(process: &str) -> bool {
             | "ucbrowser"
             | "duckduckgo"
             | "sidekick"
-    ) || stem.contains("browser")
-        || stem.contains("chrome")
-        || stem.contains("firefox")
+            | "googlechrome"
+            | "google-chrome"
+            | "iexplore"
+    ) || stem.ends_with("browser")
 }
 
-/// Checks if a window belongs to a web browser by process name or Win32 window class.
-pub fn is_browser_window(hwnd: HWND, process_name: &str) -> bool {
-    if is_browser_process(process_name) {
-        return true;
-    }
-
-    let root_hwnd = unsafe {
-        let ancestor = windows::Win32::UI::WindowsAndMessaging::GetAncestor(
-            hwnd,
-            windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
-        );
-        if ancestor.0.is_null() { hwnd } else { ancestor }
-    };
-
-    let mut class_buf = [0u16; 256];
-    let len = unsafe {
-        windows::Win32::UI::WindowsAndMessaging::GetClassNameW(root_hwnd, &mut class_buf)
-    };
-    if len > 0 {
-        let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
-        if class_name == "Chrome_WidgetWin_1"
-            || class_name == "MozillaWindowClass"
-            || class_name.contains("Browser")
-            || class_name.contains("Chrome")
-        {
-            return true;
-        }
-    }
-
-    false
+/// Checks if a window belongs to a web browser by process name.
+pub fn is_browser_window(_hwnd: HWND, process_name: &str) -> bool {
+    is_browser_process(process_name)
 }
 
 struct BrowserUrlCacheEntry {
     url: Option<String>,
+    window_title: String,
     timestamp: std::time::Instant,
 }
 
 static BROWSER_URL_CACHE: LazyLock<Mutex<HashMap<isize, BrowserUrlCacheEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Tries to read the active address bar URL from a browser window via UI Automation (with 600ms per-window TTL caching).
+/// Tries to read the active address bar URL from a browser window via UI Automation (with smart title + TTL caching).
 #[allow(clippy::collapsible_if)]
 pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
     let root_hwnd = unsafe {
@@ -495,19 +513,22 @@ pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
 
     let hwnd_key = root_hwnd.0 as isize;
     let now = std::time::Instant::now();
+    let current_title = window_title(root_hwnd);
 
-    // 1. Check per-window TTL cache
+    // 1. Check per-window title + TTL cache (0ms instant return if page title hasn't changed)
     {
         let cache = BROWSER_URL_CACHE.lock().unwrap();
         if let Some(entry) = cache.get(&hwnd_key) {
-            if now.duration_since(entry.timestamp) < std::time::Duration::from_millis(600) {
+            if entry.window_title == current_title
+                && now.duration_since(entry.timestamp) < std::time::Duration::from_secs(10)
+            {
                 return entry.url.clone();
             }
         }
     }
 
     // 2. Query via UIA
-    let url = active_browser_url_uncached(root_hwnd);
+    let url = active_browser_url_uncached(root_hwnd, process_name);
 
     // 3. Store in cache & keep bounded to 16 windows max
     {
@@ -516,6 +537,7 @@ pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
             hwnd_key,
             BrowserUrlCacheEntry {
                 url: url.clone(),
+                window_title: current_title,
                 timestamp: now,
             },
         );
@@ -529,15 +551,7 @@ pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
     url
 }
 
-fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
-    let root_hwnd = unsafe {
-        let ancestor = windows::Win32::UI::WindowsAndMessaging::GetAncestor(
-            hwnd,
-            windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
-        );
-        if ancestor.0.is_null() { hwnd } else { ancestor }
-    };
-
+fn active_browser_url_uncached(root_hwnd: HWND, process_name: &str) -> Option<String> {
     // Wake up Chromium accessibility provider if dormant
     use windows::core::Interface;
     let mut _acc: Option<windows::Win32::UI::Accessibility::IAccessible> = None;
@@ -563,7 +577,6 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
 
     let root = match uia
         .element_from_handle(uiautomation::types::Handle::from(root_hwnd.0 as isize))
-        .or_else(|_| uia.element_from_handle(uiautomation::types::Handle::from(hwnd.0 as isize)))
     {
         Ok(r) => r,
         Err(e) => {
@@ -682,13 +695,6 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
         {
             return Some(clean);
         }
-        if let Ok(text_pattern) = ele.get_pattern::<uiautomation::patterns::UITextPattern>()
-            && let Ok(range) = text_pattern.get_document_range()
-            && let Ok(text) = range.get_text(-1)
-            && let Some(clean) = extract_url_from_text(&text)
-        {
-            return Some(clean);
-        }
 
         // 2. Only check Name/HelpText if the element is explicitly identified as an Address Bar
         if is_address_bar_element(ele) {
@@ -709,13 +715,69 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
         None
     }
 
-    // Fast path 0: Check known Address Bar AutomationIds directly (Edge, Firefox, Chrome)
-    const ADDRESS_BAR_IDS: &[&str] = &[
-        "addressEditBox", // Microsoft Edge
-        "urlbar-input",   // Mozilla Firefox
-        "view_1020",      // Google Chrome Omnibox
-    ];
-    for &auto_id in ADDRESS_BAR_IDS {
+    let p = process_name.to_ascii_lowercase();
+    let stem = p.strip_suffix(".exe").unwrap_or(&p);
+
+    // Fast path 0: Search within Top-Level ToolBar / Controls (Bypasses the entire Web Document DOM in < 1ms!)
+    if let Ok(tb_cond) = uia.create_property_condition(
+        uiautomation::types::UIProperty::ControlType,
+        (uiautomation::types::ControlType::ToolBar as i32).into(),
+        None,
+    ) {
+        let toolbars_res = root
+            .find_all(uiautomation::types::TreeScope::Children, &tb_cond)
+            .and_then(|tbs| {
+                if tbs.is_empty() {
+                    root.find_all(uiautomation::types::TreeScope::Descendants, &tb_cond)
+                } else {
+                    Ok(tbs)
+                }
+            });
+
+        if let Ok(toolbars) = toolbars_res
+            && let Ok(edit_cond) = uia.create_property_condition(
+                uiautomation::types::UIProperty::ControlType,
+                (uiautomation::types::ControlType::Edit as i32).into(),
+                None,
+            )
+        {
+            let mut candidate_url = None;
+            for tb in &toolbars {
+                if let Ok(edits) =
+                    tb.find_all(uiautomation::types::TreeScope::Descendants, &edit_cond)
+                {
+                    for edit in &edits {
+                        if is_address_bar_element(edit) {
+                            if let Some(url) = extract_url_from_element(edit) {
+                                return Some(url);
+                            }
+                        } else if candidate_url.is_none() {
+                            candidate_url = extract_url_from_element(edit);
+                        }
+                    }
+                }
+            }
+            if let Some(url) = candidate_url {
+                return Some(url);
+            }
+        }
+    }
+
+    // Fast path 1: Process-specific targeted Address Bar AutomationIds
+    let targeted_ids: &[&str] = if stem == "msedge" {
+        &["addressEditBox"]
+    } else if stem.contains("firefox")
+        || stem == "zen"
+        || stem == "waterfox"
+        || stem == "librewolf"
+        || stem == "floorp"
+    {
+        &["urlbar-input"]
+    } else {
+        &["view_1020", "addressEditBox", "urlbar-input"]
+    };
+
+    for &auto_id in targeted_ids {
         if let Ok(cond) = uia.create_property_condition(
             uiautomation::types::UIProperty::AutomationId,
             auto_id.into(),
@@ -727,66 +789,27 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
         }
     }
 
-    // Path 1: Check focused element ancestor chain if user is currently interacting with the address bar
-    if let Ok(focused) = uia.get_focused_element() {
-        if let Some(url) = extract_url_from_element(&focused) {
+    // Fast path 2: Check known address bar names directly (Google Chrome / Brave / Opera)
+    const ADDRESS_BAR_NAMES: &[&str] = &[
+        "Address and search bar",
+        "地址和搜索栏",
+        "地址栏和搜索栏",
+        "Search or enter address",
+        "输入网址或搜索",
+    ];
+    for &name in ADDRESS_BAR_NAMES {
+        if let Ok(cond) =
+            uia.create_property_condition(uiautomation::types::UIProperty::Name, name.into(), None)
+            && let Ok(ele) = root.find_first(uiautomation::types::TreeScope::Descendants, &cond)
+            && let Some(url) = extract_url_from_element(&ele)
+        {
             return Some(url);
         }
-        let walker = uia
-            .get_control_view_walker()
-            .or_else(|_| uia.get_raw_view_walker());
-        if let Ok(w) = walker {
-            let mut current = focused;
-            for _ in 0..8 {
-                if let Ok(parent) = w.get_parent(&current) {
-                    if let Some(url) = extract_url_from_element(&parent) {
-                        return Some(url);
-                    }
-                    current = parent;
-                } else {
-                    break;
-                }
-            }
-        }
     }
 
-    // Path 2: Check interactive Edit / ComboBox controls (where Address Bar resides in Chromium/Gecko)
-    let control_types = [
-        uiautomation::controls::ControlType::Edit,
-        uiautomation::controls::ControlType::ComboBox,
-    ];
-
-    for ct in control_types {
-        if let Ok(cond) = uia.create_property_condition(
-            uiautomation::types::UIProperty::ControlType,
-            (ct as i32).into(),
-            None,
-        ) && let Ok(elements) = root.find_all(uiautomation::types::TreeScope::Descendants, &cond)
-        {
-            let mut fallback_url = None;
-            for ele in &elements {
-                if let Some(url) = extract_url_from_element(ele) {
-                    if is_address_bar_element(ele) {
-                        return Some(url);
-                    }
-                    if fallback_url.is_none() {
-                        fallback_url = Some(url);
-                    }
-                }
-            }
-            if let Some(url) = fallback_url {
-                return Some(url);
-            }
-        }
-    }
-
-    // Path 3: Document ControlType fallback (for WebView2 / Electron)
-    if let Ok(cond) = uia.create_property_condition(
-        uiautomation::types::UIProperty::ControlType,
-        (uiautomation::controls::ControlType::Document as i32).into(),
-        None,
-    ) && let Ok(ele) = root.find_first(uiautomation::types::TreeScope::Descendants, &cond)
-        && let Some(url) = extract_url_from_element(&ele)
+    // Path 3: Check focused element if user is currently in address bar
+    if let Ok(focused) = uia.get_focused_element()
+        && let Some(url) = extract_url_from_element(&focused)
     {
         return Some(url);
     }

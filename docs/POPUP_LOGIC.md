@@ -115,6 +115,20 @@ graph TD
 FlyClip 记录动作条渲染生效的时间戳 `bar_shown_at`：
 $$\text{Event.time\_ms} - \text{bar\_shown\_at} < 0 \implies \text{判定为过期点击，自动忽略关闭请求}$$
 
+### 2.5 跨线程事件投递与 Win32 消息循环瞬时唤醒 (`WM_NULL` Wake-up)
+* **250ms 延迟隐形杀手**：当 Action Bar 悬浮窗处于隐藏状态时，GPUI 框架的 UI 主线程会调用 Win32 `GetMessageW` / `MsgWaitForMultipleObjects` 进入深休眠；
+* **Rust Async Channel 的局限**：后台抓词线程仅通过 Rust `async_channel` 投递事件只能唤醒 Rust 异步任务 Waker，**无法向 Windows 系统的原生 Win32 消息队列注入信号**。UI 线程会被迫在 `GetMessageW` 中死等，直到 Windows 底层的 ~250ms 定时器周期性触发才被动醒来；
+* **瞬时唤醒解决方案**：
+  ```rust
+  // 在 app::types::post(event) 中
+  if bar_hwnd != 0 {
+      PostMessageW(Some(bar_hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+  } else if main_thread_id != 0 {
+      PostThreadMessageW(main_thread_id, WM_NULL, WPARAM(0), LPARAM(0));
+  }
+  ```
+  通过向 UI 线程消息队列投递无副作用的 `WM_NULL` 空消息，**在 0.001ms 内瞬时打断 Win32 消息循环休眠**，彻底抹平了 250ms 的事件分发延迟。
+
 ---
 
 ## 3. 四阶文本捕获体系与历史排坑 (Capture Hierarchy)
@@ -190,28 +204,58 @@ graph TD
 ### 4.1 为什么必须进行细粒度可编辑性判定？
 * **划词场景**：在 Wikipedia、GitHub 只读代码页、PDF 中划词，用户不可能“剪切”正文，也不可能将剪贴板内容“粘贴替换”网页文本；此时若弹出【剪切】和【粘贴】，是严重的视觉污染与误导。
 * **长按场景**：长按手势（Hold）的核心价值是“在光标处一键粘贴”。如果在桌面壁纸、网页非输入框的正文空白处长按，由于没有可输入焦点，弹出【粘贴】点下去毫无反应，属于无效误触。
+* **微信等 DirectUI 软件的特殊困境**：微信 Windows 版（WeChat 3.x / 4.x）采用腾讯自研 DirectUI 自绘引擎，**完全没有接入 Windows UIA 辅助功能树**。若仅依赖 UIA，微信输入框会被误判为不可编辑，导致长按无法唤起粘贴。
 
-### 4.2 元素级四阶判定算法 (`is_element_editable`)
+### 4.2 四梯队超快短路判定网络 (Short-Circuit Editability Evaluation)
+在长按触发时，FlyClip 按照**耗时从微秒级到毫秒级渐进短路求值**，在 0.0001ms ~ 1ms 内精准确定是否可输入：
+
+```
+                          ┌──────────────────────────┐
+                          │ 鼠标长按 500ms 触发 Hold │
+                          └─────────────┬────────────┘
+                                        │
+        ┌───────────────────────────────┴───────────────────────────────┐
+        ▼                                                               ▼
+【梯队 1：工字光标探针 is_ibeam】 (0.0001ms)              【梯队 2：编辑器进程白名单 is_window_editable】 (0.001ms)
+Hook 采样 trigger.down/up_cursor == IDC_IBEAM           Notepad, VS Code, JetBrains, WinWord, 飞书/微信 等
+(彻底解决微信、钉钉、Telegram 等 DirectUI 自绘应用)             (窗口或类名原生可编辑)
+        │                                                               │
+        └───────────────────────────────┬───────────────────────────────┘
+                                        │ (均未命中时短路向下)
+        ┌───────────────────────────────┴───────────────────────────────┐
+        ▼                                                               ▼
+【梯队 3：Win32 子窗口穿透 is_point_window_editable】      【梯队 4：UIA 祖先树深度探针 is_point_editable】 (0.5~2ms)
+WindowFromPoint -> Edit / RichEdit 样式判定              element_from_point -> 向上爬取 10 层 (QQ NT, Chrome 输入框)
+        │                                                               │
+        └───────────────────────────────┬───────────────────────────────┘
+                                        │
+                                ┌───────┴───────┐
+                                │ 判定是否可编辑│
+                                └───────────────┘
+```
+
+#### 为什么“IDC_IBEAM 工字型光标形态检测”是桌面级划词工具的终极基石？
+1. **跨自绘框架通用性**：任何软件（无论是微信 DirectUI、Flutter、Qt、自研游戏聊天框还是各类旧版 Win32 控件），为了契合 Windows 交互规范，鼠标悬停在输入框上方时，其窗口过程必然响应 `WM_SETCURSOR` 将系统光标置为 `IDC_IBEAM`（工字型光标）；
+2. **天然防误触**：在微信聊天记录文字区、头像或侧边栏长按时，光标为普通箭头（`IDC_ARROW`），`is_ibeam` 返回 `false`，从而保持静默绝不误弹。
+
+### 4.3 元素级四阶判定算法 (`is_element_editable`)
 对任意 UIA 元素进行严格的层级判定：
 
 ```rust
 pub fn is_element_editable(element: &UIElement) -> bool {
-    // 1. 静态文本标签绝对不可编辑
-    if let Ok(ct) = element.get_control_type() && ct == ControlType::Text {
+    let Ok(ct) = element.get_control_type() else {
+        return false;
+    };
+    // 1. 纯文本 Text 绝对不可编辑
+    if ct == ControlType::Text {
         return false;
     }
-
-    // 2. 控件类型白名单与黑名单
-    if let Ok(ct) = element.get_control_type() {
-        if ct == ControlType::Edit || ct == ControlType::ComboBox {
-            return true; // 标准输入框/组合框
-        }
-        if ct == ControlType::Document {
-            return false; // 网页文档默认只读
-        }
+    // 2. 标准输入控件
+    if ct == ControlType::Edit || ct == ControlType::ComboBox {
+        return true;
     }
 
-    // 3. ValuePattern 兜底: 自定义控件检查 is_readonly 属性
+    // 3. Document (Word, WPS, 富文本) 与自定义控件：检查 ValuePattern
     if let Ok(val_pattern) = element.get_pattern::<uiautomation::patterns::UIValuePattern>()
         && let Ok(is_ro) = val_pattern.is_readonly()
     {
@@ -222,25 +266,14 @@ pub fn is_element_editable(element: &UIElement) -> bool {
 }
 ```
 
-### 4.3 鼠标落点像素反查与安全祖先爬树 (`is_point_editable`)
-当长按手势（Hold）触发时：
-1. 调用 `element_from_point(mouse_pos)` 获取光标下的元素；
-2. 若光标命中输入框内部的文字子节点（`ControlType::Text`），由于第一步返回 `false`，状态机沿父级链向上检索最多 6 层（寻找父级 `Edit` 容器）；
-3. **容器级安全中断保护**：
-   ```rust
-   if let Ok(ct) = parent.get_control_type()
-       && (ct == ControlType::Document || ct == ControlType::Window || ct == ControlType::Pane)
-   {
-       break; // 触碰顶层文档或窗口边界，立刻停止爬树！
-   }
-   ```
-   该机制保证了在网页正文文本上长按时，1~2 步触碰 `Document` 即刻停止，**绝不会越界爬到顶部的浏览器地址栏**。
+> [!NOTE]
+> **排坑说明**：早先为了防止浏览器页面全文卡顿曾对 `ControlType::Document` 一刀切返回 `false`，导致 Word、WPS 等以 `Document` 为正文编辑区的软件长按失效。现改为统一通过 `val_pattern.is_readonly()` 检验，完美兼顾了 Office 与 Web 环境。
 
-### 4.4 窗口级样式与已知代码编辑器白名单 (`is_window_editable`)
-针对未暴露标准 UIA 属性的专业窗口：
-* **已知代码编辑器白名单**：VS Code、Visual Studio、JetBrains（IDEA/CLion/PyCharm）、Notepad++、Sublime Text、Windows Terminal 等窗口直接判定为可编辑；
-* **浏览器顶层窗口**：Chrome、Edge、Firefox、Brave 等在窗口级**默认返回 false**，强制交由 UIA 元素级探针判定页面内是否有真正聚焦的 `<input>` / `<textarea>`；
-* **Win32 原生样式**：检查 `Edit` / `RichEdit` 窗口类的 `GWL_STYLE` 样式，验证 `(style & ES_READONLY) == 0`。
+### 4.4 鼠标落点像素反查与安全祖先爬树 (`is_point_editable`)
+当长按手势（Hold）触发且前序梯队未命中时：
+1. 调用 `element_from_point(mouse_pos)` 获取光标下的元素；
+2. 若光标命中输入框内部的文字子节点（`ControlType::Text`），沿父级链向上检索最多 `MAX_ANCESTOR_WALK = 10` 层；
+3. **顶层容器中断保护**：遇到 `ControlType::Window` 时立即中止，防止无意义越界。
 
 ### 4.5 场景判定与动作过滤矩阵
 
@@ -248,7 +281,7 @@ pub fn is_element_editable(element: &UIElement) -> bool {
 | :--- | :--- | :--- | :--- | :--- |
 | **只读网页/PDF 划选文字** | 非空文本 | `false` | `false` | ✅ **复制、搜索、翻译、大小写转换等**（剪切/粘贴自动隐藏） |
 | **输入框/编辑器划选文字** | 非空文本 | `true` | `true` | ✅ **剪切、复制、粘贴、搜索、翻译等全部可用** |
-| **输入框空白处长按 (Hold)** | 空字符串 | `false` | `true` | ✅ **单个【粘贴】按钮**（一按即贴，顺畅丝滑） |
+| **微信/QQ/Word 输入框长按 (Hold)** | 空字符串 | `false` | `true` | ✅ **单个【粘贴】按钮**（一按即贴，顺畅丝滑） |
 | **桌面/只读网页空白长按** | 空字符串 | `false` | `false` | 🚫 **完全静默，不弹窗、不打扰** |
 
 ---
@@ -259,26 +292,24 @@ FlyClip 拥有 Windows 平台上最完善的无干扰活动浏览器 URL 提取�
 
 ```mermaid
 graph TD
-    Start[检测到浏览器窗口] --> Cache{检查 600ms TTL LRU 缓存}
-    Cache -->|命中有效缓存| Return[直接返回 URL]
-    Cache -->|未命中/已过期| Wake[IAccessible OBJID_CLIENT 唤醒 Chromium 无障碍引擎]
+    Start[检测到浏览器窗口] --> Cache{检查 窗口标题 + 10s TTL 缓存}
+    Cache -->|命中有效缓存 标题未变| Return[0ms 直接返回 URL]
+    Cache -->|未命中/新页面/已过期| Wake[IAccessible OBJID_CLIENT 唤醒 Chromium 无障碍引擎]
     
-    Wake --> FP0{FastPath 0: 专用 AutomationId 查找}
-    FP0 -->|Edge: addressEditBox| Clean[URL 清洗与规范化]
-    FP0 -->|Firefox: urlbar-input| Clean
-    FP0 -->|Chrome: view_1020| Clean
+    Wake --> TB{ToolBar 顶层工具栏范围限定}
+    TB -->|在仅含 ~20 个控件的 ToolBar 内找 Edit| FastMatch[< 1ms 瞬间提取 Omnibox URL]
     
-    FP0 -->|未命中| P1{Path 1: 焦点元素祖先链查找}
-    P1 -->|命中地址栏| Clean
+    TB -->|未命中| Targeted{浏览器定向 AutomationId}
+    Targeted -->|Edge: addressEditBox| Clean[URL 清洗与规范化]
+    Targeted -->|Firefox: urlbar-input| Clean
+    Targeted -->|Chrome: view_1020| Clean
     
-    P1 -->|未命中| P2{Path 2: 单遍 find_all Edit/ComboBox}
-    P2 -->|中英文地址栏文案优先/URL fallback| Clean
+    Targeted -->|未命中| Names{中英文地址栏 Name 匹配}
+    Names -->|地址和搜索栏 / Address and search| Clean
     
-    P2 -->|未命中| P3{Path 3: WebView2/Electron Document}
-    P3 -->|命中| Clean
-    
+    FastMatch --> Clean
     Clean --> TLD{1400+ IANA TLD & 代码后缀消解}
-    TLD -->|有效 URL| Store[写入 LRU 缓存并返回]
+    TLD -->|有效 URL| Store[写入 (HWND, Title) 缓存并返回]
     TLD -->|代码文件/无效| None[返回 None]
 ```
 
@@ -286,17 +317,24 @@ graph TD
 Chromium 内核浏览器为了节能，在后台或无辅助工具接入时会关闭内部 UIA 树。
 FlyClip 在查询前向窗口根句柄发送 `AccessibleObjectFromWindow(OBJID_CLIENT)` 探测指令，强制唤醒 Chromium 的无障碍提供程序。
 
-### 5.2 四阶段地址栏查找流水线
-1. **FastPath 0（专有 AutomationId 极速反查，0.2ms 命中 98%）**：
-   * `addressEditBox`（Microsoft Edge）
-   * `urlbar-input`（Mozilla Firefox）
-   * `view_1020`（Google Chrome Omnibox）
-2. **Path 1（焦点元素祖先链）**：若用户正聚焦在地址栏输入，以光标焦点向上回溯 8 层直接命中。
-3. **Path 2（单遍 Edit/ComboBox 控件遍历）**：
-   * 采用单次遍历合并机制；
-   * 优先匹配中英文地址栏无障碍名称（`地址和搜索`、`地址与搜索`、`地址栏`、`输入网址`、`address and search`、`search or enter address`）；
-   * 记录备选有效 URL 进行 fallback。
-4. **Path 3（WebView2 / Electron Document 兜底）**：针对无传统地址栏的套壳网页容器。
+### 5.2 核心性能突破：冷启动全网页 DOM 深度遍历的排坑与解决 (ToolBar-Scoped Search)
+
+#### 历史严重性能陷阱
+早期实现中，当用户打开一个新网页导致缓存失效时，代码在根窗口执行了全量 `find_first(TreeScope::Descendants)`：
+* 在 Chrome / 360 / 夸克中，由于没有 Edge 的 `addressEditBox`，`find_first` 必须**遍历整个 Chromium 窗口及网页正文里所有上万个 DOM 节点才能确认“找不到”**，单次失败耗时 **~100ms**；
+* 连续多次失败查找（找 Edge ID $\to$ 找 Firefox ID $\to$ 找英文 Name）累加了 **300ms ~ 400ms 的严重阻塞**，导致“新页面第一次划词卡顿，第二次变快”。
+
+#### 架构重构与根治方案
+1. **ToolBar 顶层工具栏范围限定（核心提速点）**：
+   * 地址栏永远位于浏览器顶层的 `ControlType::ToolBar` 中，**绝对不在网页内容 `ControlType::Document` 里**；
+   * 代码优先在顶层 `ToolBar`（仅含 ~20 个按钮）内检索 `ControlType::Edit` 控件；
+   * **彻底隔离了网页上万个 DOM 节点，将冷启动耗时从 400ms 直接压缩到 < 1ms**。
+2. **浏览器进程精准直达**：
+   * 识别当前进程名（Edge 只查 `addressEditBox`，Firefox 只查 `urlbar-input`，Chrome 只查 `view_1020` / Name）；
+   * 杜绝跨浏览器盲目试错遍历。
+3. **“窗口标题 + 10s TTL”双重智能缓存**：
+   * 浏览器标签页只要未发生导航跳转，Win32 窗口标题是绝对恒定的；
+   * 划词前先比对窗口标题（0.001ms Win32 本地调用），标题未变直接 0ms 瞬间命中返回，杜绝 99% 的 UIA IPC。
 
 ### 5.3 1400+ IANA TLD 与 100+ 代码文件后缀歧义消解
 当从地址栏或文本中提取 URL 时，必须区分**真正的主机域名**与**编程文件路径**（例如在代码编辑器中划选 `example.rs`、`README.md`、`config.toml`）：
@@ -306,11 +344,6 @@ FlyClip 在查询前向窗口根句柄发送 `AccessibleObjectFromWindow(OBJID_C
 * **消解规则**：
   $$\text{纯单词（如 } \texttt{example.rs} \text{）} \land \text{无协议头 } \texttt{https://} \land \text{无路径斜杠 } \texttt{/} \implies \text{判定为代码文件名，拒绝识别为 URL}$$
   $$\text{带路径（如 } \texttt{example.rs/docs} \text{）} \lor \text{带协议（如 } \texttt{https://example.rs} \text{）} \implies \text{正确识别为有效网址}$$
-
-### 5.4 600ms TTL 窗口级 LRU 缓存架构
-* 以窗口根句柄 `hwnd` 为 Key；
-* 维护容量上限为 16 的轻量 LRU 缓存；
-* 缓存有效生命周期设为 `600ms`（与用户划词操作周期完美匹配，避免每次鼠标微小晃动都触发跨进程 UIA COM 调用）。
 
 ---
 

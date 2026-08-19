@@ -175,7 +175,7 @@ impl UiaCapture {
             return false;
         };
         let mut current = element;
-        for _ in 0..6 {
+        for _ in 0..MAX_ANCESTOR_WALK {
             let Ok(parent) = walker.get_parent(&current) else {
                 break;
             };
@@ -183,9 +183,7 @@ impl UiaCapture {
                 return true;
             }
             if let Ok(ct) = parent.get_control_type()
-                && (ct == ControlType::Document
-                    || ct == ControlType::Window
-                    || ct == ControlType::Pane)
+                && ct == ControlType::Window
             {
                 break;
             }
@@ -194,36 +192,33 @@ impl UiaCapture {
         false
     }
 
-    /// Read the current selection, starting from the focused element and then
-    /// from whatever sits under the mouse.
+    /// Read the current selection, starting from whatever sits under the mouse
+    /// (where the user actually interacted) and falling back to the focused element.
     ///
     /// `mouse` is where the gesture ended.
     pub fn capture(&self, mouse: crate::types::Point) -> UiaAttempt {
-        let mut attempt = self.at_focus();
-        if attempt.outcome.is_some() {
-            return attempt;
-        }
-
-        // The focused element is often not the thing the user dragged across.
-        // A label cannot take keyboard focus, so focus stays on whatever button
-        // or list had it, and the whole ancestor walk climbs a branch of the
-        // tree that has nothing to do with the selection — observed in Fork,
-        // where dragging over the same label reported focus as a Button, a
-        // RadioButton and a Pane on successive attempts.
-        //
-        // The element under the cursor is, by construction, the one that was
-        // dragged over.
         match self.under_cursor(mouse) {
             RangeRead::Located(outcome) => {
-                tracing::debug!("found the selection under the mouse instead");
-                attempt.outcome = Some(*outcome);
+                return UiaAttempt {
+                    control_type: None,
+                    outcome: Some(*outcome),
+                    text_only: None,
+                };
             }
-            RangeRead::TextOnly(text) if attempt.text_only.is_none() => {
+            RangeRead::TextOnly(text) => {
+                let mut attempt = self.at_focus();
+                // If focus element provided geometry-located outcome, prefer it
+                if attempt.outcome.is_some() {
+                    return attempt;
+                }
+                // When both are TextOnly, prioritize cursor text (where the user actually interacted)
                 attempt.text_only = Some(text);
+                return attempt;
             }
-            _ => {}
+            RangeRead::NoPattern | RangeRead::Nothing => {}
         }
-        attempt
+
+        self.at_focus()
     }
 
     /// Walk up from the element under the cursor.
@@ -238,9 +233,6 @@ impl UiaCapture {
             "element under the cursor"
         );
 
-        // The document-range fallback is allowed here for the same reason it is
-        // on the focused element: this *is* the control the user was working
-        // in, not a container several levels up.
         let mut text_only = None;
         match try_text_pattern(&element, true) {
             RangeRead::Located(outcome) => return RangeRead::Located(outcome),
@@ -257,6 +249,7 @@ impl UiaCapture {
                 break;
             };
             current = parent;
+            let ct = current.get_control_type().ok();
             match try_text_pattern(&current, false) {
                 RangeRead::Located(outcome) => {
                     tracing::debug!("found selection {} level(s) above the cursor", depth + 1);
@@ -264,6 +257,9 @@ impl UiaCapture {
                 }
                 RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
                 _ => {}
+            }
+            if ct == Some(ControlType::Document) || ct == Some(ControlType::Window) {
+                break;
             }
         }
         finish(text_only)
@@ -287,9 +283,6 @@ impl UiaCapture {
 
         tracing::debug!(?control_type, "focused element");
 
-        // The focused element gets the document-range fallback; ancestors do
-        // not. Expanding a document range on an ancestor would hand back a
-        // whole page of unrelated text.
         let mut without_pattern = 0usize;
         match try_text_pattern(&focused, true) {
             RangeRead::Located(outcome) => {
@@ -301,9 +294,6 @@ impl UiaCapture {
             RangeRead::Nothing => {}
         }
 
-        // TODO: LegacyIAccessible pattern goes here, between the direct attempt
-        // and the ancestor walk, matching the original's ordering.
-
         let Ok(walker) = self.automation.get_control_view_walker() else {
             return attempt;
         };
@@ -314,20 +304,22 @@ impl UiaCapture {
                 break;
             };
             current = parent;
+            let ct = current.get_control_type().ok();
             match try_text_pattern(&current, false) {
                 RangeRead::Located(outcome) => {
                     tracing::debug!("found selection {} level(s) above focus", depth + 1);
                     attempt.outcome = Some(*outcome);
                     return attempt;
                 }
-                // First one wins: the nearest ancestor to the focus is the one
-                // most likely to be the control the user was actually in.
                 RangeRead::TextOnly(text) if attempt.text_only.is_none() => {
                     tracing::debug!("text {} level(s) above focus, but no geometry", depth + 1);
                     attempt.text_only = Some(text);
                 }
                 RangeRead::NoPattern => without_pattern += 1,
                 _ => {}
+            }
+            if ct == Some(ControlType::Document) || ct == Some(ControlType::Window) {
+                break;
             }
         }
 
@@ -365,24 +357,17 @@ fn text_pattern(element: &UIElement) -> Option<UITextPattern> {
 
 /// Checks whether a UIElement represents an editable control (input box, rich text editor, IDE).
 pub fn is_element_editable(element: &UIElement) -> bool {
-    // 1. Explicit text label controls are never editable
-    if let Ok(ct) = element.get_control_type()
-        && ct == ControlType::Text
-    {
+    let Ok(ct) = element.get_control_type() else {
+        return false;
+    };
+    if ct == ControlType::Text {
         return false;
     }
-
-    // 2. ControlType check: Edit / ComboBox are editable by default; Document (webpage) is read-only by default
-    if let Ok(ct) = element.get_control_type() {
-        if ct == ControlType::Edit || ct == ControlType::ComboBox {
-            return true;
-        }
-        if ct == ControlType::Document {
-            return false;
-        }
+    if ct == ControlType::Edit || ct == ControlType::ComboBox {
+        return true;
     }
 
-    // 3. ValuePattern: check is_readonly (fallback for custom controls)
+    // ValuePattern check for Document (Word, WPS, rich text editors) and custom controls
     if let Ok(val_pattern) = element.get_pattern::<uiautomation::patterns::UIValuePattern>()
         && let Ok(is_ro) = val_pattern.is_readonly()
     {
@@ -405,28 +390,30 @@ fn try_text_pattern(element: &UIElement, allow_document_fallback: bool) -> Range
         return RangeRead::NoPattern;
     };
 
-    let is_editable = is_element_editable(element);
+    let mut is_editable = None;
+    let mut get_editable = || *is_editable.get_or_insert_with(|| is_element_editable(element));
+
     let mut text_only = None;
 
     // First strategy: whatever GetSelection reports. Ranges are tried in order
-    // and the first one carrying both text and geometry wins — deliberately not
-    // concatenated, since a multi-range selection (say, Ctrl+clicked cells) has
-    // no meaningful single anchor.
+    // and the first one carrying both text and geometry wins.
     match pattern.get_selection() {
-        Ok(ranges) => {
+        Ok(ranges) if !ranges.is_empty() => {
             tracing::debug!(ranges = ranges.len(), "GetSelection");
+            let editable = get_editable();
             for range in &ranges {
-                match range_to_outcome(range, is_editable) {
+                match range_to_outcome(range, editable) {
                     RangeRead::Located(outcome) => return RangeRead::Located(outcome),
                     RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
                     _ => {}
                 }
             }
         }
+        Ok(_) => {}
         Err(e) => tracing::debug!("GetSelection failed: {e}"),
     }
 
-    if !allow_document_fallback {
+    if !allow_document_fallback || matches!(element.get_control_type(), Ok(ControlType::Document)) {
         return finish(text_only);
     }
 
@@ -438,7 +425,8 @@ fn try_text_pattern(element: &UIElement, allow_document_fallback: bool) -> Range
     let active = is_selection_active(&doc);
     tracing::debug!(active, "document range selection-active attribute");
     if active {
-        match range_to_outcome(&doc, is_editable) {
+        let editable = get_editable();
+        match range_to_outcome(&doc, editable) {
             RangeRead::Located(outcome) => return RangeRead::Located(outcome),
             RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
             _ => {}
@@ -448,7 +436,8 @@ fn try_text_pattern(element: &UIElement, allow_document_fallback: bool) -> Range
     // Some controls only report an active selection once the range has been
     // widened to the whole document, so retry after expanding.
     if doc.expand_to_enclosing_unit(TextUnit::Document).is_ok() && is_selection_active(&doc) {
-        match range_to_outcome(&doc, is_editable) {
+        let editable = get_editable();
+        match range_to_outcome(&doc, editable) {
             RangeRead::Located(outcome) => return RangeRead::Located(outcome),
             RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
             _ => {}

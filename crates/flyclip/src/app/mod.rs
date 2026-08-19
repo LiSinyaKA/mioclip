@@ -96,11 +96,17 @@ pub(crate) fn register_hotkey(spec: &str) -> Option<global_hotkey::GlobalHotKeyM
 pub fn build(cx: &mut App, settings: Settings, shared: Arc<Shared>) -> anyhow::Result<()> {
     let (tx, rx) = async_channel::unbounded::<Event>();
     EVENTS.set(tx).ok();
+    types::MAIN_THREAD_ID.store(
+        unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },
+        std::sync::atomic::Ordering::Release,
+    );
 
     // The bar first: its HWND is what the capture thread needs to tell a click
-    // on the bar from a click anywhere else.
+    // on the bar from a click anywhere else, and what `types::post` uses to wake up the UI thread.
     let bar = Bar::open(cx)?;
-    shared.set_bar_hwnd(bar.hwnd().0 as isize);
+    let bar_hwnd = bar.hwnd().0 as isize;
+    shared.set_bar_hwnd(bar_hwnd);
+    types::set_bar_hwnd(bar_hwnd);
     let tooltip = Tooltip::open(cx)?;
 
     let tray = Tray::create(settings.auto_trigger)?;

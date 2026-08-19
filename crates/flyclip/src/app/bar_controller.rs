@@ -56,8 +56,12 @@ impl AppFrame {
         self.tooltip.hide();
 
         if !is_hotkey {
-            // 1. Check Excluded Applications rule
-            if flyclip_core::matches_excluded_app(&selection.process, &self.settings.excluded_apps)
+            // 1. Check Excluded Applications rule (only if user configured excluded apps)
+            if !self.settings.excluded_apps.is_empty()
+                && flyclip_core::matches_excluded_app(
+                    &selection.process,
+                    &self.settings.excluded_apps,
+                )
             {
                 tracing::info!(
                     process = %selection.process,
@@ -66,45 +70,55 @@ impl AppFrame {
                 return;
             }
 
-            // 2. Check Excluded Websites / URLs rule via browser address bar & window title
-            let hwnd = windows::Win32::Foundation::HWND(selection.hwnd as *mut _);
-            if flyclip_core::win::is_browser_window(hwnd, &selection.process) {
-                let url = flyclip_core::win::active_browser_url(hwnd, &selection.process);
-                let window_title = flyclip_core::win::window_title(hwnd);
+            // 2. Check Excluded Websites / URLs rules (only if user configured excluded urls)
+            if !self.settings.excluded_urls.is_empty() {
+                let hwnd = windows::Win32::Foundation::HWND(selection.hwnd as *mut _);
 
-                tracing::debug!(
-                    process = %selection.process,
-                    url = ?url,
-                    title = %window_title,
-                    rules = ?self.settings.excluded_urls,
-                    "checking browser page exclusion"
-                );
+                // 2a. Browser Page Exclusion (via active tab URL & window title)
+                if flyclip_core::win::is_browser_window(hwnd, &selection.process) {
+                    let window_title = flyclip_core::win::window_title(hwnd);
 
-                if flyclip_core::is_browser_page_excluded(
-                    url.as_deref(),
-                    &window_title,
-                    &self.settings.excluded_urls,
-                ) {
+                    // Fast check: see if window title alone matches
+                    if flyclip_core::is_browser_page_excluded(
+                        None,
+                        &window_title,
+                        &self.settings.excluded_urls,
+                    ) {
+                        tracing::info!(
+                            title = %window_title,
+                            "selection suppressed by excluded browser website rule (matched window title)"
+                        );
+                        return;
+                    }
+
+                    // Otherwise query active browser address bar URL
+                    let url = flyclip_core::win::active_browser_url(hwnd, &selection.process);
+                    if flyclip_core::is_browser_page_excluded(
+                        url.as_deref(),
+                        &window_title,
+                        &self.settings.excluded_urls,
+                    ) {
+                        tracing::info!(
+                            url = ?url,
+                            title = %window_title,
+                            "selection suppressed by excluded browser website rule"
+                        );
+                        return;
+                    }
+                }
+
+                // 2b. Explicit URL Selection Exclusion (when selected text is itself a URL)
+                if (selection.text.starts_with("http://")
+                    || selection.text.starts_with("https://")
+                    || selection.text.starts_with("file:///"))
+                    && flyclip_core::is_url_excluded(&selection.text, &self.settings.excluded_urls)
+                {
                     tracing::info!(
-                        url = ?url,
-                        title = %window_title,
-                        "selection suppressed by excluded browser website rule"
+                        text = %selection.text,
+                        "selection suppressed by excluded url rule"
                     );
                     return;
                 }
-            }
-
-            // 3. Check Excluded Websites / URLs rule directly on explicit URL selections
-            if (selection.text.starts_with("http://")
-                || selection.text.starts_with("https://")
-                || selection.text.starts_with("file:///"))
-                && flyclip_core::is_url_excluded(&selection.text, &self.settings.excluded_urls)
-            {
-                tracing::info!(
-                    text = %selection.text,
-                    "selection suppressed by excluded url rule"
-                );
-                return;
             }
         }
 
