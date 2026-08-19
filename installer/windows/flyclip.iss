@@ -77,6 +77,11 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; ValueData: """{app}\{#AppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Classes\.flyclipextz"; ValueType: string; ValueName: ""; ValueData: "FlyClip.ExtensionPackage"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\FlyClip.ExtensionPackage"; ValueType: string; ValueName: ""; ValueData: "FlyClip Extension Package"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\FlyClip.ExtensionPackage\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"",0"
+Root: HKCU; Subkey: "Software\Classes\FlyClip.ExtensionPackage\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""
+
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

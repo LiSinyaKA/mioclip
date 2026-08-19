@@ -146,7 +146,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 std::slice::from_raw_parts(cds.lp_data as *const u8, cds.cb_data as usize)
             };
             if let Ok(text) = std::str::from_utf8(slice) {
-                crate::protocol::handle_url(text);
+                crate::protocol::handle_arg(text);
             }
         }
         if let Some(handler) = ON_RAISE.get() {

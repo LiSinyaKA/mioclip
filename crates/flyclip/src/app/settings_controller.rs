@@ -187,6 +187,9 @@ impl AppFrame {
                             });
                         }
                     }),
+                    drop_extension: Box::new(|paths, _cx: &mut App| {
+                        crate::protocol::handle_paths(paths);
+                    }),
                 },
                 flyclip_core::system_is_dark(),
                 flyclip_core::system_is_chinese(),
@@ -216,6 +219,7 @@ impl AppFrame {
                 return;
             }
         };
+
         self.settings_id = Some(handle.window_id());
         self.settings_window = Some(handle);
     }
@@ -228,11 +232,22 @@ impl AppFrame {
         self.pending_install = Some(req.clone());
         self.show_main(cx);
 
+        let i18n = flyclip_ui::I18n::new(
+            flyclip_ui::Language::from_u8(self.settings.language),
+            flyclip_core::system_is_chinese(),
+        );
+
         let is_snippet = req.data.is_some();
         let source_desc = if req.url.is_some() {
-            "官方在线扩展包 (.flyclipextz)".to_string()
+            i18n.install_source_online()
+        } else if let Some(ref file_path) = req.file_path {
+            let fname = file_path
+                .file_name()
+                .and_then(|f| f.to_str())
+                .unwrap_or("package");
+            i18n.install_source_local(fname)
         } else {
-            "内联 YAML 代码片段".to_string()
+            i18n.install_source_snippet()
         };
 
         let weak = cx.entity().downgrade();
@@ -279,49 +294,70 @@ impl AppFrame {
             let url_clone = url.clone();
             let dest_clone = dest.clone();
 
-            let (tx, rx) = async_channel::unbounded::<crate::downloader::DownloadProgress>();
+            enum DownloadMsg {
+                Progress(crate::downloader::DownloadProgress),
+                Finished(Result<(), String>),
+            }
+
+            let (tx, rx) = async_channel::unbounded::<DownloadMsg>();
 
             // Spawn native Rust streaming download thread
-            std::thread::spawn(move || {
-                let res =
-                    crate::downloader::download_file_streaming(&url_clone, &dest_clone, move |p| {
-                        let _ = tx.send_blocking(p);
-                    });
-                if let Err(e) = res {
-                    tracing::error!("download failed: {e}");
+            std::thread::spawn({
+                let tx = tx.clone();
+                move || {
+                    let tx_progress = tx.clone();
+                    let res = crate::downloader::download_file_streaming(
+                        &url_clone,
+                        &dest_clone,
+                        move |p| {
+                            let _ = tx_progress.send_blocking(DownloadMsg::Progress(p));
+                        },
+                    );
+                    let finished_res = res.map_err(|e| e.to_string());
+                    let _ = tx.send_blocking(DownloadMsg::Finished(finished_res));
                 }
             });
 
             // Listen to progress on UI thread
             cx.spawn(async move |weak, cx| {
-                while let Ok(progress) = rx.recv().await {
-                    let _ = cx.update(|cx| {
-                        let _ = weak.update(cx, |frame, cx| {
-                            if let Some(handle) = frame.settings_window.as_ref() {
-                                let _ = handle.update(cx, |view, _, cx| {
-                                    if let Some(d) = view.install_dialog.as_mut() {
-                                        d.is_installing = true;
-                                        d.progress = progress.percent;
-                                        d.progress_label = progress.status.clone();
-                                        cx.notify();
+                let mut download_result: Result<(), String> = Err("download incomplete".into());
+                while let Ok(msg) = rx.recv().await {
+                    match msg {
+                        DownloadMsg::Progress(progress) => {
+                            let _ = cx.update(|cx| {
+                                let _ = weak.update(cx, |frame, cx| {
+                                    if let Some(handle) = frame.settings_window.as_ref() {
+                                        let _ = handle.update(cx, |view, _, cx| {
+                                            if let Some(d) = view.install_dialog.as_mut() {
+                                                d.is_installing = true;
+                                                d.progress = progress.percent;
+                                                d.progress_label = progress.status.clone();
+                                                cx.notify();
+                                            }
+                                        });
                                     }
                                 });
-                            }
-                        });
-                    });
+                            });
+                        }
+                        DownloadMsg::Finished(res) => {
+                            download_result = res;
+                        }
+                    }
                 }
 
                 // Download finished, complete installation
                 let _ = cx.update(|cx| {
                     let _ = weak.update(cx, |frame, cx| {
                         frame.pending_install = None;
-                        let success = dest.exists();
+                        let success = download_result.is_ok();
                         if success {
                             frame
                                 .settings
                                 .extension_sources
                                 .insert(ext_id.clone(), url.clone());
                             frame.persist();
+                        } else if let Err(ref e) = download_result {
+                            tracing::error!("download failed for extension {ext_name}: {e}");
                         }
 
                         // Reload all extensions into runtime and UI
@@ -416,6 +452,55 @@ impl AppFrame {
                     }
                 });
             });
+        } else if let Some(src_path) = req.file_path {
+            self.pending_install = None;
+            let install_res = flyclip_ext::registry::install_package(&src_path, &ext_dir);
+            let install_success = install_res.is_ok();
+            if let Err(ref e) = install_res {
+                tracing::error!(
+                    "could not install local extension package {}: {e}",
+                    src_path.display()
+                );
+            }
+
+            // Reload all extensions into runtime and UI
+            let (extensions, actions) = load_all(&self.settings);
+            let options = flatten_options(&extensions, &self.settings.extension_options);
+            self.extensions = extensions;
+            self.actions = Arc::new(actions);
+            self.options = Arc::new(options);
+            self.reload_actions();
+
+            let weak = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = weak.update(cx, |frame, cx| {
+                    if let Some(handle) = frame.settings_window.as_ref() {
+                        let i18n = flyclip_ui::I18n::new(
+                            flyclip_ui::Language::from_u8(frame.settings.language),
+                            flyclip_core::system_is_chinese(),
+                        );
+                        let banner = if install_success {
+                            flyclip_ui::Banner {
+                                message: i18n.banner_installed(&ext_name),
+                                is_error: false,
+                            }
+                        } else {
+                            flyclip_ui::Banner {
+                                message: i18n.banner_install_io_failed(&ext_name),
+                                is_error: true,
+                            }
+                        };
+
+                        let _ = handle.update(cx, |view, window, cx| {
+                            view.set_install_dialog(None, cx);
+                            view.set_banner(Some(banner), cx);
+                            view.set_page(flyclip_ui::Page::Extensions, cx);
+                            frame.publish(view, cx);
+                            window.activate_window();
+                        });
+                    }
+                });
+            });
         }
     }
 
@@ -433,6 +518,7 @@ impl AppFrame {
             url: Some(source_url),
             data: None,
             id: Some(id),
+            file_path: None,
         };
 
         self.show_install_dialog(req, cx);

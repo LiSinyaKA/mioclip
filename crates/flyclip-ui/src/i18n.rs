@@ -437,6 +437,15 @@ impl I18n {
     pub fn install_warning(&self) -> String {
         self.t("dialog.install_warning")
     }
+    pub fn install_source_online(&self) -> String {
+        self.t("dialog.source_online")
+    }
+    pub fn install_source_local(&self, name: &str) -> String {
+        rust_i18n::t!("dialog.source_local", locale = self.locale, name = name).into_owned()
+    }
+    pub fn install_source_snippet(&self) -> String {
+        self.t("dialog.source_snippet")
+    }
     pub fn delete_title(&self) -> String {
         self.t("dialog.delete_title")
     }

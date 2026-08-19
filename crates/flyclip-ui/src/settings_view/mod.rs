@@ -95,6 +95,7 @@ pub struct SettingsView {
     pub(crate) on_download_update: Box<dyn Fn(String, String, &mut App) + 'static>,
     pub(crate) on_install_update: Box<dyn Fn(String, &mut App) + 'static>,
     pub(crate) on_open_release_url: Box<dyn Fn(String, &mut App) + 'static>,
+    pub(crate) drop_extension: Box<dyn Fn(Vec<std::path::PathBuf>, &mut App) + 'static>,
 }
 
 impl SettingsView {
@@ -215,6 +216,7 @@ impl SettingsView {
             on_download_update: callbacks.download_update,
             on_install_update: callbacks.install_update,
             on_open_release_url: callbacks.open_release_url,
+            drop_extension: callbacks.drop_extension,
         }
     }
 
@@ -579,6 +581,11 @@ impl Render for SettingsView {
             .flex()
             .bg(theme.bg)
             .text_color(theme.text_primary)
+            .on_drop(
+                cx.listener(|this, paths: &gpui::ExternalPaths, _window, cx| {
+                    (this.drop_extension)(paths.paths().to_vec(), cx);
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {

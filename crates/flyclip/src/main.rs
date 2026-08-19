@@ -40,15 +40,18 @@ fn main() -> anyhow::Result<()> {
     }
 
     let args: Vec<String> = std::env::args().collect();
-    let url_arg = args
-        .iter()
-        .skip(1)
-        .find(|arg| arg.starts_with("flyclip://") || arg.contains("install-extension"));
+    let invocation_arg = args.iter().skip(1).find(|arg| {
+        let trimmed = arg.trim().trim_matches('"');
+        let lower = trimmed.to_lowercase();
+        lower.starts_with("flyclip://")
+            || lower.ends_with(".flyclipextz")
+            || lower.ends_with(".flyclipext")
+    });
 
     let Some(_claim) = single::claim() else {
-        if let Some(url) = url_arg {
-            tracing::info!("forwarding URL scheme invocation to running instance: {url}");
-            single::forward_to_existing(url);
+        if let Some(arg) = invocation_arg {
+            tracing::info!("forwarding invocation argument to running instance: {arg}");
+            single::forward_to_existing(arg);
         } else {
             tracing::info!("flyclip is already running; raising its window");
             single::raise_existing();
@@ -59,13 +62,15 @@ fn main() -> anyhow::Result<()> {
     // Clean up stale update temporary downloads
     updater::cleanup_stale_updates();
 
-    // Auto-register flyclip:// protocol in Windows registry
+    // Auto-register flyclip:// protocol and .flyclipextz file association in Windows registry
     if let Err(e) = protocol::register() {
-        tracing::warn!("could not register flyclip:// URL scheme in registry: {e}");
+        tracing::warn!(
+            "could not register flyclip:// URL scheme or file associations in registry: {e}"
+        );
     }
 
-    if let Some(url) = url_arg {
-        protocol::handle_url(url);
+    if let Some(arg) = invocation_arg {
+        protocol::handle_arg(arg);
     }
 
     let (mut settings, warnings) = load_settings();

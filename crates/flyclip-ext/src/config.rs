@@ -134,6 +134,36 @@ pub fn load_file(path: &Path, format: Format) -> Result<LoadedConfig, ConfigErro
     })
 }
 
+/// Parse a config string of a known format with an identifiable source name/path.
+pub fn parse_str(text: &str, format: Format, source: &str) -> Result<LoadedConfig, ConfigError> {
+    let raw = match format {
+        Format::Json => serde_json::from_str::<Value>(text).map_err(|e| ConfigError::Parse {
+            path: source.into(),
+            format,
+            message: e.to_string(),
+        })?,
+        Format::Yaml => yaml_serde::from_str::<Value>(text).map_err(|e| ConfigError::Parse {
+            path: source.into(),
+            format,
+            message: e.to_string(),
+        })?,
+    };
+
+    if !raw.is_object() {
+        return Err(ConfigError::NotAMapping {
+            path: source.into(),
+            found: type_name(&raw),
+        });
+    }
+
+    Ok(LoadedConfig {
+        value: normalize_keys(raw),
+        format,
+        path: source.into(),
+        warnings: Vec::new(),
+    })
+}
+
 /// Rewrite every mapping key in the tree through [`key::normalize`].
 ///
 /// Applied everywhere rather than only at the top level, because actions and

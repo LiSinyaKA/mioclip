@@ -128,6 +128,9 @@ about:
 dialog:
   install_title: "Install Extension Confirmation"
   install_warning: "The extension may execute scripts and make network/command calls. Verify its trust:"
+  source_online: "Online Package (.flyclipextz)"
+  source_local: "Local Package (%{name})"
+  source_snippet: "Inline YAML Snippet"
   delete_title: "Uninstall Extension Confirmation"
   delete_warning: "Are you sure you want to remove this extension? This action cannot be undone."
 

@@ -128,6 +128,9 @@ about:
 dialog:
   install_title: "安装扩展确认"
   install_warning: "扩展将获得执行脚本与调用网络/命令行的权限，请确认来源可信："
+  source_online: "在线扩展包 (.flyclipextz)"
+  source_local: "本地扩展 (%{name})"
+  source_snippet: "内联 YAML 代码片段"
   delete_title: "卸载扩展确认"
   delete_warning: "确定要从本地移除该扩展吗？该操作不可撤销。"
 

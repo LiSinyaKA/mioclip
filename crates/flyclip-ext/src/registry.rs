@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use anyhow::Context as _;
+
 use crate::config;
 use crate::model::{Built, Extension};
 
@@ -245,6 +247,129 @@ fn failed_entry(path: PathBuf, error: String) -> ExtensionEntry {
     }
 }
 
+/// Inspect a package file (`.flyclipextz`) or folder (`.flyclipext`) and extract its display name and identifier.
+pub fn inspect_package(path: &Path) -> Result<(String, Option<String>), String> {
+    if path.is_dir() {
+        let entry = load_entry(path.to_path_buf());
+        if let Some(err) = entry.error {
+            return Err(err);
+        }
+        return Ok((entry.name, entry.identifier));
+    }
+
+    // It's an archive (.flyclipextz / .zip)
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+
+    // Find Config.yaml or Config.json or Config.plist inside the zip
+    let config_entry_name = zip
+        .file_names()
+        .find(|name| {
+            let p = Path::new(name);
+            p.file_name().and_then(|f| f.to_str()).is_some_and(|f| {
+                f.eq_ignore_ascii_case("Config.yaml")
+                    || f.eq_ignore_ascii_case("Config.json")
+                    || f.eq_ignore_ascii_case("Config.plist")
+            })
+        })
+        .map(str::to_string);
+
+    if let Some(cfg_name) = config_entry_name {
+        if cfg_name.to_lowercase().ends_with(".plist") {
+            return Err(
+                "Config.plist is a legacy macOS format no longer supported by FlyClip; please convert to Config.yaml or Config.json"
+                    .into(),
+            );
+        }
+        let format = if cfg_name.to_lowercase().ends_with(".json") {
+            config::Format::Json
+        } else {
+            config::Format::Yaml
+        };
+        if let Ok(mut entry) = zip.by_name(&cfg_name) {
+            use std::io::Read;
+            let mut content = Vec::new();
+            if entry.read_to_end(&mut content).is_ok() {
+                let text = String::from_utf8_lossy(&content);
+                let source = format!("{}/{}", path.display(), cfg_name);
+                if let Ok(loaded) = config::parse_str(&text, format, &source) {
+                    if let Ok(Built { extension, .. }) = Extension::from_value(&loaded.value) {
+                        return Ok((extension.name, extension.identifier));
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: use file stem
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Extension")
+        .to_string();
+    Ok((stem, None))
+}
+
+/// Install a package archive (`.flyclipextz`) or folder (`.flyclipext`) into the target extensions directory.
+pub fn install_package(src: &Path, target_extensions_dir: &Path) -> anyhow::Result<String> {
+    std::fs::create_dir_all(target_extensions_dir)?;
+
+    let (ext_name, _) = inspect_package(src).unwrap_or_else(|_| {
+        let stem = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Extension")
+            .to_string();
+        (stem, None)
+    });
+
+    let safe_stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&ext_name);
+
+    let target_dir = target_extensions_dir.join(format!("{safe_stem}.flyclipext"));
+
+    if target_dir.exists() {
+        std::fs::remove_dir_all(&target_dir).with_context(|| {
+            format!(
+                "could not remove existing extension directory: {}",
+                target_dir.display()
+            )
+        })?;
+    }
+
+    if src.is_dir() {
+        copy_dir_recursive(src, &target_dir)?;
+    } else {
+        unpack(src, &target_dir)?;
+    }
+
+    Ok(ext_name)
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        if ty.is_symlink() {
+            anyhow::bail!(
+                "symlinks inside extension package are not permitted: {}",
+                entry.path().display()
+            );
+        }
+        let child_src = entry.path();
+        let child_dst = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&child_src, &child_dst)?;
+        } else {
+            std::fs::copy(&child_src, &child_dst)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,6 +504,43 @@ mod tests {
 
         let entries = scan_directory(&root).unwrap();
         assert!(entries.iter().any(|e| e.name == "Customised"));
+    }
+
+    #[test]
+    fn test_inspect_and_install_package() {
+        let root = tempdir("install_pkg");
+        let archive = root.join("MyAwesomeExt.flyclipextz");
+        write_zip(
+            &archive,
+            &[(
+                "Config.yaml",
+                br#"
+name: My Awesome Extension
+identifier: com.flyclip.awesome
+actions:
+  - title: Awesome
+    url: https://example.com/***
+"#
+                .to_vec(),
+            )],
+        );
+
+        let (name, id) = inspect_package(&archive).unwrap();
+        assert_eq!(name, "My Awesome Extension");
+        assert_eq!(id.as_deref(), Some("com.flyclip.awesome"));
+
+        let target_ext_dir = root.join("installed_exts");
+        let installed_name = install_package(&archive, &target_ext_dir).unwrap();
+        assert_eq!(installed_name, "My Awesome Extension");
+
+        let dest_folder = target_ext_dir.join("MyAwesomeExt.flyclipext");
+        assert!(dest_folder.is_dir());
+        assert!(dest_folder.join("Config.yaml").is_file());
+
+        // Test inspect on folder
+        let (folder_name, folder_id) = inspect_package(&dest_folder).unwrap();
+        assert_eq!(folder_name, "My Awesome Extension");
+        assert_eq!(folder_id.as_deref(), Some("com.flyclip.awesome"));
     }
 
     /// Minimal zip writer for the fixtures: stored (uncompressed) entries are

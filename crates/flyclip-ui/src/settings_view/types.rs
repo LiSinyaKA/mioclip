@@ -213,4 +213,5 @@ pub struct SettingsCallbacks {
     pub download_update: Box<dyn Fn(String, String, &mut App) + 'static>,
     pub install_update: Box<dyn Fn(String, &mut App) + 'static>,
     pub open_release_url: Box<dyn Fn(String, &mut App) + 'static>,
+    pub drop_extension: Box<dyn Fn(Vec<std::path::PathBuf>, &mut App) + 'static>,
 }
