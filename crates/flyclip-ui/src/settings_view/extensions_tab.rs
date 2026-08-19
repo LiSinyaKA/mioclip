@@ -284,7 +284,7 @@ impl SettingsView {
             );
 
         let top_row = div()
-            .h(px(56.0))
+            .h(px(54.0))
             .px(px(14.0))
             .flex()
             .items_center()
