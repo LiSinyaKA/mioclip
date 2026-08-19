@@ -62,12 +62,15 @@ jobs:
           Compress-Archive -Path "$portableDir/*" -DestinationPath "flyclip-v${ver}-windows-x86_64-portable.zip"
           Write-Host "Created portable archive: flyclip-v${ver}-windows-x86_64-portable.zip"
 
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress
+
       - name: Build Inno Setup Installer
         shell: pwsh
         run: |
           $ver = "${{ steps.get_version.outputs.VERSION }}"
           $workspace = "$pwd"
-          & iscc /DAppVersion="$ver" /DSourceDir="$workspace\target\release" /O"." /F"flyclip-v${ver}-windows-x86_64-setup" "installer/windows/flyclip.iss"
+          & "C:\Program Files (x86)\Inno Setup 6\iscc.exe" /DAppVersion="$ver" /DSourceDir="$workspace\target\release" /O"." /F"flyclip-v${ver}-windows-x86_64-setup" "installer/windows/flyclip.iss"
           Write-Host "Created installer: flyclip-v${ver}-windows-x86_64-setup.exe"
 
       - name: Generate SHA256 Checksums
