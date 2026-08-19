@@ -14,9 +14,6 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE, SetWindowPos,
-};
 
 use crate::bar_view::{BAR_H, BarEntry, BarView};
 use crate::win;
@@ -239,19 +236,8 @@ impl Bar {
             "placing the bar"
         );
 
-        let _ = unsafe {
-            SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                pos.x,
-                pos.y,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOACTIVATE,
-            )
-        };
         self.placed = (pos.x, pos.y, size.0, size.1);
-        win::show_without_activating(self.hwnd);
+        win::show_without_activating(self.hwnd, pos.x, pos.y, size.0, size.1);
 
         // Read back rather than trust the calls above. A window can be at the
         // right coordinates, styled correctly, and still not on screen — zero

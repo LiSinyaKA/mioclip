@@ -56,8 +56,8 @@ pub struct Settings {
     pub extension_sources: std::collections::HashMap<String, String>,
     /// Custom icon or display overrides for extensions (ext_id -> icon_name or "text").
     pub extension_icons: std::collections::HashMap<String, String>,
-    /// List of application process names excluded from automatic selection popup.
-    pub excluded_apps: Vec<String>,
+    /// List of application capture strategy rules.
+    pub app_rules: Vec<flyclip_core::AppRule>,
     /// List of website / domain rules excluded from automatic selection popup.
     pub excluded_urls: Vec<String>,
     /// UI Theme mode: 0 = System, 1 = Dark, 2 = Light.
@@ -72,7 +72,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             auto_trigger: true,
-            clipboard_fallback: true,
+            clipboard_fallback: false,
             hold_trigger: true,
             // PopClip's default; documented in their guide as the threshold
             // after which a still hold pops the bar.
@@ -93,7 +93,14 @@ impl Default for Settings {
             extension_options: std::collections::HashMap::new(),
             extension_sources: std::collections::HashMap::new(),
             extension_icons: std::collections::HashMap::new(),
-            excluded_apps: Vec::new(),
+            app_rules: vec![
+                flyclip_core::AppRule::pure_uia("excel.exe"),
+                flyclip_core::AppRule::pure_uia("winword.exe"),
+                flyclip_core::AppRule::pure_uia("powerpnt.exe"),
+                flyclip_core::AppRule::pure_uia("wps.exe"),
+                flyclip_core::AppRule::pure_uia("et.exe"),
+                flyclip_core::AppRule::pure_uia("wpp.exe"),
+            ],
             excluded_urls: Vec::new(),
             theme: 0,
             language: 0,
@@ -117,6 +124,7 @@ const KNOWN: &[&str] = &[
     "extension options",
     "extension sources",
     "extension icons",
+    "app rules",
     "excluded apps",
     "excluded urls",
     "theme",
@@ -204,7 +212,24 @@ impl Settings {
         };
         string_list("extension order", &mut settings.extension_order);
         string_list("disabled extensions", &mut settings.disabled_extensions);
-        string_list("excluded apps", &mut settings.excluded_apps);
+
+        let mut loaded_app_rules = false;
+        if let Some(rules_val) = map.get("app rules") {
+            if let Ok(rules) =
+                serde_json::from_value::<Vec<flyclip_core::AppRule>>(rules_val.clone())
+            {
+                settings.app_rules = rules;
+                loaded_app_rules = true;
+            }
+        }
+        let mut legacy_excluded_apps = Vec::new();
+        string_list("excluded apps", &mut legacy_excluded_apps);
+        if !loaded_app_rules && !legacy_excluded_apps.is_empty() {
+            settings.app_rules = legacy_excluded_apps
+                .into_iter()
+                .map(flyclip_core::AppRule::disabled)
+                .collect();
+        }
         string_list("excluded urls", &mut settings.excluded_urls);
 
         match map.get("extension options") {
@@ -399,7 +424,7 @@ impl Settings {
             "extension options": self.extension_options,
             "extension sources": self.extension_sources,
             "extension icons": self.extension_icons,
-            "excluded apps": self.excluded_apps,
+            "app rules": self.app_rules,
             "excluded urls": self.excluded_urls,
             "theme": self.theme,
             "language": self.language,
@@ -672,7 +697,10 @@ mod tests {
             .into(),
             extension_sources: std::collections::HashMap::new(),
             extension_icons: [("com.example.translate".into(), "translate".into())].into(),
-            excluded_apps: vec!["photoshop.exe".into(), "code.exe".into()],
+            app_rules: vec![
+                flyclip_core::AppRule::disabled("photoshop.exe"),
+                flyclip_core::AppRule::pure_uia("excel.exe"),
+            ],
             excluded_urls: vec!["figma.com".into(), "*.notion.site".into()],
             theme: 1,
             language: 1,

@@ -499,6 +499,24 @@ impl I18n {
     pub fn excluded_apps_desc(&self) -> String {
         self.t("rules.excluded_apps_desc")
     }
+    pub fn mode_disabled(&self) -> String {
+        self.t("rules.mode_disabled")
+    }
+    pub fn mode_disabled_desc(&self) -> String {
+        self.t("rules.mode_disabled_desc")
+    }
+    pub fn mode_pure_uia(&self) -> String {
+        self.t("rules.mode_pure_uia")
+    }
+    pub fn mode_pure_uia_desc(&self) -> String {
+        self.t("rules.mode_pure_uia_desc")
+    }
+    pub fn mode_aggressive(&self) -> String {
+        self.t("rules.mode_aggressive")
+    }
+    pub fn mode_aggressive_desc(&self) -> String {
+        self.t("rules.mode_aggressive_desc")
+    }
     pub fn add_app_button(&self) -> String {
         self.t("rules.add_app_button")
     }

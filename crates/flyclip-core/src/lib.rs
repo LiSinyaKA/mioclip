@@ -10,7 +10,8 @@ pub mod hook;
 pub mod win;
 
 pub use rules::{
-    contains_ignore_case, is_browser_page_excluded, is_url_excluded, matches_excluded_app,
+    AppCaptureMode, AppRule, contains_ignore_case, is_browser_page_excluded, is_url_excluded,
+    match_app_rule, matches_excluded_app,
 };
 pub use types::{Anchor, CaptureMethod, Place, Point, PosLevel, Rect, Selection};
 

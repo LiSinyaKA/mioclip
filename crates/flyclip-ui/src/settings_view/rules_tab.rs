@@ -71,7 +71,7 @@ impl SettingsView {
                             })
                             .text_size(px(10.5))
                             .font_weight(gpui::FontWeight::BOLD)
-                            .child(format!("{}", self.excluded_apps.len())),
+                            .child(format!("{}", self.app_rules.len())),
                     )
             })
             .child({
@@ -182,7 +182,7 @@ impl SettingsView {
                                         .text_size(px(11.0))
                                         .text_color(t.text_secondary)
                                         .font_weight(gpui::FontWeight::MEDIUM)
-                                        .child(format!("{}", self.excluded_apps.len())),
+                                        .child(format!("{}", self.app_rules.len())),
                                 ),
                         )
                         .child(
@@ -194,7 +194,7 @@ impl SettingsView {
                 ),
             )
             .child({
-                if self.excluded_apps.is_empty() {
+                if self.app_rules.is_empty() {
                     div()
                         .py(px(20.0))
                         .flex()
@@ -206,8 +206,21 @@ impl SettingsView {
                         .into_any_element()
                 } else {
                     let mut list = div().flex().flex_wrap().gap(px(8.0));
-                    for (idx, app) in self.excluded_apps.iter().enumerate() {
-                        let app_str = app.clone();
+                    for (idx, rule) in self.app_rules.iter().enumerate() {
+                        let app_str = rule.pattern.clone();
+                        let mode = rule.mode;
+                        let (mode_badge, mode_color, mode_tooltip) = match mode {
+                            flyclip_core::AppCaptureMode::Disabled => {
+                                (i.mode_disabled(), t.danger, i.mode_disabled_desc())
+                            }
+                            flyclip_core::AppCaptureMode::PureUia => {
+                                (i.mode_pure_uia(), t.accent, i.mode_pure_uia_desc())
+                            }
+                            flyclip_core::AppCaptureMode::Aggressive => {
+                                (i.mode_aggressive(), t.success, i.mode_aggressive_desc())
+                            }
+                        };
+
                         list = list.child(
                             div()
                                 .id(gpui::SharedString::from(format!("app-chip-{idx}")))
@@ -227,6 +240,42 @@ impl SettingsView {
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(t.text_primary)
                                         .child(app_str),
+                                )
+                                .child(
+                                    div()
+                                        .id(gpui::SharedString::from(format!("mode-badge-{idx}")))
+                                        .cursor_pointer()
+                                        .px(px(6.0))
+                                        .py(px(1.5))
+                                        .rounded(px(4.0))
+                                        .bg(t.track_off)
+                                        .border_1()
+                                        .border_color(mode_color)
+                                        .text_size(px(10.5))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(mode_color)
+                                        .tooltip(move |_window, cx| {
+                                            let tip = mode_tooltip.clone();
+                                            cx.new(|_| SettingsTooltip::new(tip)).into()
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                let next_mode = match mode {
+                                                    flyclip_core::AppCaptureMode::Disabled => {
+                                                        flyclip_core::AppCaptureMode::PureUia
+                                                    }
+                                                    flyclip_core::AppCaptureMode::PureUia => {
+                                                        flyclip_core::AppCaptureMode::Aggressive
+                                                    }
+                                                    flyclip_core::AppCaptureMode::Aggressive => {
+                                                        flyclip_core::AppCaptureMode::Disabled
+                                                    }
+                                                };
+                                                (this.on_set_app_rule_mode)(idx, next_mode, cx);
+                                            }),
+                                        )
+                                        .child(mode_badge),
                                 )
                                 .child(
                                     div()

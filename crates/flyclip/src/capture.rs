@@ -6,7 +6,7 @@
 //! window never has to reach across a thread boundary to take effect.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
@@ -40,6 +40,10 @@ pub struct Shared {
     /// press reads as "the user clicked somewhere else" and dismisses the bar
     /// out from under the click it was about to deliver.
     pub bar_hwnd: AtomicIsize,
+    /// Configured application capture strategy rules.
+    pub app_rules: std::sync::RwLock<Vec<flyclip_core::AppRule>>,
+    /// Monotonically increasing generation counter for real-time app_rules updates.
+    pub app_rules_generation: AtomicU64,
 }
 
 impl Shared {
@@ -48,6 +52,7 @@ impl Shared {
         clipboard_fallback: bool,
         hold_trigger: bool,
         hold_ms: u32,
+        app_rules: Vec<flyclip_core::AppRule>,
     ) -> Arc<Self> {
         Arc::new(Self {
             auto_trigger: AtomicBool::new(auto_trigger),
@@ -56,7 +61,22 @@ impl Shared {
             hold_ms: AtomicU32::new(hold_ms),
             hotkey_requested: AtomicBool::new(false),
             bar_hwnd: AtomicIsize::new(0),
+            app_rules: std::sync::RwLock::new(app_rules),
+            app_rules_generation: AtomicU64::new(1),
         })
+    }
+
+    /// Update the application rules in real-time when settings change.
+    pub fn update_app_rules(&self, rules: Vec<flyclip_core::AppRule>) {
+        match self.app_rules.write() {
+            Ok(mut lock) => {
+                *lock = rules;
+                self.app_rules_generation.fetch_add(1, Ordering::Release);
+            }
+            Err(e) => {
+                tracing::warn!("failed to acquire write lock on app_rules: {e}");
+            }
+        }
     }
 
     /// Publish the bar's window handle, once the event loop has created it.
@@ -90,6 +110,18 @@ fn run(shared: &Shared, sink: fn(Message)) {
     let mut clipboard_enabled = shared.clipboard_fallback.load(Ordering::Acquire);
     engine.set_clipboard_enabled(clipboard_enabled);
 
+    let mut last_app_rules_gen = 0;
+    let initial_gen = shared.app_rules_generation.load(Ordering::Acquire);
+    match shared.app_rules.read() {
+        Ok(rules) => {
+            engine.set_app_rules(rules.clone());
+            last_app_rules_gen = initial_gen;
+        }
+        Err(e) => {
+            tracing::warn!("failed to read app_rules at startup: {e}");
+        }
+    }
+
     let mut detector = GestureDetector::new(win::double_click_time_ms());
 
     let (_hook, events) = match MouseHook::start() {
@@ -116,6 +148,24 @@ fn run(shared: &Shared, sink: fn(Message)) {
             clipboard_enabled = wanted;
             engine.set_clipboard_enabled(wanted);
             tracing::info!(enabled = wanted, "clipboard fallback toggled");
+        }
+
+        let current_gen = shared.app_rules_generation.load(Ordering::Acquire);
+        if current_gen != last_app_rules_gen {
+            match shared.app_rules.read() {
+                Ok(rules) => {
+                    engine.set_app_rules(rules.clone());
+                    last_app_rules_gen = current_gen;
+                    tracing::debug!(
+                        gen = current_gen,
+                        rules_count = rules.len(),
+                        "synchronized updated app_rules to capture engine"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!("failed to read app_rules in capture loop: {e}");
+                }
+            }
         }
 
         // Taken, not merely read: a second press while this one is being

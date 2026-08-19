@@ -135,6 +135,13 @@ impl AppFrame {
                                 weak.update(cx, |frame, cx| frame.remove_excluded_app(index, cx));
                         }
                     }),
+                    set_app_rule_mode: Box::new({
+                        let weak = weak.clone();
+                        move |index, mode, cx: &mut App| {
+                            let _ = weak
+                                .update(cx, |frame, cx| frame.set_app_rule_mode(index, mode, cx));
+                        }
+                    }),
                     add_excluded_url: Box::new({
                         let weak = weak.clone();
                         move |url, cx: &mut App| {
@@ -870,25 +877,46 @@ impl AppFrame {
     }
 
     pub fn add_excluded_app(&mut self, app: String, cx: &mut gpui::Context<AppFrame>) {
-        let clean = app.trim().to_ascii_lowercase();
+        let clean = app.trim().to_string();
         if clean.is_empty() {
             return;
         }
         if !self
             .settings
-            .excluded_apps
+            .app_rules
             .iter()
-            .any(|a| a.eq_ignore_ascii_case(&clean))
+            .any(|r| r.pattern.eq_ignore_ascii_case(&clean))
         {
-            self.settings.excluded_apps.push(clean);
+            self.settings
+                .app_rules
+                .push(flyclip_core::AppRule::disabled(clean));
+            self.shared
+                .update_app_rules(self.settings.app_rules.clone());
+            self.persist();
+            self.refresh_settings_window(cx);
+        }
+    }
+
+    pub fn set_app_rule_mode(
+        &mut self,
+        index: usize,
+        mode: flyclip_core::AppCaptureMode,
+        cx: &mut gpui::Context<AppFrame>,
+    ) {
+        if let Some(rule) = self.settings.app_rules.get_mut(index) {
+            rule.mode = mode;
+            self.shared
+                .update_app_rules(self.settings.app_rules.clone());
             self.persist();
             self.refresh_settings_window(cx);
         }
     }
 
     pub fn remove_excluded_app(&mut self, index: usize, cx: &mut gpui::Context<AppFrame>) {
-        if index < self.settings.excluded_apps.len() {
-            self.settings.excluded_apps.remove(index);
+        if index < self.settings.app_rules.len() {
+            self.settings.app_rules.remove(index);
+            self.shared
+                .update_app_rules(self.settings.app_rules.clone());
             self.persist();
             self.refresh_settings_window(cx);
         }
@@ -977,7 +1005,7 @@ impl AppFrame {
             sys_zh,
             cx,
         );
-        view.excluded_apps = self.settings.excluded_apps.clone();
+        view.app_rules = self.settings.app_rules.clone();
         view.excluded_urls = self.settings.excluded_urls.clone();
         view.extensions = self
             .extensions

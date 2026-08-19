@@ -56,16 +56,16 @@ impl AppFrame {
         self.tooltip.hide();
 
         if !is_hotkey {
-            // 1. Check Excluded Applications rule (only if user configured excluded apps)
-            if !self.settings.excluded_apps.is_empty()
-                && flyclip_core::matches_excluded_app(
-                    &selection.process,
-                    &self.settings.excluded_apps,
-                )
+            // 1. Check Application Rules (Disabled mode)
+            // Primary exclusion happens in Engine::capture() on the capture thread.
+            // This UI-side check serves as defense-in-depth against settings sync latency.
+            if !self.settings.app_rules.is_empty()
+                && flyclip_core::match_app_rule(&selection.process, &self.settings.app_rules)
+                    == Some(flyclip_core::AppCaptureMode::Disabled)
             {
                 tracing::info!(
                     process = %selection.process,
-                    "selection suppressed by excluded apps rule"
+                    "selection suppressed by disabled app rule"
                 );
                 return;
             }

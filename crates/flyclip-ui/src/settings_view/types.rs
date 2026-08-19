@@ -202,6 +202,7 @@ pub struct SettingsCallbacks {
     pub add_separator: Callback,
     pub add_excluded_app: Box<dyn Fn(String, &mut App) + 'static>,
     pub remove_excluded_app: Box<dyn Fn(usize, &mut App) + 'static>,
+    pub set_app_rule_mode: Box<dyn Fn(usize, flyclip_core::AppCaptureMode, &mut App) + 'static>,
     pub add_excluded_url: Box<dyn Fn(String, &mut App) + 'static>,
     pub remove_excluded_url: Box<dyn Fn(usize, &mut App) + 'static>,
     pub browse_exe_app: Box<dyn Fn(&mut App) + 'static>,

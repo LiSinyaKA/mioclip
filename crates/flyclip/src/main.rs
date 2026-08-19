@@ -108,6 +108,7 @@ fn main() -> anyhow::Result<()> {
         settings.clipboard_fallback,
         settings.hold_trigger,
         settings.hold_trigger_ms,
+        settings.app_rules.clone(),
     );
     if let Err(e) = capture::spawn(shared.clone(), app::deliver) {
         anyhow::bail!("could not start the capture thread: {e}");

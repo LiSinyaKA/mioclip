@@ -1864,6 +1864,7 @@ dependencies = [
  "anyhow",
  "criterion",
  "regex",
+ "serde",
  "thiserror 2.0.19",
  "tracing",
  "tracing-subscriber",

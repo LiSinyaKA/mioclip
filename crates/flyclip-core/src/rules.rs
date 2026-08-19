@@ -24,7 +24,106 @@ pub fn contains_ignore_case(list: &[String], value: &str) -> bool {
         .any(|item| item.trim().eq_ignore_ascii_case(v_clean))
 }
 
-/// Checks if a process executable name matches any excluded application rule.
+/// The capture strategy mode for a specific application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppCaptureMode {
+    /// Pure UIA / Non-invasive mode (No synthetic copy keys injected, deferred fallback).
+    /// Perfect for Excel, Word, PowerPoint and apps with native popups.
+    #[default]
+    PureUia,
+    /// Completely disabled / silent in this application.
+    Disabled,
+    /// Aggressive copy fallback (Sends Ctrl+C / Ctrl+Insert on selection for legacy apps).
+    Aggressive,
+}
+
+impl AppCaptureMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::PureUia => "pure_uia",
+            Self::Aggressive => "aggressive",
+        }
+    }
+}
+
+impl std::str::FromStr for AppCaptureMode {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s.trim().to_ascii_lowercase().as_str() {
+            "disabled" | "disable" | "exclude" | "excluded" => Self::Disabled,
+            "pure_uia" | "pureuia" | "deferred" | "no_keystroke" => Self::PureUia,
+            "aggressive" | "fallback" | "clipboard" => Self::Aggressive,
+            _ => Self::PureUia,
+        })
+    }
+}
+
+/// An application rule specifying a process matching pattern and its capture strategy.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AppRule {
+    pub pattern: String,
+    #[serde(default)]
+    pub mode: AppCaptureMode,
+}
+
+impl AppRule {
+    pub fn new(pattern: impl Into<String>, mode: AppCaptureMode) -> Self {
+        Self {
+            pattern: pattern.into(),
+            mode,
+        }
+    }
+
+    pub fn disabled(pattern: impl Into<String>) -> Self {
+        Self::new(pattern, AppCaptureMode::Disabled)
+    }
+
+    pub fn pure_uia(pattern: impl Into<String>) -> Self {
+        Self::new(pattern, AppCaptureMode::PureUia)
+    }
+
+    pub fn aggressive(pattern: impl Into<String>) -> Self {
+        Self::new(pattern, AppCaptureMode::Aggressive)
+    }
+}
+
+/// Match a process name against application rules and return the matching capture mode,
+/// or `None` if no rule matches.
+pub fn match_app_rule(process_name: &str, rules: &[AppRule]) -> Option<AppCaptureMode> {
+    if process_name.is_empty() || rules.is_empty() {
+        return None;
+    }
+
+    let proc_clean = process_name.trim();
+    let proc_stem = proc_clean.strip_suffix(".exe").unwrap_or(proc_clean);
+
+    for rule in rules {
+        let r = rule.pattern.trim();
+        if r.is_empty() {
+            continue;
+        }
+
+        let r_stem = r.strip_suffix(".exe").unwrap_or(r);
+
+        if r.contains('*') || r.contains('?') {
+            if glob_match(r, proc_clean) || glob_match(r, proc_stem) {
+                return Some(rule.mode);
+            }
+        } else if proc_clean.eq_ignore_ascii_case(r)
+            || proc_stem.eq_ignore_ascii_case(r_stem)
+            || proc_clean.eq_ignore_ascii_case(&format!("{r_stem}.exe"))
+        {
+            return Some(rule.mode);
+        }
+    }
+
+    None
+}
+
+/// Checks if a process executable name matches any disabled application rule.
 pub fn matches_excluded_app(process_name: &str, rules: &[String]) -> bool {
     if process_name.is_empty() || rules.is_empty() {
         return false;
@@ -818,5 +917,56 @@ mod tests {
             "flyclip-extensions/SKILL.md at main · flyclip-app/flyclip-extensions · GitHub - Google Chrome",
             &rules
         ));
+    }
+
+    #[test]
+    fn test_app_rule_modes() {
+        let rules = vec![
+            AppRule::pure_uia("excel.exe"),
+            AppRule::disabled("photoshop.exe"),
+            AppRule::aggressive("legacy_tool.exe"),
+            AppRule::disabled("*game*"),
+        ];
+
+        assert_eq!(
+            match_app_rule("EXCEL.EXE", &rules),
+            Some(AppCaptureMode::PureUia)
+        );
+        assert_eq!(
+            match_app_rule("excel", &rules),
+            Some(AppCaptureMode::PureUia)
+        );
+        assert_eq!(
+            match_app_rule("photoshop", &rules),
+            Some(AppCaptureMode::Disabled)
+        );
+        assert_eq!(
+            match_app_rule("my_3d_game_engine.exe", &rules),
+            Some(AppCaptureMode::Disabled)
+        );
+        assert_eq!(
+            match_app_rule("legacy_tool", &rules),
+            Some(AppCaptureMode::Aggressive)
+        );
+        assert_eq!(match_app_rule("chrome.exe", &rules), None);
+
+        // FromStr parsing and fallback
+        assert_eq!(
+            "disabled".parse::<AppCaptureMode>().unwrap(),
+            AppCaptureMode::Disabled
+        );
+        assert_eq!(
+            "pure_uia".parse::<AppCaptureMode>().unwrap(),
+            AppCaptureMode::PureUia
+        );
+        assert_eq!(
+            "aggressive".parse::<AppCaptureMode>().unwrap(),
+            AppCaptureMode::Aggressive
+        );
+        assert_eq!(
+            "unknown_or_typo".parse::<AppCaptureMode>().unwrap(),
+            AppCaptureMode::PureUia
+        );
+        assert_eq!(AppCaptureMode::default(), AppCaptureMode::PureUia);
     }
 }

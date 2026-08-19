@@ -14,16 +14,48 @@
 //! This layer has to exist regardless of UI toolkit.
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_NCRENDERING_POLICY, DwmSetWindowAttribute,
 };
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST,
-    IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    IsWindowVisible, MA_NOACTIVATE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, WINDOW_EX_STYLE, WINDOWPOS,
+    WM_ACTIVATE, WM_MOUSEACTIVATE, WM_WINDOWPOSCHANGING, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST,
 };
+
+/// Subclass procedure intercepting WM_MOUSEACTIVATE, WM_WINDOWPOSCHANGING and
+/// WM_ACTIVATE so that resizing (via GPUI or Win32), clicking or hovering over
+/// the floating bar NEVER activates the window or steals focus from target apps.
+unsafe extern "system" fn bar_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _uid_subclass: usize,
+    _ref_data: usize,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_WINDOWPOSCHANGING => {
+            let wp = lparam.0 as *mut WINDOWPOS;
+            if !wp.is_null() {
+                unsafe {
+                    (*wp).flags |= SWP_NOACTIVATE;
+                }
+            }
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+        // Deliberately swallow WM_ACTIVATE: floating bar takes no keyboard/IME input,
+        // and bypassing default activation prevents internal bookkeeping from triggering
+        // focus loss in foreground host applications (e.g. Office / IDE editors).
+        WM_ACTIVATE => LRESULT(0),
+        _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+    }
+}
 
 /// Extract the native handle from a GPUI window.
 pub fn hwnd_of(window: &gpui::Window) -> Option<HWND> {
@@ -49,15 +81,14 @@ pub fn hwnd_of(window: &gpui::Window) -> Option<HWND> {
 /// * `WS_EX_TOOLWINDOW` — keeps it out of Alt-Tab and the taskbar.
 /// * `WS_EX_TOPMOST` — above ordinary windows, since it must overlay whatever
 ///   the user is reading.
-///
-/// Must be paired with a `MA_NOACTIVATE` response to `WM_MOUSEACTIVATE` for
-/// clicks to be fully inert; that part still needs subclassing.
+/// * `MA_NOACTIVATE` — intercepted in window subclassing so clicks never take focus.
 pub fn make_non_activating(hwnd: HWND) {
     let current = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
     let wanted = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST).0 as isize;
     unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, current | wanted) };
     suppress_border(hwnd);
     suppress_shadow(hwnd);
+    let _ = unsafe { SetWindowSubclass(hwnd, Some(bar_subclass_proc), 1, 0) };
 }
 
 /// Stop DWM drawing its own non-client rendering around the window.
@@ -107,30 +138,34 @@ pub fn ex_style(hwnd: HWND) -> WINDOW_EX_STYLE {
     WINDOW_EX_STYLE(unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32)
 }
 
-/// Show a window without giving it focus, and pin it above the rest.
-pub fn show_without_activating(hwnd: HWND) {
-    let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
-    // Re-asserted on every show: another topmost window appearing later would
-    // otherwise sit above the bar.
+/// Show a window without giving it focus, positioning and sizing it atomically.
+pub fn show_without_activating(hwnd: HWND, x: i32, y: i32, w: i32, h: i32) {
     let _ = unsafe {
         SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            x,
+            y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
         )
     };
 }
 
-/// Hide a window at the Win32 level.
-///
-/// Deliberately not a GPUI close: that destroys the window and everything
-/// attached to it. The bar lives once and is only ever hidden here.
+/// Hide a window at the Win32 level without stealing focus or resetting Z-order.
 pub fn hide_native(hwnd: HWND) {
-    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+        )
+    };
 }
 
 /// Park a window far outside any monitor.

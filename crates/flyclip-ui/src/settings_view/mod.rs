@@ -55,7 +55,7 @@ pub struct SettingsView {
     pub showing_description_index: Option<usize>,
     pub update_dialog: Option<UpdateDialogState>,
     pub update_checking: bool,
-    pub excluded_apps: Vec<String>,
+    pub app_rules: Vec<flyclip_core::AppRule>,
     pub excluded_urls: Vec<String>,
     pub running_apps: Vec<RunningAppInfo>,
     pub app_picker_open: bool,
@@ -84,6 +84,8 @@ pub struct SettingsView {
     pub(crate) on_add_separator: Callback,
     pub(crate) on_add_excluded_app: Box<dyn Fn(String, &mut App) + 'static>,
     pub(crate) on_remove_excluded_app: Box<dyn Fn(usize, &mut App) + 'static>,
+    pub(crate) on_set_app_rule_mode:
+        Box<dyn Fn(usize, flyclip_core::AppCaptureMode, &mut App) + 'static>,
     pub(crate) on_add_excluded_url: Box<dyn Fn(String, &mut App) + 'static>,
     pub(crate) on_remove_excluded_url: Box<dyn Fn(usize, &mut App) + 'static>,
     pub(crate) on_browse_exe_app: Box<dyn Fn(&mut App) + 'static>,
@@ -148,7 +150,7 @@ impl SettingsView {
         Self {
             version: version.into(),
             auto_trigger: true,
-            clipboard_fallback: true,
+            clipboard_fallback: false,
             hold_trigger: true,
             start_with_windows: false,
             clipboard_stood_down: false,
@@ -168,7 +170,7 @@ impl SettingsView {
             app_input,
             url_input,
             app_picker_search,
-            excluded_apps: Vec::new(),
+            app_rules: Vec::new(),
             excluded_urls: Vec::new(),
             running_apps: Vec::new(),
             app_picker_open: false,
@@ -205,6 +207,7 @@ impl SettingsView {
             on_add_separator: callbacks.add_separator,
             on_add_excluded_app: callbacks.add_excluded_app,
             on_remove_excluded_app: callbacks.remove_excluded_app,
+            on_set_app_rule_mode: callbacks.set_app_rule_mode,
             on_add_excluded_url: callbacks.add_excluded_url,
             on_remove_excluded_url: callbacks.remove_excluded_url,
             on_browse_exe_app: callbacks.browse_exe_app,
@@ -320,9 +323,16 @@ impl SettingsView {
         self.on_set_extension_icon = callback;
     }
 
-    /// Checks if a process name is already present in excluded_apps.
+    /// Checks if a process name is already present in app_rules.
     pub fn is_app_excluded(&self, process_name: &str) -> bool {
-        flyclip_core::contains_ignore_case(&self.excluded_apps, process_name)
+        self.app_rules.iter().any(|r| {
+            let p = r.pattern.trim();
+            let proc_clean = process_name.trim();
+            p.eq_ignore_ascii_case(proc_clean)
+                || p.strip_suffix(".exe")
+                    .unwrap_or(p)
+                    .eq_ignore_ascii_case(proc_clean.strip_suffix(".exe").unwrap_or(proc_clean))
+        })
     }
 
     pub fn prune_option_inputs(&mut self, active_ext_ids: &[String]) {
@@ -348,7 +358,7 @@ impl SettingsView {
         ];
 
         let enabled_ext_count = self.extensions.iter().filter(|e| e.enabled).count();
-        let rules_count = self.excluded_apps.len() + self.excluded_urls.len();
+        let rules_count = self.app_rules.len() + self.excluded_urls.len();
 
         let mut nav = div().flex().flex_col().gap(px(4.0));
         for (page, label, icon) in tabs {

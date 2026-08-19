@@ -198,7 +198,7 @@ impl Selection {
     ///
     /// A [deferred](Self::deferred) selection or a [hold](Self::is_hold) is *not* empty.
     pub fn is_empty(&self) -> bool {
-        if self.is_hold() {
+        if self.is_hold() || self.can_paste() {
             return false;
         }
         !self.deferred && self.text.trim().is_empty()
@@ -545,5 +545,26 @@ mod tests {
         };
         assert!(editable_hold.can_paste());
         assert!(!editable_hold.can_cut());
+
+        // Empty selection in editable input field (e.g. double click on empty insertion point):
+        // can_paste is true, and is_empty() must be false so the Paste button can be shown
+        let empty_editable = Selection {
+            text: String::new(),
+            is_editable: true,
+            trigger_kind: Some(crate::hook::gesture::TriggerKind::DoubleClick),
+            ..Default::default()
+        };
+        assert!(empty_editable.can_paste());
+        assert!(!empty_editable.is_empty());
+
+        // Empty selection in non-editable area: is_empty() is true
+        let empty_non_editable = Selection {
+            text: String::new(),
+            is_editable: false,
+            trigger_kind: Some(crate::hook::gesture::TriggerKind::DoubleClick),
+            ..Default::default()
+        };
+        assert!(!empty_non_editable.can_paste());
+        assert!(empty_non_editable.is_empty());
     }
 }

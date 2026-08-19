@@ -25,16 +25,26 @@ impl SettingsView {
             .cloned()
             .collect();
 
-        // Sort: unexcluded apps first, then alphabetically by process name
-        let excluded_set: std::collections::HashSet<String> = self
-            .excluded_apps
+        // Sort: unconfigured apps first, then alphabetically by process name
+        let configured_set: std::collections::HashSet<String> = self
+            .app_rules
             .iter()
-            .map(|s| s.to_ascii_lowercase())
+            .map(|r| r.pattern.to_ascii_lowercase())
             .collect();
 
         filtered.sort_by(|a, b| {
-            let a_ex = excluded_set.contains(&a.process_name_lower);
-            let b_ex = excluded_set.contains(&b.process_name_lower);
+            let a_ex = configured_set.contains(&a.process_name_lower)
+                || configured_set.contains(
+                    a.process_name_lower
+                        .strip_suffix(".exe")
+                        .unwrap_or(&a.process_name_lower),
+                );
+            let b_ex = configured_set.contains(&b.process_name_lower)
+                || configured_set.contains(
+                    b.process_name_lower
+                        .strip_suffix(".exe")
+                        .unwrap_or(&b.process_name_lower),
+                );
             match (a_ex, b_ex) {
                 (false, true) => std::cmp::Ordering::Less,
                 (true, false) => std::cmp::Ordering::Greater,

@@ -18,6 +18,7 @@ pub struct Engine {
     uia: Option<uia::UiaCapture>,
     clipboard: clipboard::ClipboardTier,
     clipboard_enabled: bool,
+    app_rules: Vec<crate::rules::AppRule>,
 }
 
 impl Engine {
@@ -39,7 +40,8 @@ impl Engine {
         Self {
             uia,
             clipboard: clipboard::ClipboardTier::default(),
-            clipboard_enabled: true,
+            clipboard_enabled: false,
+            app_rules: Vec::new(),
         }
     }
 
@@ -50,6 +52,11 @@ impl Engine {
     /// touched.
     pub fn set_clipboard_enabled(&mut self, enabled: bool) {
         self.clipboard_enabled = enabled;
+    }
+
+    /// Set application capture strategy rules.
+    pub fn set_app_rules(&mut self, rules: Vec<crate::rules::AppRule>) {
+        self.app_rules = rules;
     }
 
     /// Capture the selection a completed gesture just produced.
@@ -63,6 +70,15 @@ impl Engine {
         // rooted at.
         let hwnd = win::foreground_window()?;
         let process = win::process_name(hwnd).unwrap_or_default();
+
+        let app_mode = crate::rules::match_app_rule(&process, &self.app_rules);
+
+        // 1. If this app is configured as Disabled and not triggered by user hotkey,
+        // exit immediately in 0ms without performing UIA or clipboard operations.
+        if app_mode == Some(crate::rules::AppCaptureMode::Disabled) && !triggered_by_user {
+            tracing::info!(process = %process, "selection suppressed by disabled app rule");
+            return None;
+        }
 
         // Fast path for Hold gestures: there is no selected text to extract.
         // Bypassing full UIA text selection search cuts latency from 200ms+ to < 0.2ms.
@@ -129,7 +145,17 @@ impl Engine {
             .outcome
             .as_ref()
             .map(|o| o.is_editable)
-            .unwrap_or_else(|| win::is_window_editable(hwnd, &process));
+            .unwrap_or_else(|| {
+                win::is_cursor_ibeam(trigger.down_cursor)
+                    || win::is_cursor_ibeam(trigger.up_cursor)
+                    || win::is_window_editable(hwnd, &process)
+                    || win::is_point_window_editable(trigger.mouse_end, &process)
+                    || self
+                        .uia
+                        .as_ref()
+                        .map(|u| u.is_point_editable(trigger.mouse_end))
+                        .unwrap_or(false)
+            });
 
         let base = Selection {
             mouse_start: trigger.mouse_start,
@@ -178,33 +204,69 @@ impl Engine {
             "UIA yielded no selection; falling through"
         );
 
-        // TODO: MSAA path belongs here, between UIA and the clipboard.
-        //
-        // Do not put diagnostics here either. Walking the tree to report what
-        // an app exposes cost 60 elements' worth of cross-process COM calls on
-        // this thread, and against an app already slow to answer UIA that was
-        // enough to stall capture entirely — no bar at all, rather than a late
-        // one. `examples/a11yprobe.rs` asks the same questions out of process,
-        // where the cost lands on nothing that matters.
-
-        if !self.clipboard_enabled {
+        // When UIA yielded no text selection:
+        // 1. DoubleClick without text selection:
+        //    - In an editable area => Offer Paste-only bar (PopClip standard empty insertion point behavior).
+        //    - Non-editable area => Decline completely (0 popup).
+        if trigger.kind == crate::hook::gesture::TriggerKind::DoubleClick {
+            if is_editable {
+                tracing::debug!(
+                    process = %process,
+                    "double click in editable area with no selection; offering paste"
+                );
+                return Some(Selection {
+                    text: String::new(),
+                    deferred: false,
+                    method: CaptureMethod::UiAutomation,
+                    pos_level: trigger.fallback_pos_level,
+                    is_editable: true,
+                    ..base
+                });
+            }
+            tracing::debug!("double click yielded no selection on non-editable control; declined");
             return None;
         }
-        if !self.clipboard.should_attempt(
-            trigger,
-            &process,
-            attempt.control_type,
-            triggered_by_user,
-        ) {
-            tracing::debug!("clipboard tier declined for {process}");
-            return None;
+
+        // 2. Drag / ShiftClick selection gestures:
+        // Determine whether this application permits synthetic copy key injection:
+        // - AppCaptureMode::PureUia => Strictly prohibited (always non-invasive deferred)
+        // - AppCaptureMode::Aggressive => Allowed
+        // - None (unconfigured app) => Respects global clipboard_fallback setting and cursor heuristics
+        let allow_synthetic_keys = match app_mode {
+            Some(crate::rules::AppCaptureMode::PureUia) => false,
+            Some(crate::rules::AppCaptureMode::Aggressive) => true,
+            _ => {
+                self.clipboard_enabled
+                    && self.clipboard.should_attempt(
+                        trigger,
+                        &process,
+                        attempt.control_type,
+                        triggered_by_user,
+                    )
+            }
+        };
+
+        if !allow_synthetic_keys {
+            // When automatic clipboard key simulation is disabled or declined
+            // (e.g. PureUia mode, or clipboard fallback disabled), fall back to
+            // Deferred Selection on drag gestures:
+            tracing::debug!(
+                process = %process,
+                "UIA yielded no selection, using non-invasive deferred capture"
+            );
+            return Some(Selection {
+                text: String::new(),
+                deferred: true,
+                method: CaptureMethod::Clipboard,
+                pos_level: trigger.fallback_pos_level,
+                ..base
+            });
         }
 
         // Fetch selected text via clipboard fallback (with snapshot & restore)
-        if let Some(text) = self.clipboard.fetch_on_demand(&process) {
-            if text.trim().is_empty() {
-                return None;
-            }
+        if let Some(text) = self.clipboard.fetch_on_demand(&process)
+            && !text.trim().is_empty()
+        {
             tracing::debug!(
                 process = %process,
                 chars = text.chars().count(),
@@ -215,6 +277,17 @@ impl Engine {
                 deferred: false,
                 method: CaptureMethod::Clipboard,
                 pos_level: trigger.fallback_pos_level,
+                ..base
+            });
+        }
+
+        if is_editable {
+            return Some(Selection {
+                text: String::new(),
+                deferred: false,
+                method: CaptureMethod::Clipboard,
+                pos_level: trigger.fallback_pos_level,
+                is_editable: true,
                 ..base
             });
         }

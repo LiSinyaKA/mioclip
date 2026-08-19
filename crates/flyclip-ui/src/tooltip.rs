@@ -12,9 +12,6 @@ use gpui::{
     point, prelude::*, px, size,
 };
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE, SetWindowPos,
-};
 
 use crate::bar::monitor_near;
 use crate::win;
@@ -138,18 +135,7 @@ impl Tooltip {
             view.set_text(text, cx);
             window.resize(gpui::size(px(logical_w), px(TIP_H)));
         });
-        let _ = unsafe {
-            SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                x,
-                y,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOACTIVATE,
-            )
-        };
-        win::show_without_activating(self.hwnd);
+        win::show_without_activating(self.hwnd, x, y, w, h);
     }
 
     pub fn hide(&self) {

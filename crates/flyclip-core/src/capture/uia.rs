@@ -13,7 +13,6 @@ use std::ptr;
 
 use uiautomation::controls::ControlType;
 use uiautomation::patterns::{UITextPattern, UITextRange};
-use uiautomation::types::TextUnit;
 use uiautomation::{UIAutomation, UIElement};
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{
@@ -425,17 +424,6 @@ fn try_text_pattern(element: &UIElement, allow_document_fallback: bool) -> Range
     let active = is_selection_active(&doc);
     tracing::debug!(active, "document range selection-active attribute");
     if active {
-        let editable = get_editable();
-        match range_to_outcome(&doc, editable) {
-            RangeRead::Located(outcome) => return RangeRead::Located(outcome),
-            RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
-            _ => {}
-        }
-    }
-
-    // Some controls only report an active selection once the range has been
-    // widened to the whole document, so retry after expanding.
-    if doc.expand_to_enclosing_unit(TextUnit::Document).is_ok() && is_selection_active(&doc) {
         let editable = get_editable();
         match range_to_outcome(&doc, editable) {
             RangeRead::Located(outcome) => return RangeRead::Located(outcome),
