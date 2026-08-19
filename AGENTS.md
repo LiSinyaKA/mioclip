@@ -30,6 +30,8 @@
   - PopClip 兼容模型、Extension Manifest 字段、脚本与选项定义。
 - 🚫 **应用与网址排除规则系统**：[`docs/RULES.md`](file:///D:/program/my/flyclip/docs/RULES.md)
   - 进程通配符、多层级 URL 规则（`!` 白名单、`*`、`regex:`）、600ms TTL LRU 缓存。
+- 🎯 **选区捕获与弹出机制设计**：[`docs/POPUP_LOGIC.md`](file:///D:/program/my/flyclip/docs/POPUP_LOGIC.md)
+  - 鼠标手势状态机、UIA 四阶抓词流水线、智能可编辑性探测、避让与翻转布局算法。
 - 📋 **产品需求与行为定义**：[`docs/REQUIREMENTS.md`](file:///D:/program/my/flyclip/docs/REQUIREMENTS.md)
 - 🗺️ **功能路线图**：[`docs/ROADMAP.md`](file:///D:/program/my/flyclip/docs/ROADMAP.md)
 

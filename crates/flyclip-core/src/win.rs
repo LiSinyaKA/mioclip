@@ -151,6 +151,86 @@ pub fn window_title(hwnd: HWND) -> String {
     }
 }
 
+/// Checks if a window or control is likely editable (supports Paste / Cut).
+pub fn is_window_editable(hwnd: HWND, process: &str) -> bool {
+    let proc_lower = process.to_ascii_lowercase();
+    let stem = proc_lower.strip_suffix(".exe").unwrap_or(&proc_lower);
+
+    // Known text editor / IDE processes where selections are in editable documents
+    const EDITABLE_PROCS: &[&str] = &[
+        "notepad",
+        "notepad++",
+        "code",
+        "devenv",
+        "clion",
+        "idea64",
+        "pycharm64",
+        "webstorm64",
+        "sublime_text",
+        "wordpad",
+        "winword",
+        "excel",
+        "powerpnt",
+        "typora",
+        "obsidian",
+        "cursor",
+        "zed",
+        "neovide",
+        "windowsterminal",
+    ];
+    if EDITABLE_PROCS.contains(&stem) {
+        return true;
+    }
+
+    // Web browsers default to read-only at the top-level window level; fine-grained
+    // in-page input box editability must be determined via UIA element inspection.
+    if is_browser_process(process) {
+        return false;
+    }
+
+    // Check Win32 focus window class
+    let mut thread_info = windows::Win32::UI::WindowsAndMessaging::GUITHREADINFO {
+        cbSize: std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::GUITHREADINFO>()
+            as u32,
+        ..Default::default()
+    };
+    let target_hwnd = if unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetGUIThreadInfo(0, &mut thread_info)
+    }
+    .is_ok()
+        && !thread_info.hwndFocus.is_invalid()
+    {
+        thread_info.hwndFocus
+    } else {
+        hwnd
+    };
+
+    let mut class_buf = [0u16; 256];
+    let len = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetClassNameW(target_hwnd, &mut class_buf)
+    };
+    if len > 0 {
+        let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
+        let class_lower = class_name.to_ascii_lowercase();
+        if class_lower == "edit"
+            || class_lower.starts_with("richedit")
+            || class_lower.contains("scintilla")
+            || class_lower.contains("editor")
+        {
+            let style = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(
+                    target_hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+                )
+            } as u32;
+            const ES_READONLY: u32 = 0x0800;
+            return (style & ES_READONLY) == 0;
+        }
+    }
+
+    false
+}
+
 pub const SYSTEM_PROCESSES: &[&str] = &[
     "",
     "[system process]",
@@ -495,24 +575,40 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
     fn clean_url_candidate(val: &str) -> Option<String> {
         let v = val
             .trim()
-            .trim_matches(['"', '\'', '<', '>', '(', ')', '[', ']']);
+            .trim_matches(['"', '\'', '<', '>', '(', ')', '[', ']', '`']);
         if v.is_empty() {
             return None;
         }
         if v.starts_with("http://") || v.starts_with("https://") || v.starts_with("file:///") {
             return Some(v.to_string());
         }
+        if v.starts_with("about:")
+            || v.starts_with("chrome://")
+            || v.starts_with("edge://")
+            || v.starts_with("brave://")
+        {
+            return Some(v.to_string());
+        }
         let host_part = v.split(['/', ':', '?', '#']).next().unwrap_or(v);
         if host_part == "localhost" || host_part == "127.0.0.1" {
             return Some(format!("http://{v}"));
         }
-        // Validate domain format (reject pure numbers like "1.2.3", require alphabetical host chars)
+        // Validate domain format with IANA TLD & File extension disambiguation
         if host_part.contains('.')
             && !v.contains(' ')
             && !host_part.chars().all(|c| c.is_ascii_digit() || c == '.')
             && host_part.chars().any(|c| c.is_ascii_alphabetic())
         {
-            return Some(format!("https://{v}"));
+            let labels: Vec<&str> = host_part.split('.').collect();
+            if let Some(&last_label) = labels.last() {
+                let tld = last_label.to_ascii_lowercase();
+                if crate::tld::is_iana_tld(&tld) {
+                    let has_path = v.contains('/') || v.contains('?') || v.contains('#');
+                    if !crate::tld::is_file_or_code_extension(&tld) || has_path {
+                        return Some(format!("https://{v}"));
+                    }
+                }
+            }
         }
         None
     }
@@ -530,7 +626,37 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
         None
     }
 
+    fn is_address_bar_element(ele: &uiautomation::UIElement) -> bool {
+        if let Ok(id) = ele.get_automation_id() {
+            let id_lower = id.to_ascii_lowercase();
+            if id_lower == "addresseditbox"
+                || id_lower == "urlbar-input"
+                || id_lower == "view_1020"
+                || id_lower.contains("omnibox")
+                || id_lower.contains("address")
+                || id_lower.contains("urlbar")
+            {
+                return true;
+            }
+        }
+        if let Ok(name) = ele.get_name() {
+            let name_lower = name.to_ascii_lowercase();
+            if name_lower.contains("address and search")
+                || name_lower.contains("地址和搜索")
+                || name_lower.contains("地址与搜索")
+                || name_lower.contains("地址栏")
+                || name_lower.contains("search or enter address")
+                || name_lower.contains("输入网址")
+                || name_lower.contains("address bar")
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     fn extract_url_from_element(ele: &uiautomation::UIElement) -> Option<String> {
+        // 1. Check Value properties (where address bar URLs are stored)
         if let Ok(url_variant) = ele.get_property_value(uiautomation::types::UIProperty::ValueValue)
             && let Ok(url) = url_variant.get_string()
             && let Some(clean) = extract_url_from_text(&url)
@@ -544,31 +670,13 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
             return Some(clean);
         }
         if let Ok(legacy) = ele.get_pattern::<uiautomation::patterns::UILegacyIAccessiblePattern>()
-        {
-            if let Ok(val) = legacy.get_value()
-                && let Some(clean) = extract_url_from_text(&val)
-            {
-                return Some(clean);
-            }
-            if let Ok(name) = legacy.get_name()
-                && let Some(clean) = extract_url_from_text(&name)
-            {
-                return Some(clean);
-            }
-            if let Ok(desc) = legacy.get_description()
-                && let Some(clean) = extract_url_from_text(&desc)
-            {
-                return Some(clean);
-            }
-        }
-        if let Ok(url_variant) =
-            ele.get_property_value(uiautomation::types::UIProperty::LegacyIAccessibleValue)
-            && let Ok(url) = url_variant.get_string()
-            && let Some(clean) = extract_url_from_text(&url)
+            && let Ok(val) = legacy.get_value()
+            && let Some(clean) = extract_url_from_text(&val)
         {
             return Some(clean);
         }
-        if let Ok(url_variant) = ele.get_property_value(uiautomation::types::UIProperty::HelpText)
+        if let Ok(url_variant) =
+            ele.get_property_value(uiautomation::types::UIProperty::LegacyIAccessibleValue)
             && let Ok(url) = url_variant.get_string()
             && let Some(clean) = extract_url_from_text(&url)
         {
@@ -581,16 +689,45 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
         {
             return Some(clean);
         }
-        if let Ok(name) = ele.get_name()
-            && let Some(clean) = extract_url_from_text(&name)
-        {
-            return Some(clean);
+
+        // 2. Only check Name/HelpText if the element is explicitly identified as an Address Bar
+        if is_address_bar_element(ele) {
+            if let Ok(name) = ele.get_name()
+                && let Some(clean) = extract_url_from_text(&name)
+            {
+                return Some(clean);
+            }
+            if let Ok(url_variant) =
+                ele.get_property_value(uiautomation::types::UIProperty::HelpText)
+                && let Ok(url) = url_variant.get_string()
+                && let Some(clean) = extract_url_from_text(&url)
+            {
+                return Some(clean);
+            }
         }
+
         None
     }
 
-    // Fast path 0: Check the currently focused element (the webpage or selection control)
-    // and walk up its ancestor chain to find the Document or Address bar!
+    // Fast path 0: Check known Address Bar AutomationIds directly (Edge, Firefox, Chrome)
+    const ADDRESS_BAR_IDS: &[&str] = &[
+        "addressEditBox", // Microsoft Edge
+        "urlbar-input",   // Mozilla Firefox
+        "view_1020",      // Google Chrome Omnibox
+    ];
+    for &auto_id in ADDRESS_BAR_IDS {
+        if let Ok(cond) = uia.create_property_condition(
+            uiautomation::types::UIProperty::AutomationId,
+            auto_id.into(),
+            None,
+        ) && let Ok(ele) = root.find_first(uiautomation::types::TreeScope::Descendants, &cond)
+            && let Some(url) = extract_url_from_element(&ele)
+        {
+            return Some(url);
+        }
+    }
+
+    // Path 1: Check focused element ancestor chain if user is currently interacting with the address bar
     if let Ok(focused) = uia.get_focused_element() {
         if let Some(url) = extract_url_from_element(&focused) {
             return Some(url);
@@ -600,7 +737,7 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
             .or_else(|_| uia.get_raw_view_walker());
         if let Ok(w) = walker {
             let mut current = focused;
-            for _ in 0..12 {
+            for _ in 0..8 {
                 if let Ok(parent) = w.get_parent(&current) {
                     if let Some(url) = extract_url_from_element(&parent) {
                         return Some(url);
@@ -613,13 +750,10 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
         }
     }
 
-    // Check interactive controls: Edit, ComboBox, Document, Custom, Pane
+    // Path 2: Check interactive Edit / ComboBox controls (where Address Bar resides in Chromium/Gecko)
     let control_types = [
         uiautomation::controls::ControlType::Edit,
         uiautomation::controls::ControlType::ComboBox,
-        uiautomation::controls::ControlType::Document,
-        uiautomation::controls::ControlType::Custom,
-        uiautomation::controls::ControlType::Pane,
     ];
 
     for ct in control_types {
@@ -629,12 +763,32 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
             None,
         ) && let Ok(elements) = root.find_all(uiautomation::types::TreeScope::Descendants, &cond)
         {
-            for ele in elements {
-                if let Some(url) = extract_url_from_element(&ele) {
-                    return Some(url);
+            let mut fallback_url = None;
+            for ele in &elements {
+                if let Some(url) = extract_url_from_element(ele) {
+                    if is_address_bar_element(ele) {
+                        return Some(url);
+                    }
+                    if fallback_url.is_none() {
+                        fallback_url = Some(url);
+                    }
                 }
             }
+            if let Some(url) = fallback_url {
+                return Some(url);
+            }
         }
+    }
+
+    // Path 3: Document ControlType fallback (for WebView2 / Electron)
+    if let Ok(cond) = uia.create_property_condition(
+        uiautomation::types::UIProperty::ControlType,
+        (uiautomation::controls::ControlType::Document as i32).into(),
+        None,
+    ) && let Ok(ele) = root.find_first(uiautomation::types::TreeScope::Descendants, &cond)
+        && let Some(url) = extract_url_from_element(&ele)
+    {
+        return Some(url);
     }
 
     None

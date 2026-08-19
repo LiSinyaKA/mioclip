@@ -174,12 +174,24 @@ pub struct Selection {
     pub hwnd: isize,
     /// The gesture kind that provoked this selection, if known.
     pub trigger_kind: Option<crate::hook::gesture::TriggerKind>,
+    /// Whether the selection occurred in an editable control (e.g. input box, text editor).
+    pub is_editable: bool,
 }
 
 impl Selection {
     /// Whether this selection was triggered by a mouse-hold gesture.
     pub fn is_hold(&self) -> bool {
         self.trigger_kind == Some(crate::hook::gesture::TriggerKind::Hold)
+    }
+
+    /// Whether the target selection supports pasting (editable control or hold gesture).
+    pub fn can_paste(&self) -> bool {
+        self.is_hold() || self.is_editable
+    }
+
+    /// Whether the target selection supports cutting (must be editable and not hold).
+    pub fn can_cut(&self) -> bool {
+        self.is_editable && !self.is_hold()
     }
 
     /// Whether there is nothing here worth showing a bar for.
@@ -492,5 +504,46 @@ mod tests {
         };
         assert!(s.is_hold());
         assert!(!s.is_empty());
+    }
+
+    #[test]
+    fn test_selection_can_paste_and_can_cut() {
+        // Read-only webpage selection: can_paste and can_cut must be false
+        let readonly_sel = Selection {
+            text: "read only text from github or wikipedia".into(),
+            is_editable: false,
+            ..Default::default()
+        };
+        assert!(!readonly_sel.can_paste());
+        assert!(!readonly_sel.can_cut());
+
+        // Editable input field selection: can_paste and can_cut must be true
+        let editable_sel = Selection {
+            text: "editable text in input or editor".into(),
+            is_editable: true,
+            ..Default::default()
+        };
+        assert!(editable_sel.can_paste());
+        assert!(editable_sel.can_cut());
+
+        // Hold gesture: can_paste must be true, can_cut false (since nothing selected to cut)
+        let hold_sel = Selection {
+            text: String::new(),
+            is_editable: false,
+            trigger_kind: Some(crate::hook::gesture::TriggerKind::Hold),
+            ..Default::default()
+        };
+        assert!(hold_sel.can_paste());
+        assert!(!hold_sel.can_cut());
+
+        // Editable input field Hold gesture: can_paste must be true, can_cut false
+        let editable_hold = Selection {
+            text: String::new(),
+            is_editable: true,
+            trigger_kind: Some(crate::hook::gesture::TriggerKind::Hold),
+            ..Default::default()
+        };
+        assert!(editable_hold.can_paste());
+        assert!(!editable_hold.can_cut());
     }
 }

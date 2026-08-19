@@ -1,4 +1,5 @@
 pub mod rules;
+pub mod tld;
 pub mod types;
 
 #[cfg(windows)]

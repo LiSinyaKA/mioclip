@@ -796,4 +796,27 @@ mod tests {
             "Plain Title Without Separator"
         );
     }
+
+    #[test]
+    fn test_github_blob_url_exclusion_with_wildcard_rule() {
+        let rules = vec!["*.github.com".to_string()];
+        let blob_url = "https://github.com/flyclip-app/flyclip-extensions/blob/main/SKILL.md";
+
+        // Direct URL check
+        assert!(is_url_excluded(blob_url, &rules));
+
+        // Browser page with detected URL
+        assert!(is_browser_page_excluded(
+            Some(blob_url),
+            "flyclip-extensions/SKILL.md at main · flyclip-app/flyclip-extensions - Google Chrome",
+            &rules
+        ));
+
+        // Browser page with window title containing GitHub brand
+        assert!(is_browser_page_excluded(
+            None,
+            "flyclip-extensions/SKILL.md at main · flyclip-app/flyclip-extensions · GitHub - Google Chrome",
+            &rules
+        ));
+    }
 }

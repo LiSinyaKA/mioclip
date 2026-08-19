@@ -64,20 +64,27 @@ impl Engine {
         let hwnd = win::foreground_window()?;
         let process = win::process_name(hwnd).unwrap_or_default();
 
+        let attempt = match &self.uia {
+            // Where the gesture ended, so the tree can be searched from the
+            // control the user was actually pointing at.
+            Some(uia) => uia.capture(trigger.mouse_end),
+            None => uia::UiaAttempt::default(),
+        };
+
+        let is_editable = attempt
+            .outcome
+            .as_ref()
+            .map(|o| o.is_editable)
+            .unwrap_or_else(|| win::is_window_editable(hwnd, &process));
+
         let base = Selection {
             mouse_start: trigger.mouse_start,
             mouse_end: trigger.mouse_end,
             process: process.clone(),
             hwnd: hwnd.0 as isize,
             trigger_kind: Some(trigger.kind),
+            is_editable,
             ..Default::default()
-        };
-
-        let attempt = match &self.uia {
-            // Where the gesture ended, so the tree can be searched from the
-            // control the user was actually pointing at.
-            Some(uia) => uia.capture(trigger.mouse_end),
-            None => uia::UiaAttempt::default(),
         };
 
         if let Some(outcome) = attempt.outcome {
@@ -115,11 +122,30 @@ impl Engine {
         // text selection to copy from the clipboard; this is a caret / hold on
         // an input field where paste-style actions apply.
         if trigger.kind == crate::hook::gesture::TriggerKind::Hold {
+            let point_editable = self
+                .uia
+                .as_ref()
+                .map(|u| u.is_point_editable(trigger.mouse_end))
+                .unwrap_or(false);
+
+            let is_editable = point_editable || is_editable;
+
+            if !is_editable {
+                tracing::debug!(
+                    process = %process,
+                    x = trigger.mouse_end.x,
+                    y = trigger.mouse_end.y,
+                    "Hold gesture on non-editable area; silently ignoring"
+                );
+                return None;
+            }
+
             return Some(Selection {
                 text: String::new(),
                 deferred: false,
                 method: CaptureMethod::UiAutomation,
                 pos_level: trigger.fallback_pos_level,
+                is_editable,
                 ..base
             });
         }

@@ -132,6 +132,8 @@ impl AppFrame {
             );
         }
         let context = Context {
+            can_cut: selection.can_cut(),
+            can_paste: selection.can_paste(),
             options: &self.options,
             ..Context::default()
         };
@@ -157,6 +159,8 @@ impl AppFrame {
                             full_text: String::new(),
                             process: selection.process.clone(),
                             deferred: Some(selection.process.clone()),
+                            can_paste: selection.can_paste(),
+                            can_cut: selection.can_cut(),
                         }),
                     ));
                 }
@@ -181,6 +185,8 @@ impl AppFrame {
                             full_text: selection.text.clone(),
                             process: selection.process.clone(),
                             deferred: None,
+                            can_paste: selection.can_paste(),
+                            can_cut: selection.can_cut(),
                         }),
                     ));
                 }
@@ -253,6 +259,8 @@ impl AppFrame {
                 full_text: button.full_text.clone(),
                 deferred: button.deferred.clone(),
                 process: button.process.clone(),
+                can_paste: button.can_paste,
+                can_cut: button.can_cut,
             }
         };
 

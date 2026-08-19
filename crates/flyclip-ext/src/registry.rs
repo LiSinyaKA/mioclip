@@ -292,10 +292,10 @@ pub fn inspect_package(path: &Path) -> Result<(String, Option<String>), String> 
             if entry.read_to_end(&mut content).is_ok() {
                 let text = String::from_utf8_lossy(&content);
                 let source = format!("{}/{}", path.display(), cfg_name);
-                if let Ok(loaded) = config::parse_str(&text, format, &source) {
-                    if let Ok(Built { extension, .. }) = Extension::from_value(&loaded.value) {
-                        return Ok((extension.name, extension.identifier));
-                    }
+                if let Ok(loaded) = config::parse_str(&text, format, &source)
+                    && let Ok(Built { extension, .. }) = Extension::from_value(&loaded.value)
+                {
+                    return Ok((extension.name, extension.identifier));
                 }
             }
         }

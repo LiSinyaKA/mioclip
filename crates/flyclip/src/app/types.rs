@@ -57,6 +57,8 @@ pub struct LiveButton {
     /// Carries the process because that is the only thing the fetch needs and
     /// the foreground window may well have changed by the time it happens.
     pub deferred: Option<String>,
+    pub can_paste: bool,
+    pub can_cut: bool,
 }
 
 /// What every other thread hands to this one.
@@ -121,4 +123,6 @@ pub struct Job {
     pub deferred: Option<String>,
     /// The source process, when known — passed through to scripts.
     pub process: String,
+    pub can_paste: bool,
+    pub can_cut: bool,
 }

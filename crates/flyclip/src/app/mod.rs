@@ -238,6 +238,8 @@ mod tests {
                 full_text: title.into(),
                 process: "test.exe".into(),
                 deferred: None,
+                can_paste: true,
+                can_cut: true,
             }),
         )
     }

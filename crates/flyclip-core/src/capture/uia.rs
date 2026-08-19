@@ -76,6 +76,7 @@ pub struct TextRect {
 pub struct UiaOutcome {
     pub text: String,
     pub method: CaptureMethod,
+    pub is_editable: bool,
     /// First and last valid line rects, physical screen px.
     ///
     /// Never empty: the original treats a range whose geometry can't be read as
@@ -159,6 +160,38 @@ impl UiaCapture {
             took_ms = started.elapsed().as_millis() as u64,
             "warmed up UI Automation"
         );
+    }
+
+    /// Checks whether the element under the mouse position is an editable control.
+    pub fn is_point_editable(&self, point: crate::types::Point) -> bool {
+        let pt = uiautomation::types::Point::new(point.x, point.y);
+        let Ok(element) = self.automation.element_from_point(pt) else {
+            return false;
+        };
+        if is_element_editable(&element) {
+            return true;
+        }
+        let Ok(walker) = self.automation.get_control_view_walker() else {
+            return false;
+        };
+        let mut current = element;
+        for _ in 0..6 {
+            let Ok(parent) = walker.get_parent(&current) else {
+                break;
+            };
+            if is_element_editable(&parent) {
+                return true;
+            }
+            if let Ok(ct) = parent.get_control_type()
+                && (ct == ControlType::Document
+                    || ct == ControlType::Window
+                    || ct == ControlType::Pane)
+            {
+                break;
+            }
+            current = parent;
+        }
+        false
     }
 
     /// Read the current selection, starting from the focused element and then
@@ -330,6 +363,35 @@ fn text_pattern(element: &UIElement) -> Option<UITextPattern> {
     Some(pattern)
 }
 
+/// Checks whether a UIElement represents an editable control (input box, rich text editor, IDE).
+pub fn is_element_editable(element: &UIElement) -> bool {
+    // 1. Explicit text label controls are never editable
+    if let Ok(ct) = element.get_control_type()
+        && ct == ControlType::Text
+    {
+        return false;
+    }
+
+    // 2. ControlType check: Edit / ComboBox are editable by default; Document (webpage) is read-only by default
+    if let Ok(ct) = element.get_control_type() {
+        if ct == ControlType::Edit || ct == ControlType::ComboBox {
+            return true;
+        }
+        if ct == ControlType::Document {
+            return false;
+        }
+    }
+
+    // 3. ValuePattern: check is_readonly (fallback for custom controls)
+    if let Ok(val_pattern) = element.get_pattern::<uiautomation::patterns::UIValuePattern>()
+        && let Ok(is_ro) = val_pattern.is_readonly()
+    {
+        return !is_ro;
+    }
+
+    false
+}
+
 /// Try to read a selection from one element's `TextPattern`.
 ///
 /// `allow_document_fallback` enables the second strategy: consult the whole
@@ -343,6 +405,7 @@ fn try_text_pattern(element: &UIElement, allow_document_fallback: bool) -> Range
         return RangeRead::NoPattern;
     };
 
+    let is_editable = is_element_editable(element);
     let mut text_only = None;
 
     // First strategy: whatever GetSelection reports. Ranges are tried in order
@@ -353,7 +416,7 @@ fn try_text_pattern(element: &UIElement, allow_document_fallback: bool) -> Range
         Ok(ranges) => {
             tracing::debug!(ranges = ranges.len(), "GetSelection");
             for range in &ranges {
-                match range_to_outcome(range) {
+                match range_to_outcome(range, is_editable) {
                     RangeRead::Located(outcome) => return RangeRead::Located(outcome),
                     RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
                     _ => {}
@@ -375,7 +438,7 @@ fn try_text_pattern(element: &UIElement, allow_document_fallback: bool) -> Range
     let active = is_selection_active(&doc);
     tracing::debug!(active, "document range selection-active attribute");
     if active {
-        match range_to_outcome(&doc) {
+        match range_to_outcome(&doc, is_editable) {
             RangeRead::Located(outcome) => return RangeRead::Located(outcome),
             RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
             _ => {}
@@ -385,7 +448,7 @@ fn try_text_pattern(element: &UIElement, allow_document_fallback: bool) -> Range
     // Some controls only report an active selection once the range has been
     // widened to the whole document, so retry after expanding.
     if doc.expand_to_enclosing_unit(TextUnit::Document).is_ok() && is_selection_active(&doc) {
-        match range_to_outcome(&doc) {
+        match range_to_outcome(&doc, is_editable) {
             RangeRead::Located(outcome) => return RangeRead::Located(outcome),
             RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
             _ => {}
@@ -402,7 +465,7 @@ fn finish(text_only: Option<String>) -> RangeRead {
     }
 }
 
-fn range_to_outcome(range: &UITextRange) -> RangeRead {
+fn range_to_outcome(range: &UITextRange, is_editable: bool) -> RangeRead {
     let raw = match range.get_text(-1) {
         Ok(raw) => raw,
         Err(e) => {
@@ -423,6 +486,7 @@ fn range_to_outcome(range: &UITextRange) -> RangeRead {
         Some((first_rect, last_rect)) => RangeRead::Located(Box::new(UiaOutcome {
             text,
             method: CaptureMethod::UiAutomation,
+            is_editable,
             first_rect,
             last_rect,
         })),

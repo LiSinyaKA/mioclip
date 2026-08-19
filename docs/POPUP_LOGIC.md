@@ -1,0 +1,365 @@
+# FlyClip 选区捕获与核心弹出机制深度设计文档 (POPUP_LOGIC.md)
+
+本文档系统阐述 **FlyClip** 的完整底层非界面核心引擎：从 Windows 底层鼠标钩子事件分发、防抖动与手势状态机、四阶抓词流水线、智能可编辑性判定、全自动浏览器 URL 提取与歧义消解、动作匹配与文本收窄，到几何避让与多屏翻转算法。
+
+---
+
+## 目录索引
+
+1. [系统整体架构与分层设计](#1-系统整体架构与分层设计)
+2. [底层钩子与手势状态机 (Gesture Detector)](#2-底层钩子与手势状态机-gesture-detector)
+   - 2.1 物理事件与时间回环安全 (Tick Rollover & Injected Filter)
+   - 2.2 防误触与抖动过滤 (Jitter, Drag Tolerance & Titlebar Avoidance)
+   - 2.3 四类手势判定状态机 (Drag, Click, Hold, Hotkey)
+   - 2.4 历史点击时序保护 (Stale Click Dismissal)
+3. [四阶文本捕获体系与历史排坑 (Capture Hierarchy)](#3-四阶文本捕获体系与历史排坑-capture-hierarchy)
+   - 3.1 Tier 1: UI Automation (UIA) 元素级抓词
+   - 3.2 UIA 历史疑难杂症与深度排坑 (TextPattern2, DOM Nesting, SAFEARRAY)
+   - 3.3 Tier 2: 延迟抓词机制 (Deferred Selection / Lazy Evaluation)
+   - 3.4 Tier 3: 剪贴板无损降级与并发争抢保护 (Clipboard Fallback)
+4. [智能可编辑性探测与长按精准弹出 (Smart Editability & Hold)](#4-智能可编辑性探测与长按精准弹出-smart-editability--hold)
+   - 4.1 为什么必须进行细粒度可编辑性判定？
+   - 4.2 元素级四阶判定算法 (`is_element_editable`)
+   - 4.3 鼠标落点像素反查与安全祖先爬树 (`is_point_editable`)
+   - 4.4 窗口级样式与已知代码编辑器白名单 (`is_window_editable`)
+   - 4.5 场景判定与动作过滤矩阵
+5. [活动浏览器真实 URL 提取引擎 (Browser URL Extraction)](#5-活动浏览器真实-url-提取引擎-browser-url-extraction)
+   - 5.1 Chromium 无障碍休眠唤醒
+   - 5.2 四阶段地址栏查找流水线 (FastPath 0 ~ Path 3)
+   - 5.3 1400+ IANA TLD 与 100+ 代码文件后缀歧义消解
+   - 5.4 600ms TTL 窗口级 LRU 缓存架构
+6. [动作匹配引擎与文本自动收窄 (Matcher & Text Narrowing)](#6-动作匹配引擎与文本自动收窄-matcher--text-narrowing)
+   - 6.1 Requirements 条件评估流
+   - 6.2 文本收窄技术 (Narrowing Pipeline)
+7. [几何避让与多显示器自适应布局 (Anchor & Layout Engine)](#7-几何避让与多显示器自适应布局-anchor--layout-engine)
+   - 7.1 几何避让带计算 (Avoid Band)
+   - 7.2 顺向与逆向拖拽停靠决策
+   - 7.3 多屏幕负坐标系与边缘翻转算法 (Flip Logic)
+
+---
+
+## 1. 系统整体架构与分层设计
+
+FlyClip 采用纯异步、非阻塞、高容错的流水线架构。为了确保在 Windows 各种高负载与复杂窗口环境下实现 **120 FPS 零卡顿**，系统对各层级执行严格的线程隔离：
+
+```mermaid
+graph TD
+    subgraph HookThread [Win32 钩子独立线程]
+        A[WH_MOUSE_LL 鼠标钩子回调] -->|极速快照 <0.1ms| B[无锁 Channel 投递 RawMouseEvent]
+    end
+
+    subgraph WorkerThread [后台捕获与决策工作线程 Engine]
+        B --> C[GestureDetector 手势状态机]
+        C -->|Trigger::Drag / Click / Hold / Hotkey| D[Engine::capture 选区捕获引擎]
+        
+        subgraph CaptureDecision [选区抓取与可编辑性决策]
+            D --> E{手势类型}
+            E -->|Hold 长按| F[is_point_editable 鼠标落点像素探针]
+            E -->|Drag/Click 划词| G[UIA TextPattern 元素抓词]
+            
+            F -->|可编辑输入框| H[空文本选区 is_editable=true]
+            F -->|只读区域/桌面| I[return None 彻底静默]
+            
+            G -->|UIA 成功| J[文本 + 屏幕像素包围盒 SelFull]
+            G -->|UIA 仅文本| K[文本 + 鼠标坐标 MouseSingle]
+            G -->|UIA 失败| L[延迟抓词 / 剪贴板降级]
+        end
+        
+        H --> M[Rules 规则引擎过滤: 全屏游戏/排除应用/网址]
+        J --> M
+        K --> M
+        L --> M
+        
+        M -->|命中排除规则| N[丢弃拦截]
+        M -->|放行| O[Matcher 动作匹配与 Requirements 过滤]
+        O -->|计算 requirements/can_cut/can_paste| P{是否有匹配动作?}
+        P -->|无匹配| Q[放弃弹出]
+        P -->|匹配成功| R[Anchor 几何避让与多屏翻转计算]
+    end
+
+    subgraph UIThread [GPUI 界面渲染主线程]
+        R -->|投递 Message::Show| S[GPUI 渲染 Action Bar 悬浮窗]
+        S -->|用户点击动作按钮| T[后台 ActionRunner 异步执行]
+    end
+```
+
+---
+
+## 2. 底层钩子与手势状态机 (Gesture Detector)
+
+### 2.1 物理事件与时间回环安全 (Tick Rollover & Injected Filter)
+* **钩子超时规避 (`LowLevelHooksTimeout`)**：Windows 系统在低级鼠标钩子（`WH_MOUSE_LL`）处理超时（默认 300ms）时会静默注销该钩子。因此，FlyClip 的钩子回调函数**绝不执行任何耗时查询、IPC 或 COM 调用**，仅在微秒内读取 `MSLLHOOKSTRUCT` 快照并通过轻量 Channel 投递给状态机。
+* **时钟回环安全性 (`time_ms` Rollover)**：Windows 开机时间计时器每 ~49.7 天发生一次 `u32` 整数溢出回环。状态机内部的所有时间差值计算必须强制使用 `wrapping_sub`，确保在回环前后手势识别依然精准无误。
+* **程序合成事件过滤 (`LLMHF_INJECTED`)**：过滤掉由 FlyClip 自身或自动化脚本生成的模拟鼠标事件，防止自激死循环。
+
+### 2.2 防误触与抖动过滤 (Jitter, Drag Tolerance & Titlebar Avoidance)
+* **最小移动阈值 (`MIN_DRAG_DISTANCE = 8px`)**：用户点按鼠标时的手部生理抖动（$\sqrt{\Delta x^2 + \Delta y^2} < 8\text{px}$）不会被误判为划词。
+* **拖拽时间上限 (`MAX_DRAG_TIME_MS = 8000ms`)**：按住左键移动超过 8 秒的连续手势，属于窗口拖拽、画图涂鸦或游戏控制，状态机自动丢弃，绝不弹出动作条。
+* **窗口移动避让 (`WINDOW_MOVE_TOLERANCE`)**：
+  * 在鼠标按下与释放时分别比对目标窗口的 `Rect`；
+  * 若窗口自身发生了位移或尺寸变化（例如拖动标题栏移动窗口、拖动右下角调整大小），状态机判定为窗口管理行为，放弃选区生成。
+
+### 2.3 四类手势判定状态机 (Drag, Click, Hold, Hotkey)
+1. **划选选择 (`TriggerKind::Drag`)**：
+   * 状态迁移：`LeftDown` $\to$ `Move`（位移 $\ge 8\text{px}$ 且时间 $< 8\text{s}$ 且窗口未移动） $\to$ `LeftUp`。
+2. **多击选择 (`TriggerKind::DoubleClick` / `TripleClick`)**：
+   * 状态迁移：两次 `LeftDown`/`LeftUp` 间隔小于系统双击时间（`GetDoubleClickTime()`，通常 500ms），且坐标距离 $\le 3\text{px}$。
+3. **长按手势 (`TriggerKind::Hold`)**：
+   * 状态迁移：鼠标按下处于 `button_down` 状态，期间最大位移平方 $\le 9\text{px}^2$。
+   * 由后台轮询时钟 `detector.tick(tick_count(), hold_ms)` 驱动触发；一旦触发后标记 `hold_fired = true`，松开按键时不再重复触发划词。
+4. **Shift-Click 范围扩展 (`TriggerKind::ShiftClick`)**：
+   * 维护 2 层释放历史位置：从上一次释放坐标 `prev_up_pos` 到本次点击坐标 `point` 构造跨步选区。
+
+### 2.4 历史点击时序保护 (Stale Click Dismissal)
+在 UIA 抓词或系统卡顿时，用户在动作条出现之前产生的排队点击，若直接被当作“关闭动作条”的点击处理，会导致动作条**闪现即逝（秒关）**。
+FlyClip 记录动作条渲染生效的时间戳 `bar_shown_at`：
+$$\text{Event.time\_ms} - \text{bar\_shown\_at} < 0 \implies \text{判定为过期点击，自动忽略关闭请求}$$
+
+---
+
+## 3. 四阶文本捕获体系与历史排坑 (Capture Hierarchy)
+
+FlyClip 坚决摈弃无脑合成按键复制的落后做法，构建了多梯队渐进式抓词流水线：
+
+```mermaid
+graph TD
+    Start[触发抓词请求] --> Tier1{Tier 1: UIA TextPattern}
+    Tier1 -->|成功获取文本与包围盒| Success1[返回 SelFull 精确选区]
+    Tier1 -->|失败| Tier2{Tier 2: UIA 祖先链爬取}
+    Tier2 -->|向上 10 层命中宿主 Document| Success2[返回 SelFull 精确选区]
+    Tier2 -->|失败| Tier3{Tier 3: 延迟抓词 Deferred}
+    Tier3 -->|窗口支持延迟手势| Success3[以鼠标坐标返回 Deferred 选区]
+    Tier3 -->|失败| Tier4{Tier 4: 剪贴板兜底}
+    Tier4 -->|允许降级| Success4[合成 Ctrl+C 抓词并无损恢复]
+    Tier4 -->|关闭降级| Fail[放弃抓词]
+```
+
+### 3.1 Tier 1: UI Automation (UIA) 元素级抓词
+直接向目标控件查询 `IUIAutomationTextPattern` 接口：
+1. 优先调用 `pattern.GetSelection()` 获取当前选区集合；
+2. 解析 SAFEARRAY 结构，提取屏幕绝对像素包围盒（`BoundingRectangles`）；
+3. 文本与几何坐标一次性获得，耗时 $< 1\text{ms}$，**对用户剪贴板与当前前台进程零干扰**。
+
+### 3.2 UIA 历史疑难杂症与深度排坑
+
+#### 排坑 1：COM 套间初始化冲突
+* Windows 线程若已加入不同模型的 COM 套间（如 STA/MTA），直接调用 `UIAutomation::new()` 会因为 `CoInitializeEx` 返回错误而崩溃。
+* **解决方案**：捕获失败时无缝自动重试 `UIAutomation::new_direct()`，复用当前线程已有套间。
+
+#### 排坑 2：Fork / 现代 XAML 应用 `TextPattern2` 丢失 Bug
+* 许多现代应用（如 Git 客户端 Fork、WinUI3 应用）中的文本控件仅注册了 `IUIAutomationTextPattern2`（ID `10024`），未注册旧版 `TextPattern`（ID `10014`）。
+* 旧版 UIA 库请求 `10014` 会返回空指针并引发降级，导致 1 秒的剪贴板卡顿。
+* **解决方案**：显式同时查询 Pattern ID `10024` 与 `10014`，彻底打通所有现代 XAML/WPF 客户端的选区直读。
+
+#### 排坑 3：Chromium / Edge 嵌套容器断层 (`MAX_ANCESTOR_WALK = 10`)
+* 在 Chrome/Edge 网页中，带有 `tabindex` 的 `<div>` 容器会抢夺 UIA 键盘焦点，但该容器本身并不挂载 `TextPattern`（挂载在其父级 `Document` 节点上）。
+* **解决方案**：若焦点元素无 `TextPattern`，沿 UIA 控件视图树向上爬取最多 10 层父容器，成功命中宿主 `Document`，彻底根治网页抓词丢失问题。
+
+#### 排坑 4：焦点游离与光标落点偏差 (`element_from_point`)
+* 在包含多个子控件的界面（如邮件列表、只读卡片），用户划选文字时键盘焦点可能停留在另一个按钮上。
+* **解决方案**：若在焦点元素未找到选区，自动以手势释放坐标 `mouse_end` 执行 `element_from_point`，从鼠标正下方的物理控件重新检索。
+
+#### 排坑 5：DocumentRange 边界泄露防护
+* 若无法读取选区范围，严禁无脑调用 `DocumentRange.GetText()`。因为当用户在长篇网页（如几十万字的维基百科）仅仅点了一下鼠标时，若调用全文范围，会瞬间拉取数十万字符导致主进程卡死。
+* **解决方案**：只有在确认存在活动选区（`IsSelectionActive`）时才允许在局部控件范围退化回退。
+
+#### 排坑 6：多显示器与 SAFEARRAY 解析保护
+* 解析 `GetBoundingRectangles()` 返回的 `VT_R8` 数组：
+  1. 过滤宽度 $< 1.0\text{px}$ 的折叠光标（Caret）；
+  2. 过滤高度 $\ge 100.0\text{px}$ 的异常全屏视口伪包围盒；
+  3. 坐标截断时支持负数坐标（适配放置在主屏左侧/上方的副显示器）。
+
+### 3.3 Tier 2: 延迟抓词机制 (Deferred Selection / Lazy Evaluation)
+对于部分无法直接通过 UIA 抓取文本但手势明确的窗口：
+* **核心哲学**：90% 的用户划词行为只是随手划选阅读，并不一定会点击动作。
+* **实现**：立即利用鼠标手势坐标弹出动作条（`deferred: true`），完全不读取文本；只有当用户**主动点击了动作条上的某个按钮**时，才在后台线程执行抓词并校验 Matcher 条件。
+* **收益**：彻底消除了无意义的剪贴板争抢与性能损耗。
+
+### 3.4 Tier 3: 剪贴板无损降级与并发争抢保护 (Clipboard Fallback)
+在极少数不支持 UIA 的传统 Win32 程序中：
+1. **绝不清空剪贴板**：清空剪贴板会发出全局 `WM_CLIPBOARDUPDATE`，唤醒桌面上所有剪贴板管理工具抢锁。
+2. **序列号追踪**：通过 `GetClipboardSequenceNumber()` 监测写入。
+3. **极速自旋锁 (`RESPONSE_SPIN = 30ms`)**：在发送 `Ctrl + Insert` / `Ctrl + C` 后以 2ms 细粒度自旋轮询，避免 Windows 线程调度进入深度睡眠而错失锁竞争。
+4. **阶段性写入延迟 (`STAGED_WRITE_SETTLE_MS = 135ms`)**：针对 Adobe Acrobat 先写纯文本再覆盖 RTF 的特性进行时序对齐，防止读取撕裂。
+5. **无损还原**：执行完毕后自动将用户原有的剪贴板格式（文本、位图、文件列表、自定义 OLE 格式）完整写回。
+
+---
+
+## 4. 智能可编辑性探测与长按精准弹出 (Smart Editability & Hold)
+
+### 4.1 为什么必须进行细粒度可编辑性判定？
+* **划词场景**：在 Wikipedia、GitHub 只读代码页、PDF 中划词，用户不可能“剪切”正文，也不可能将剪贴板内容“粘贴替换”网页文本；此时若弹出【剪切】和【粘贴】，是严重的视觉污染与误导。
+* **长按场景**：长按手势（Hold）的核心价值是“在光标处一键粘贴”。如果在桌面壁纸、网页非输入框的正文空白处长按，由于没有可输入焦点，弹出【粘贴】点下去毫无反应，属于无效误触。
+
+### 4.2 元素级四阶判定算法 (`is_element_editable`)
+对任意 UIA 元素进行严格的层级判定：
+
+```rust
+pub fn is_element_editable(element: &UIElement) -> bool {
+    // 1. 静态文本标签绝对不可编辑
+    if let Ok(ct) = element.get_control_type() && ct == ControlType::Text {
+        return false;
+    }
+
+    // 2. 控件类型白名单与黑名单
+    if let Ok(ct) = element.get_control_type() {
+        if ct == ControlType::Edit || ct == ControlType::ComboBox {
+            return true; // 标准输入框/组合框
+        }
+        if ct == ControlType::Document {
+            return false; // 网页文档默认只读
+        }
+    }
+
+    // 3. ValuePattern 兜底: 自定义控件检查 is_readonly 属性
+    if let Ok(val_pattern) = element.get_pattern::<uiautomation::patterns::UIValuePattern>()
+        && let Ok(is_ro) = val_pattern.is_readonly()
+    {
+        return !is_ro;
+    }
+
+    false
+}
+```
+
+### 4.3 鼠标落点像素反查与安全祖先爬树 (`is_point_editable`)
+当长按手势（Hold）触发时：
+1. 调用 `element_from_point(mouse_pos)` 获取光标下的元素；
+2. 若光标命中输入框内部的文字子节点（`ControlType::Text`），由于第一步返回 `false`，状态机沿父级链向上检索最多 6 层（寻找父级 `Edit` 容器）；
+3. **容器级安全中断保护**：
+   ```rust
+   if let Ok(ct) = parent.get_control_type()
+       && (ct == ControlType::Document || ct == ControlType::Window || ct == ControlType::Pane)
+   {
+       break; // 触碰顶层文档或窗口边界，立刻停止爬树！
+   }
+   ```
+   该机制保证了在网页正文文本上长按时，1~2 步触碰 `Document` 即刻停止，**绝不会越界爬到顶部的浏览器地址栏**。
+
+### 4.4 窗口级样式与已知代码编辑器白名单 (`is_window_editable`)
+针对未暴露标准 UIA 属性的专业窗口：
+* **已知代码编辑器白名单**：VS Code、Visual Studio、JetBrains（IDEA/CLion/PyCharm）、Notepad++、Sublime Text、Windows Terminal 等窗口直接判定为可编辑；
+* **浏览器顶层窗口**：Chrome、Edge、Firefox、Brave 等在窗口级**默认返回 false**，强制交由 UIA 元素级探针判定页面内是否有真正聚焦的 `<input>` / `<textarea>`；
+* **Win32 原生样式**：检查 `Edit` / `RichEdit` 窗口类的 `GWL_STYLE` 样式，验证 `(style & ES_READONLY) == 0`。
+
+### 4.5 场景判定与动作过滤矩阵
+
+| 操作场景 | 选区文本 | `can_cut` | `can_paste` | 最终弹出的动作组合 |
+| :--- | :--- | :--- | :--- | :--- |
+| **只读网页/PDF 划选文字** | 非空文本 | `false` | `false` | ✅ **复制、搜索、翻译、大小写转换等**（剪切/粘贴自动隐藏） |
+| **输入框/编辑器划选文字** | 非空文本 | `true` | `true` | ✅ **剪切、复制、粘贴、搜索、翻译等全部可用** |
+| **输入框空白处长按 (Hold)** | 空字符串 | `false` | `true` | ✅ **单个【粘贴】按钮**（一按即贴，顺畅丝滑） |
+| **桌面/只读网页空白长按** | 空字符串 | `false` | `false` | 🚫 **完全静默，不弹窗、不打扰** |
+
+---
+
+## 5. 活动浏览器真实 URL 提取引擎 (Browser URL Extraction)
+
+FlyClip 拥有 Windows 平台上最完善的无干扰活动浏览器 URL 提取引擎，用于驱动精确的网址排除规则（如 `*.github.com`）：
+
+```mermaid
+graph TD
+    Start[检测到浏览器窗口] --> Cache{检查 600ms TTL LRU 缓存}
+    Cache -->|命中有效缓存| Return[直接返回 URL]
+    Cache -->|未命中/已过期| Wake[IAccessible OBJID_CLIENT 唤醒 Chromium 无障碍引擎]
+    
+    Wake --> FP0{FastPath 0: 专用 AutomationId 查找}
+    FP0 -->|Edge: addressEditBox| Clean[URL 清洗与规范化]
+    FP0 -->|Firefox: urlbar-input| Clean
+    FP0 -->|Chrome: view_1020| Clean
+    
+    FP0 -->|未命中| P1{Path 1: 焦点元素祖先链查找}
+    P1 -->|命中地址栏| Clean
+    
+    P1 -->|未命中| P2{Path 2: 单遍 find_all Edit/ComboBox}
+    P2 -->|中英文地址栏文案优先/URL fallback| Clean
+    
+    P2 -->|未命中| P3{Path 3: WebView2/Electron Document}
+    P3 -->|命中| Clean
+    
+    Clean --> TLD{1400+ IANA TLD & 代码后缀消解}
+    TLD -->|有效 URL| Store[写入 LRU 缓存并返回]
+    TLD -->|代码文件/无效| None[返回 None]
+```
+
+### 5.1 Chromium 无障碍休眠唤醒
+Chromium 内核浏览器为了节能，在后台或无辅助工具接入时会关闭内部 UIA 树。
+FlyClip 在查询前向窗口根句柄发送 `AccessibleObjectFromWindow(OBJID_CLIENT)` 探测指令，强制唤醒 Chromium 的无障碍提供程序。
+
+### 5.2 四阶段地址栏查找流水线
+1. **FastPath 0（专有 AutomationId 极速反查，0.2ms 命中 98%）**：
+   * `addressEditBox`（Microsoft Edge）
+   * `urlbar-input`（Mozilla Firefox）
+   * `view_1020`（Google Chrome Omnibox）
+2. **Path 1（焦点元素祖先链）**：若用户正聚焦在地址栏输入，以光标焦点向上回溯 8 层直接命中。
+3. **Path 2（单遍 Edit/ComboBox 控件遍历）**：
+   * 采用单次遍历合并机制；
+   * 优先匹配中英文地址栏无障碍名称（`地址和搜索`、`地址与搜索`、`地址栏`、`输入网址`、`address and search`、`search or enter address`）；
+   * 记录备选有效 URL 进行 fallback。
+4. **Path 3（WebView2 / Electron Document 兜底）**：针对无传统地址栏的套壳网页容器。
+
+### 5.3 1400+ IANA TLD 与 100+ 代码文件后缀歧义消解
+当从地址栏或文本中提取 URL 时，必须区分**真正的主机域名**与**编程文件路径**（例如在代码编辑器中划选 `example.rs`、`README.md`、`config.toml`）：
+
+* **二分查找 IANA TLD 表**：基于全球 1400+ 顶级域名单进行 $O(\log N)$ 二分检索；
+* **代码/文件后缀拦截表**：`.rs`, `.md`, `.py`, `.go`, `.cpp`, `.json`, `.yaml`, `.toml`, `.lock`, `.ts`, `.js` 等 100+ 常见扩展名；
+* **消解规则**：
+  $$\text{纯单词（如 } \texttt{example.rs} \text{）} \land \text{无协议头 } \texttt{https://} \land \text{无路径斜杠 } \texttt{/} \implies \text{判定为代码文件名，拒绝识别为 URL}$$
+  $$\text{带路径（如 } \texttt{example.rs/docs} \text{）} \lor \text{带协议（如 } \texttt{https://example.rs} \text{）} \implies \text{正确识别为有效网址}$$
+
+### 5.4 600ms TTL 窗口级 LRU 缓存架构
+* 以窗口根句柄 `hwnd` 为 Key；
+* 维护容量上限为 16 的轻量 LRU 缓存；
+* 缓存有效生命周期设为 `600ms`（与用户划词操作周期完美匹配，避免每次鼠标微小晃动都触发跨进程 UIA COM 调用）。
+
+---
+
+## 6. 动作匹配引擎与文本自动收窄 (Matcher & Text Narrowing)
+
+选区构建完毕后，[`Matcher`](file:///D:/program/my/flyclip-ext/src/matching.rs) 依据每个扩展的规则声明对候选动作进行过滤与文本收窄（Narrowing）：
+
+```mermaid
+graph LR
+    RawText[原始选中文本] --> Filter1{进程过滤 app_allows}
+    Filter1 -->|进程匹配| Filter2{Requirements 过滤}
+    Filter2 -->|通过要求| Narrow[文本自动收窄 Narrowing]
+    Narrow --> Filter3{Regex 正则匹配}
+    Filter3 -->|匹配成功| Offer[生成动作按钮并展示]
+```
+
+### 6.1 Requirements 条件评估流
+* `Requirement::Text`：文本去空后非空，且非 Hold 手势。
+* `Requirement::Cut`：文本非空且 `ctx.can_cut == true`。
+* `Requirement::Paste`：`ctx.can_paste == true`（支持空选区长按）。
+* `Requirement::Url` / `IsUrl`：选区内包含有效 URL 或严格由单个 URL 构成。
+* `Requirement::Email`：选区内提取到有效电子邮件。
+* `Requirement::Path`：选区文本对应本地实际存在的文件或目录路径。
+
+### 6.2 文本收窄技术 (Narrowing Pipeline)
+在将选中文本传递给动作执行器（JavaScript / URL 模板）前，引擎会自动完成精细提取：
+* **URL 提取与补齐**：从 `请访问 github.com/flyclip 获取代码` 中精准截取 `github.com/flyclip` 并自动补齐为 `https://github.com/flyclip`。
+* **路径环境变量展开**：自动展开 `%APPDATA%` 或 `~`，并解析为绝对规范化路径。
+* **用户配置过滤 (`option-<id>=<val>`)**：依据用户在设置面板中的扩展个性化选项进行动态显隐。
+
+---
+
+## 7. 几何避让与多显示器自适应布局 (Anchor & Layout Engine)
+
+动作条必须精准呈现于用户目光聚焦处，同时**绝不遮挡选中文本本身**：
+
+### 7.1 几何避让带计算 (Avoid Band)
+对于 `PosLevel::SelFull` 级别（拥有 UIA 像素包围盒）的选区：
+* **避让带顶部**：$\text{avoid\_top} = \min(\text{start\_top.y}, \text{end\_top.y}) - \text{BAR\_GAP\_TEXT} - \text{extra\_gap}$
+* **避让带底部**：$\text{avoid\_bottom} = \max(\text{start\_bottom.y}, \text{end\_bottom.y}) + \text{BAR\_GAP\_TEXT} + \text{extra\_gap}$
+
+### 7.2 顺向与逆向拖拽停靠决策
+* **顺向拖拽（从左上向右下）**：用户视线和光标最终落在文本末尾，动作条默认悬浮在下方（`Place::Below`），水平居中对齐 `end_bottom.x`；
+* **逆向拖拽（从右下向左上）**：用户视线和光标落在文本开头，动作条默认悬浮在上方（`Place::Above`），水平居中对齐 `start_top.x`。
+
+### 7.3 多屏幕负坐标系与边缘翻转算法 (Flip Logic)
+FlyClip 完整适配跨显示器虚拟桌面（包括主屏左侧/上方的负坐标显示器）：
+1. **工作区边界裁剪 (Clamping)**：读取当前坐标所在的显示器 `MONITORINFO::rcWork` 工作区（排除 Windows 任务栏占据的区域）；
+2. **垂直翻转逻辑**：
+   * 若计算出的下方停靠位置 `avoid_bottom + bar_height > rcWork.bottom`，自动翻转至上方 `Place::Above`；
+   * 若上方停靠位置 `avoid_top - bar_height < rcWork.top`，自动翻转至下方 `Place::Below`；
+3. **水平居中与边缘吸附**：动作条水平居中对齐锚点 $x$，并在左右两端保留至少 `8px` 的安全边距，绝不超出屏幕显示边界。

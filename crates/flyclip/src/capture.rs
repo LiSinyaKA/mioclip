@@ -138,7 +138,7 @@ fn run(shared: &Shared, sink: fn(Message)) {
             if shared.auto_trigger.load(Ordering::Acquire)
                 && shared.hold_trigger.load(Ordering::Acquire)
                 && flyclip_core::win::selection_allowed()
-                && let Some(selection) = hold_selection(&trigger)
+                && let Some(selection) = engine.capture(&trigger, false)
             {
                 bar_shown_at = Some(flyclip_core::win::tick_count());
                 sink(Message::Show(Box::new(selection), false));
@@ -222,32 +222,6 @@ fn run(shared: &Shared, sink: fn(Message)) {
 /// rolls over about every 49.7 days, and a plain `<` would invert across it.
 fn stale(happened_at: u32, bar_shown_at: u32) -> bool {
     (happened_at.wrapping_sub(bar_shown_at) as i32) < 0
-}
-
-/// The selection a long press stands for: an empty text selection at the cursor point.
-///
-/// There is no selected text — that is the point of the gesture — so
-/// the actions offered are matched against empty text `""`. Only actions with
-/// `requirements: ["paste"]` (or actions that do not require non-empty text)
-/// will match and appear.
-fn hold_selection(trigger: &flyclip_core::hook::gesture::Trigger) -> Option<Selection> {
-    let hwnd = flyclip_core::win::foreground_window();
-    let process = hwnd
-        .and_then(flyclip_core::win::process_name)
-        .unwrap_or_default();
-
-    Some(Selection {
-        text: String::new(),
-        deferred: false,
-        method: flyclip_core::CaptureMethod::UiAutomation,
-        pos_level: flyclip_core::PosLevel::MouseSingle,
-        mouse_start: trigger.mouse_start,
-        mouse_end: trigger.mouse_end,
-        process,
-        hwnd: hwnd.map(|h| h.0 as isize).unwrap_or(0),
-        trigger_kind: Some(flyclip_core::hook::gesture::TriggerKind::Hold),
-        ..Selection::default()
-    })
 }
 
 /// Capture whatever is selected right now, with no gesture behind it.

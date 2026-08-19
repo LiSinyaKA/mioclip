@@ -36,6 +36,8 @@ pub fn run_job(job: Job, modifiers: flyclip_ext::keycombo::Modifiers) {
             // thing confidently — opening a search for something that was
             // never a URL, say.
             let context = Context {
+                can_paste: job.can_paste,
+                can_cut: job.can_cut,
                 options: &job.options,
                 ..Context::default()
             };
@@ -68,9 +70,7 @@ pub fn run_job(job: Job, modifiers: flyclip_ext::keycombo::Modifiers) {
         matched: &matched,
         options: &job.options,
         modifiers,
-        // Assumed until the capture layer can report it; the cost of being
-        // wrong is a `paste-result` that only copies.
-        can_paste: true,
+        can_paste: job.can_paste,
         // The process the selection came from, for scripts that branch on the
         // source app.
         process: &job.process,
