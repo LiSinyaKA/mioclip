@@ -69,14 +69,14 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ steps.get_version.outputs.VERSION }}"
-          $workspace = "$pwd"
-          & "C:\Program Files (x86)\Inno Setup 6\iscc.exe" /DAppVersion="$ver" /DSourceDir="$workspace\target\release" /O"." /F"flyclip-v${ver}-windows-x86_64-setup" "installer/windows/flyclip.iss"
+          $workspace = (Get-Location).Path
+          & "C:\Program Files (x86)\Inno Setup 6\iscc.exe" /DAppVersion="$ver" /DSourceDir="$workspace\target\release" /O"$workspace" /F"flyclip-v${ver}-windows-x86_64-setup" "installer/windows/flyclip.iss"
           Write-Host "Created installer: flyclip-v${ver}-windows-x86_64-setup.exe"
 
       - name: Generate SHA256 Checksums
         shell: pwsh
         run: |
-          $files = Get-ChildItem -Filter "flyclip-v*.zip", "flyclip-v*.exe"
+          $files = Get-ChildItem -Path . | Where-Object { $_.Name -match '^flyclip-v.*\.(zip|exe)$' }
           $hashes = foreach ($f in $files) {
             $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
             "$hash  $($f.Name)"
