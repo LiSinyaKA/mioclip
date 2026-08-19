@@ -333,6 +333,14 @@ impl AppFrame {
                 let url = flyclip_core::win::active_browser_url(hwnd, &selection.process);
                 let window_title = flyclip_core::win::window_title(hwnd);
 
+                tracing::debug!(
+                    process = %selection.process,
+                    url = ?url,
+                    title = %window_title,
+                    rules = ?self.settings.excluded_urls,
+                    "checking browser page exclusion"
+                );
+
                 if flyclip_core::is_browser_page_excluded(
                     url.as_deref(),
                     &window_title,
@@ -361,22 +369,29 @@ impl AppFrame {
             }
         }
 
-        tracing::debug!(
-            process = %selection.process,
-            method = ?selection.method,
-            pos_level = ?selection.pos_level,
-            chars = selection.text.chars().count(),
-            deferred = selection.deferred,
-            mouse = ?(
-                selection.mouse_start.x, selection.mouse_start.y,
-                selection.mouse_end.x, selection.mouse_end.y,
-            ),
-            text_rect = ?(
-                selection.start_top.x, selection.start_top.y,
-                selection.end_bottom.x, selection.end_bottom.y,
-            ),
-            "selection arrived"
-        );
+        if selection.deferred {
+            tracing::debug!(
+                process = %selection.process,
+                "selection arrived (non-UIA app detected, using deferred mode: text will be captured upon action click)"
+            );
+        } else {
+            tracing::debug!(
+                process = %selection.process,
+                method = ?selection.method,
+                pos_level = ?selection.pos_level,
+                chars = selection.text.chars().count(),
+                text = %selection.text,
+                mouse = ?(
+                    selection.mouse_start.x, selection.mouse_start.y,
+                    selection.mouse_end.x, selection.mouse_end.y,
+                ),
+                text_rect = ?(
+                    selection.start_top.x, selection.start_top.y,
+                    selection.end_bottom.x, selection.end_bottom.y,
+                ),
+                "selection arrived (UIA text captured immediately)"
+            );
+        }
         let context = Context {
             options: &self.options,
             ..Context::default()
@@ -385,16 +400,16 @@ impl AppFrame {
         let mut raw_entries: Vec<(BarEntry, Option<LiveButton>)> = Vec::new();
 
         if selection.deferred {
-            // No text, so nothing can be narrowed. Every action is offered and
-            // the decision is made after the click, when the text is in hand —
-            // see `bar_clicked`. Offering the unconditional ones only would be
-            // tidier to look at and wrong in the case that matters: a URL
-            // selected in an app like this would silently lose its "open"
-            // button, which is exactly the button wanted.
+            // When text capture is deferred (non-UIA apps like WeChat/Notepad++),
+            // only offer general text actions (Copy, Search, Translate, etc.).
+            // Do not show specialized actions like "Open Link", "Email", "Path",
+            // or regex-matched tools on arbitrary non-URL text.
             for (index, offer) in self.actions.iter().enumerate() {
                 if offer.is_separator {
                     raw_entries.push((BarEntry::separator(), None));
-                } else {
+                } else if offer.action.matcher.is_unconditional_text()
+                    && offer.action.matcher.app_allows(&selection.process)
+                {
                     raw_entries.push((
                         entry_for(&offer.action, offer.builtin, offer.custom_icon.as_deref()),
                         Some(LiveButton {
@@ -452,6 +467,8 @@ impl AppFrame {
         self.bar.show_at(anchor);
         tracing::debug!(
             actions = shown,
+            text = %selection.text,
+            chars = selection.text.chars().count(),
             x = anchor.x,
             avoid = ?(anchor.avoid_top, anchor.avoid_bottom),
             place = ?anchor.place,
@@ -499,6 +516,14 @@ impl AppFrame {
                 process: button.process.clone(),
             }
         };
+
+        tracing::debug!(
+            action = %job.actions[job.index].action.title,
+            text = %job.text,
+            full_text = %job.full_text,
+            process = %job.process,
+            "executing extension action"
+        );
 
         // Read now, on the click: by the time the worker starts the user has
         // let go.
@@ -1654,6 +1679,7 @@ fn run_job(job: Job, modifiers: flyclip_ext::keycombo::Modifiers) {
             tracing::debug!(
                 took_ms = started.elapsed().as_millis() as u64,
                 chars = text.chars().count(),
+                text = %text,
                 "read the deferred selection on click"
             );
 
@@ -1676,14 +1702,10 @@ fn run_job(job: Job, modifiers: flyclip_ext::keycombo::Modifiers) {
         }
     };
 
-    tracing::info!(
-        action = %action.title,
-        matched_len = matched.len(),
-        "executing action"
-    );
-    tracing::trace!(
+    tracing::debug!(
         action = %action.title,
         matched = %matched,
+        full_text = %full_text,
         options = ?job.options,
         "executing action with payload"
     );

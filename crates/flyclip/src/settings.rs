@@ -455,11 +455,27 @@ impl Settings {
     }
 }
 
-/// Returns true if FlyClip is running in portable mode (with `flyclip.portable` or `data/` adjacent to exe).
+pub const PORTABLE_MARKER_FILE: &str = "flyclip.portable";
+
+/// Returns true if FlyClip is running in portable mode.
+///
+/// Portable mode is activated by any of:
+/// 1. Command-line flag `--portable`
+/// 2. Environment variable `FLYCLIP_PORTABLE=1`
+/// 3. `flyclip.portable` marker file next to executable
+/// 4. An existing `data/` folder next to executable
 pub fn is_portable() -> bool {
+    if std::env::args().any(|arg| arg == "--portable") {
+        return true;
+    }
+    if let Ok(val) = std::env::var("FLYCLIP_PORTABLE") {
+        if val == "1" || val.eq_ignore_ascii_case("true") {
+            return true;
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
-            return exe_dir.join("flyclip.portable").exists() || exe_dir.join("data").exists();
+            return exe_dir.join(PORTABLE_MARKER_FILE).is_file() || exe_dir.join("data").is_dir();
         }
     }
     false

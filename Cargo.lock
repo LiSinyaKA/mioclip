@@ -1891,6 +1891,7 @@ name = "flyclip-ext"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "criterion",
  "fancy-regex",
  "flyclip-core",
  "serde",

@@ -148,11 +148,17 @@ impl Matcher {
         })
     }
 
-    fn app_allows(&self, process: &str) -> bool {
+    pub fn app_allows(&self, process: &str) -> bool {
         if !self.required_apps.is_empty() && !matches_app(process, &self.required_apps) {
             return false;
         }
         !matches_app(process, &self.excluded_apps)
+    }
+
+    /// Returns true if this matcher accepts arbitrary selected text without regex
+    /// or specialized data type filters (like Url, Email, Path).
+    pub fn is_unconditional_text(&self) -> bool {
+        !self.never && self.regex.is_none() && self.requirements.is_unconditional_text()
     }
 }
 

@@ -104,6 +104,18 @@ impl Requirements {
         self.0.is_empty()
     }
 
+    /// Returns true if this requirement set only requires general text/copy/formatting
+    /// (no specialized data types like Url, Email, Path, or Options).
+    pub fn is_unconditional_text(&self) -> bool {
+        self.0.iter().all(|spec| {
+            !spec.negated
+                && matches!(
+                    spec.requirement,
+                    Requirement::Text | Requirement::Cut | Requirement::Formatting
+                )
+        })
+    }
+
     /// Parse the raw strings, collecting a warning for anything unrecognised.
     ///
     /// An unknown requirement makes the action never match. Hiding an action is

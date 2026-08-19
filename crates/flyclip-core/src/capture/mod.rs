@@ -152,24 +152,26 @@ impl Engine {
             return None;
         }
 
-        // A selection, reported without its text.
-        //
-        // Everything above has failed, so the only way left to read this app is
-        // to make it copy — and that costs a wait nothing here can shorten,
-        // plus the user's clipboard. Neither is owed yet: the bar is placed
-        // from the gesture and its buttons are offered unfiltered, so the text
-        // is only needed if an action is actually run. See [`Selection`].
-        tracing::debug!(
-            process = %process,
-            "no accessible text; showing the bar now and reading it only if used"
-        );
-        Some(Selection {
-            text: String::new(),
-            deferred: true,
-            method: CaptureMethod::Clipboard,
-            pos_level: trigger.fallback_pos_level,
-            ..base
-        })
+        // Fetch selected text via clipboard fallback (with snapshot & restore)
+        if let Some(text) = self.clipboard.fetch_on_demand(&process) {
+            if text.trim().is_empty() {
+                return None;
+            }
+            tracing::debug!(
+                process = %process,
+                chars = text.chars().count(),
+                "captured text via clipboard fallback"
+            );
+            return Some(Selection {
+                text,
+                deferred: false,
+                method: CaptureMethod::Clipboard,
+                pos_level: trigger.fallback_pos_level,
+                ..base
+            });
+        }
+
+        None
     }
 }
 

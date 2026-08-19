@@ -8,19 +8,12 @@ use std::sync::LazyLock;
 
 use fancy_regex::Regex;
 
-/// A web URL, with the scheme optional.
-///
-/// Bare hosts count, because the whole point of the `url` requirement is to
-/// recognise `apple.com` in running prose and expand it. The two-character
-/// minimum on the last label keeps ordinary sentence punctuation (`e.g.`) out,
-/// but cannot keep everything out: `Node.js` and `file.rs` do match. PopClip
-/// has the same blind spot, and tightening it with a TLD list would trade one
-/// class of error for another.
-static URL: LazyLock<Regex> = LazyLock::new(|| {
+/// Candidate token pattern for extracting potential URLs, including generic custom schemes (e.g. `myapp://`, `vscode://`, `obsidian://`).
+static CANDIDATE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(?:https?://)?(?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d{1,5})?(?:/[^\s]*)?",
+        r"(?i)\b[a-z][a-z0-9+.-]{1,31}://[^\s<>\x22\x27\x60]+|\b(?:magnet:\?|mailto:)[^\s<>\x22\x27\x60]+|\b(?:www\.)[^\s<>\x22\x27\x60]+|\blocalhost(?::\d{1,5})?(?:[/?#][^\s<>\x22\x27\x60]*)?|(?:\b[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+[a-z0-9\-]+(?::\d{1,5})?(?:/[^\s<>\x22\x27\x60]*)?",
     )
-    .expect("URL pattern is valid")
+    .expect("URL candidate pattern is valid")
 });
 
 /// Pragmatic email shape. Not RFC 5322 — that grammar admits addresses no one
@@ -29,11 +22,149 @@ static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}\b").expect("email pattern is valid")
 });
 
+/// Trims surrounding punctuation from candidate URLs in prose.
+fn clean_url_candidate(s: &str) -> &str {
+    let trimmed = s
+        .trim()
+        .trim_matches(['"', '\'', '<', '>', '`', '“', '”', '‘', '’']);
+    let mut end = trimmed.len();
+    let bytes = trimmed.as_bytes();
+
+    while end > 0 {
+        let b = bytes[end - 1];
+        if matches!(
+            b,
+            b'.' | b',' | b';' | b':' | b'!' | b'?' | b')' | b']' | b'}' | b'>' | b'"' | b'\''
+        ) {
+            // If it's a closing paren, check if the string contains a matching '('
+            if b == b')' && trimmed[..end - 1].contains('(') {
+                break;
+            }
+            end -= 1;
+        } else {
+            break;
+        }
+    }
+
+    &trimmed[..end]
+}
+
+fn is_valid_scheme(s: &str) -> bool {
+    if s.is_empty() || s.len() > 32 {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    if !bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || b == b'+' || b == b'.' || b == b'-')
+}
+
+fn is_valid_domain_label(l: &str) -> bool {
+    if l.is_empty() || l.len() > 63 {
+        return false;
+    }
+    let bytes = l.as_bytes();
+    if bytes[0] == b'-' || bytes[bytes.len() - 1] == b'-' {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn is_valid_ipv4_url(s: &str) -> bool {
+    let host = s.split(['/', '?', '#', ':']).next().unwrap_or("");
+    let octets: Vec<&str> = host.split('.').collect();
+    if octets.len() != 4 {
+        return false;
+    }
+    octets.iter().all(|o| o.parse::<u8>().is_ok())
+}
+
+/// Precise check on whether a candidate string is a genuine URL (including custom App URL Schemes).
+pub fn is_valid_url(raw: &str) -> bool {
+    let s = clean_url_candidate(raw);
+    if s.is_empty() {
+        return false;
+    }
+
+    let lower = s.to_ascii_lowercase();
+
+    // 1. Generic URL Schemes: <scheme>://... (e.g. https://, myapp://, vscode://, obsidian://)
+    if let Some(colon_slash) = lower.find("://") {
+        let scheme = &lower[..colon_slash];
+        if is_valid_scheme(scheme) {
+            let after_scheme = &lower[colon_slash + 3..];
+            return !after_scheme.trim().is_empty();
+        }
+    }
+
+    // Schemes without '://'
+    if lower.starts_with("magnet:?") || lower.starts_with("mailto:") {
+        return true;
+    }
+
+    // 2. Localhost
+    if lower.split(['/', ':', '?', '#']).next().unwrap_or("") == "localhost" {
+        return true;
+    }
+
+    // 3. IPv4 address (e.g. 127.0.0.1:8000 or 192.168.1.1/admin)
+    if is_valid_ipv4_url(&lower) {
+        return true;
+    }
+
+    // 4. www. prefix
+    if lower.starts_with("www.") {
+        let host = lower.split(['/', '?', '#', ':']).next().unwrap_or("");
+        let labels: Vec<&str> = host.split('.').collect();
+        if labels.len() >= 3 && labels.iter().all(|l| is_valid_domain_label(l)) {
+            return true;
+        }
+    }
+
+    // 5. Bare domain: <host>[/<path>]
+    let (host, has_path) = match s.find(['/', '?', '#']) {
+        Some(idx) => (&s[..idx], idx < s.len() - 1),
+        None => (s, false),
+    };
+
+    let host_clean = host.split(':').next().unwrap_or(host);
+    let labels: Vec<&str> = host_clean.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+
+    // Check all labels
+    if !labels.iter().all(|l| is_valid_domain_label(l)) {
+        return false;
+    }
+
+    // Check TLD (O(log N) binary search over 1400+ IANA root zone TLDs)
+    let tld = labels.last().unwrap().to_ascii_lowercase();
+    if !crate::tld::is_iana_tld(&tld) {
+        return false;
+    }
+
+    // Check if TLD is a known file extension or code identifier (O(log N))
+    if crate::tld::is_file_or_code_extension(&tld) && !has_path {
+        // Without an explicit path, bare `file.rs` or `user.name` is rejected
+        return false;
+    }
+
+    true
+}
+
 /// All web URLs in the text, in order.
 pub fn find_urls(text: &str) -> Vec<&str> {
-    URL.find_iter(text)
+    CANDIDATE_REGEX
+        .find_iter(text)
         .filter_map(|m| m.ok())
-        .map(|m| m.as_str())
+        .map(|m| clean_url_candidate(m.as_str()))
+        .filter(|&c| is_valid_url(c))
         .collect()
 }
 
@@ -46,13 +177,12 @@ pub fn find_emails(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Give a URL an explicit scheme.
+/// Give a URL an explicit scheme if missing.
 ///
-/// `https` rather than `http`: a bare host almost always means the secure site,
-/// and guessing wrong the other way sends the user's text over plaintext.
+/// Keeps existing schemes (http://, https://, myapp://, vscode://, etc.) untouched.
 pub fn normalize_url(url: &str) -> String {
     let lower = url.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
+    if lower.contains("://") || lower.starts_with("magnet:") || lower.starts_with("mailto:") {
         url.to_string()
     } else {
         format!("https://{url}")
@@ -61,11 +191,11 @@ pub fn normalize_url(url: &str) -> String {
 
 /// Whether the whole text is one URL and nothing else.
 pub fn is_only_url(text: &str) -> bool {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
+    let cleaned = clean_url_candidate(text);
+    if cleaned.is_empty() {
         return false;
     }
-    matches!(URL.find(trimmed), Ok(Some(m)) if m.start() == 0 && m.end() == trimmed.len())
+    is_valid_url(cleaned) && text.trim().len() == cleaned.len()
 }
 
 /// Expand a path the way a shell would, without touching the filesystem.
@@ -74,7 +204,7 @@ pub fn is_only_url(text: &str) -> bool {
 /// leading `~` — plus `.`/`..` segments. Purely lexical, so it is testable and
 /// gives the same answer for paths that do not exist.
 pub fn expand_path(raw: &str) -> String {
-    let trimmed = raw.trim().trim_matches('"');
+    let trimmed = raw.trim_matches('"');
 
     let mut expanded = expand_env_vars(trimmed);
 
@@ -187,6 +317,15 @@ mod tests {
     #[test]
     fn finds_bare_hosts_in_prose() {
         assert_eq!(find_urls("go to apple.com"), vec!["apple.com"]);
+        assert_eq!(find_urls("visit unifan.top today"), vec!["unifan.top"]);
+        assert_eq!(
+            find_urls("tools: deepseek.ai and cursor.com"),
+            vec!["deepseek.ai", "cursor.com"]
+        );
+        assert_eq!(
+            find_urls("site at https://unifan.top/about"),
+            vec!["https://unifan.top/about"]
+        );
     }
 
     #[test]
@@ -198,10 +337,48 @@ mod tests {
     }
 
     #[test]
+    fn finds_custom_app_url_schemes() {
+        assert_eq!(
+            find_urls("Open vscode://vscode.git/clone?url=https://github.com/flyclip/flyclip now"),
+            vec!["vscode://vscode.git/clone?url=https://github.com/flyclip/flyclip"]
+        );
+        assert_eq!(
+            find_urls("Link: obsidian://open?vault=work&file=todo"),
+            vec!["obsidian://open?vault=work&file=todo"]
+        );
+        assert_eq!(
+            find_urls("Check myapp://open?item=123 for detail"),
+            vec!["myapp://open?item=123"]
+        );
+        assert_eq!(
+            find_urls("Install with flyclip://install-extension?url=http://example.com"),
+            vec!["flyclip://install-extension?url=http://example.com"]
+        );
+        assert_eq!(
+            find_urls("Game: steam://rungameid/730"),
+            vec!["steam://rungameid/730"]
+        );
+    }
+
+    #[test]
+    fn normalizes_custom_schemes_properly() {
+        assert_eq!(normalize_url("myapp://open?item=1"), "myapp://open?item=1");
+        assert_eq!(
+            normalize_url("vscode://file/c:/foo"),
+            "vscode://file/c:/foo"
+        );
+        assert_eq!(normalize_url("apple.com"), "https://apple.com");
+    }
+
+    #[test]
     fn finds_several_urls() {
         assert_eq!(
             find_urls("apple.com and https://rust-lang.org"),
             vec!["apple.com", "https://rust-lang.org"]
+        );
+        assert_eq!(
+            find_urls("test on localhost:8080/api and localhost?page=1#home"),
+            vec!["localhost:8080/api", "localhost?page=1#home"]
         );
     }
 
@@ -209,6 +386,25 @@ mod tests {
     fn ignores_sentence_punctuation() {
         assert!(find_urls("e.g. this is a sentence.").is_empty());
         assert!(find_urls("no urls here at all").is_empty());
+        assert!(find_urls("i.e. another example").is_empty());
+    }
+
+    #[test]
+    fn filters_out_code_files_and_identifiers() {
+        assert!(find_urls("Look at main.rs and index.html").is_empty());
+        assert!(find_urls("Run npm install in Node.js project").is_empty());
+        assert!(find_urls("In user.name please type something").is_empty());
+        assert!(find_urls("let x = item.length;").is_empty());
+        assert!(find_urls("console.log(response.data);").is_empty());
+        assert!(find_urls("version 1.2.3 released").is_empty());
+        assert!(find_urls("foo.bar is a placeholder").is_empty());
+    }
+
+    #[test]
+    fn accepts_explicit_schemes_even_for_code_extensions() {
+        assert_eq!(find_urls("https://main.rs"), vec!["https://main.rs"]);
+        assert_eq!(find_urls("https://vuejs.org"), vec!["https://vuejs.org"]);
+        assert_eq!(find_urls("rust.rs/doc"), vec!["rust.rs/doc"]);
     }
 
     #[test]
@@ -216,6 +412,10 @@ mod tests {
         assert_eq!(
             find_urls("http://localhost.dev:8080/x"),
             vec!["http://localhost.dev:8080/x"]
+        );
+        assert_eq!(
+            find_urls("http://localhost:3000"),
+            vec!["http://localhost:3000"]
         );
     }
 
@@ -234,6 +434,14 @@ mod tests {
     fn recognises_text_that_is_only_a_url() {
         assert!(is_only_url("https://apple.com"));
         assert!(is_only_url("  apple.com  "));
+        assert!(is_only_url("www.baidu.com"));
+        assert!(is_only_url("unifan.top"));
+        assert!(is_only_url("rust-lang.org/learn"));
+        assert!(is_only_url("vscode://file/path"));
+        assert!(is_only_url("myapp://test"));
+        assert!(!is_only_url("main.rs"));
+        assert!(!is_only_url("Node.js"));
+        assert!(!is_only_url("user.name"));
         assert!(!is_only_url("go to apple.com"));
         assert!(!is_only_url("apple.com and more"));
         assert!(!is_only_url(""));
@@ -271,7 +479,7 @@ mod tests {
     /// which is not the same place as the drive root.
     #[test]
     fn drive_relative_paths_keep_their_shape() {
-        assert_eq!(expand_path(r"C:a"), r"C:a");
+        assert_eq!(expand_path(r"C:a "), r"C:a ");
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub mod model;
 pub mod registry;
 pub mod requirement;
 pub mod runtime;
+pub mod tld;
 pub mod url;
 
 pub use config::{Format, LoadedConfig};

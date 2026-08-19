@@ -123,11 +123,25 @@ pub struct RunningApp {
     pub window_title: String,
 }
 
-/// Returns the window text/title of a window, trimmed.
+/// Returns the window text/title of a window, falling back to its root ancestor if the child window has no title.
 pub fn window_title(hwnd: HWND) -> String {
     let mut title_buf = [0u16; 512];
-    let len =
+    let mut len =
         unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut title_buf) };
+    if len == 0 {
+        let root_hwnd = unsafe {
+            let ancestor = windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
+            );
+            if ancestor.0.is_null() { hwnd } else { ancestor }
+        };
+        if root_hwnd != hwnd {
+            len = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(root_hwnd, &mut title_buf)
+            };
+        }
+    }
     if len > 0 {
         String::from_utf16_lossy(&title_buf[..len as usize])
             .trim()
@@ -387,11 +401,19 @@ static BROWSER_URL_CACHE: LazyLock<Mutex<HashMap<isize, BrowserUrlCacheEntry>>> 
 /// Tries to read the active address bar URL from a browser window via UI Automation (with 600ms per-window TTL caching).
 #[allow(clippy::collapsible_if)]
 pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
-    if !is_browser_window(hwnd, process_name) {
+    let root_hwnd = unsafe {
+        let ancestor = windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
+        );
+        if ancestor.0.is_null() { hwnd } else { ancestor }
+    };
+
+    if !is_browser_window(root_hwnd, process_name) {
         return None;
     }
 
-    let hwnd_key = hwnd.0 as isize;
+    let hwnd_key = root_hwnd.0 as isize;
     let now = std::time::Instant::now();
 
     // 1. Check per-window TTL cache
@@ -405,7 +427,7 @@ pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
     }
 
     // 2. Query via UIA
-    let url = active_browser_url_uncached(hwnd);
+    let url = active_browser_url_uncached(root_hwnd);
 
     // 3. Store in cache & keep bounded to 16 windows max
     {
@@ -427,10 +449,7 @@ pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
     url
 }
 
-#[allow(clippy::collapsible_if)]
 fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
-    let uia = uiautomation::UIAutomation::new().ok()?;
-
     let root_hwnd = unsafe {
         let ancestor = windows::Win32::UI::WindowsAndMessaging::GetAncestor(
             hwnd,
@@ -439,96 +458,180 @@ fn active_browser_url_uncached(hwnd: HWND) -> Option<String> {
         if ancestor.0.is_null() { hwnd } else { ancestor }
     };
 
-    let root = uia
+    // Wake up Chromium accessibility provider if dormant
+    use windows::core::Interface;
+    let mut _acc: Option<windows::Win32::UI::Accessibility::IAccessible> = None;
+    const OBJID_CLIENT: u32 = 0xFFFFFFFC; // -4i32 as u32
+    let _ = unsafe {
+        windows::Win32::UI::Accessibility::AccessibleObjectFromWindow(
+            root_hwnd,
+            OBJID_CLIENT,
+            &windows::Win32::UI::Accessibility::IAccessible::IID,
+            &mut _acc as *mut _ as *mut _,
+        )
+    };
+
+    let uia = match uiautomation::UIAutomation::new()
+        .or_else(|_| uiautomation::UIAutomation::new_direct())
+    {
+        Ok(u) => u,
+        Err(e) => {
+            tracing::debug!(error = ?e, "active_browser_url_uncached: UIAutomation init failed");
+            return None;
+        }
+    };
+
+    let root = match uia
         .element_from_handle(uiautomation::types::Handle::from(root_hwnd.0 as isize))
         .or_else(|_| uia.element_from_handle(uiautomation::types::Handle::from(hwnd.0 as isize)))
-        .ok()?;
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::debug!(error = ?e, "active_browser_url_uncached: element_from_handle failed");
+            return None;
+        }
+    };
 
     fn clean_url_candidate(val: &str) -> Option<String> {
-        let v = val.trim();
+        let v = val
+            .trim()
+            .trim_matches(['"', '\'', '<', '>', '(', ')', '[', ']']);
         if v.is_empty() {
             return None;
         }
         if v.starts_with("http://") || v.starts_with("https://") || v.starts_with("file:///") {
             return Some(v.to_string());
         }
-        if v.starts_with("localhost") || v.starts_with("127.0.0.1") {
-            return Some(v.to_string());
+        let host_part = v.split(['/', ':', '?', '#']).next().unwrap_or(v);
+        if host_part == "localhost" || host_part == "127.0.0.1" {
+            return Some(format!("http://{v}"));
         }
         // Validate domain format (reject pure numbers like "1.2.3", require alphabetical host chars)
-        if v.contains('.') && !v.contains(' ') && !v.chars().all(|c| c.is_ascii_digit() || c == '.')
+        if host_part.contains('.')
+            && !v.contains(' ')
+            && !host_part.chars().all(|c| c.is_ascii_digit() || c == '.')
+            && host_part.chars().any(|c| c.is_ascii_alphabetic())
         {
-            let host_part = v.split(['/', ':', '?']).next().unwrap_or(v);
-            if host_part.contains('.') && host_part.chars().any(|c| c.is_ascii_alphabetic()) {
-                return Some(v.to_string());
+            return Some(format!("https://{v}"));
+        }
+        None
+    }
+
+    fn extract_url_from_text(text: &str) -> Option<String> {
+        let trimmed = text.trim();
+        if let Some(url) = clean_url_candidate(trimmed) {
+            return Some(url);
+        }
+        for part in trimmed.split_whitespace() {
+            if let Some(url) = clean_url_candidate(part) {
+                return Some(url);
             }
         }
         None
     }
 
-    // 1. Check Document elements (which in Chrome/Edge directly carry current page URL in ValuePattern)
-    if let Ok(doc_cond) = uia.create_property_condition(
-        uiautomation::types::UIProperty::ControlType,
-        (uiautomation::controls::ControlType::Document as i32).into(),
-        None,
-    ) {
-        if let Ok(docs) = root.find_all(uiautomation::types::TreeScope::Descendants, &doc_cond) {
-            for doc in docs {
-                if let Ok(val_pattern) = doc.get_pattern::<uiautomation::patterns::UIValuePattern>()
-                {
-                    if let Ok(val) = val_pattern.get_value() {
-                        if let Some(url) = clean_url_candidate(&val) {
-                            return Some(url);
-                        }
+    fn extract_url_from_element(ele: &uiautomation::UIElement) -> Option<String> {
+        if let Ok(url_variant) = ele.get_property_value(uiautomation::types::UIProperty::ValueValue)
+            && let Ok(url) = url_variant.get_string()
+            && let Some(clean) = extract_url_from_text(&url)
+        {
+            return Some(clean);
+        }
+        if let Ok(val_pattern) = ele.get_pattern::<uiautomation::patterns::UIValuePattern>()
+            && let Ok(val) = val_pattern.get_value()
+            && let Some(clean) = extract_url_from_text(&val)
+        {
+            return Some(clean);
+        }
+        if let Ok(legacy) = ele.get_pattern::<uiautomation::patterns::UILegacyIAccessiblePattern>()
+        {
+            if let Ok(val) = legacy.get_value()
+                && let Some(clean) = extract_url_from_text(&val)
+            {
+                return Some(clean);
+            }
+            if let Ok(name) = legacy.get_name()
+                && let Some(clean) = extract_url_from_text(&name)
+            {
+                return Some(clean);
+            }
+            if let Ok(desc) = legacy.get_description()
+                && let Some(clean) = extract_url_from_text(&desc)
+            {
+                return Some(clean);
+            }
+        }
+        if let Ok(url_variant) =
+            ele.get_property_value(uiautomation::types::UIProperty::LegacyIAccessibleValue)
+            && let Ok(url) = url_variant.get_string()
+            && let Some(clean) = extract_url_from_text(&url)
+        {
+            return Some(clean);
+        }
+        if let Ok(url_variant) = ele.get_property_value(uiautomation::types::UIProperty::HelpText)
+            && let Ok(url) = url_variant.get_string()
+            && let Some(clean) = extract_url_from_text(&url)
+        {
+            return Some(clean);
+        }
+        if let Ok(text_pattern) = ele.get_pattern::<uiautomation::patterns::UITextPattern>()
+            && let Ok(range) = text_pattern.get_document_range()
+            && let Ok(text) = range.get_text(-1)
+            && let Some(clean) = extract_url_from_text(&text)
+        {
+            return Some(clean);
+        }
+        if let Ok(name) = ele.get_name()
+            && let Some(clean) = extract_url_from_text(&name)
+        {
+            return Some(clean);
+        }
+        None
+    }
+
+    // Fast path 0: Check the currently focused element (the webpage or selection control)
+    // and walk up its ancestor chain to find the Document or Address bar!
+    if let Ok(focused) = uia.get_focused_element() {
+        if let Some(url) = extract_url_from_element(&focused) {
+            return Some(url);
+        }
+        let walker = uia
+            .get_control_view_walker()
+            .or_else(|_| uia.get_raw_view_walker());
+        if let Ok(w) = walker {
+            let mut current = focused;
+            for _ in 0..12 {
+                if let Ok(parent) = w.get_parent(&current) {
+                    if let Some(url) = extract_url_from_element(&parent) {
+                        return Some(url);
                     }
+                    current = parent;
+                } else {
+                    break;
                 }
             }
         }
     }
 
-    // 2. Check Edit elements (Address Bar / Omnibox)
-    if let Ok(edit_cond) = uia.create_property_condition(
-        uiautomation::types::UIProperty::ControlType,
-        (uiautomation::controls::ControlType::Edit as i32).into(),
-        None,
-    ) {
-        if let Ok(edits) = root.find_all(uiautomation::types::TreeScope::Descendants, &edit_cond) {
-            for edit in edits {
-                if let Ok(val_pattern) =
-                    edit.get_pattern::<uiautomation::patterns::UIValuePattern>()
-                {
-                    if let Ok(val) = val_pattern.get_value() {
-                        if let Some(url) = clean_url_candidate(&val) {
-                            return Some(url);
-                        }
-                    }
-                }
-                if let Ok(legacy) =
-                    edit.get_pattern::<uiautomation::patterns::UILegacyIAccessiblePattern>()
-                {
-                    if let Ok(val) = legacy.get_value() {
-                        if let Some(url) = clean_url_candidate(&val) {
-                            return Some(url);
-                        }
-                    }
-                    if let Ok(name) = legacy.get_name() {
-                        for part in name.split_whitespace() {
-                            if let Some(url) = clean_url_candidate(part) {
-                                return Some(url);
-                            }
-                        }
-                    }
-                }
-                if let Ok(text_pattern) =
-                    edit.get_pattern::<uiautomation::patterns::UITextPattern>()
-                {
-                    if let Ok(range) = text_pattern.get_document_range() {
-                        if let Ok(text) = range.get_text(-1) {
-                            if let Some(url) = clean_url_candidate(&text) {
-                                return Some(url);
-                            }
-                        }
-                    }
+    // Check interactive controls: Edit, ComboBox, Document, Custom, Pane
+    let control_types = [
+        uiautomation::controls::ControlType::Edit,
+        uiautomation::controls::ControlType::ComboBox,
+        uiautomation::controls::ControlType::Document,
+        uiautomation::controls::ControlType::Custom,
+        uiautomation::controls::ControlType::Pane,
+    ];
+
+    for ct in control_types {
+        if let Ok(cond) = uia.create_property_condition(
+            uiautomation::types::UIProperty::ControlType,
+            (ct as i32).into(),
+            None,
+        ) && let Ok(elements) = root.find_all(uiautomation::types::TreeScope::Descendants, &cond)
+        {
+            for ele in elements {
+                if let Some(url) = extract_url_from_element(&ele) {
+                    return Some(url);
                 }
             }
         }
