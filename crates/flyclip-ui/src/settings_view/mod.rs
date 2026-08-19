@@ -150,7 +150,7 @@ impl SettingsView {
         Self {
             version: version.into(),
             auto_trigger: true,
-            clipboard_fallback: false,
+            clipboard_fallback: true,
             hold_trigger: true,
             start_with_windows: false,
             clipboard_stood_down: false,
@@ -324,7 +324,7 @@ impl SettingsView {
     }
 
     /// Checks if a process name is already present in app_rules.
-    pub fn is_app_excluded(&self, process_name: &str) -> bool {
+    pub fn has_app_rule(&self, process_name: &str) -> bool {
         self.app_rules.iter().any(|r| {
             let p = r.pattern.trim();
             let proc_clean = process_name.trim();

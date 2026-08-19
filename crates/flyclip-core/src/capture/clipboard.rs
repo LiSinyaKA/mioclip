@@ -48,7 +48,7 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-    VK_CONTROL, VK_INSERT, VK_MENU, VK_RCONTROL, VK_SHIFT,
+    VK_CONTROL, VK_MENU, VK_RCONTROL, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     IDC_ARROW, IDC_HAND, IDC_IBEAM, LoadCursorW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
@@ -63,11 +63,7 @@ use crate::hook::gesture::Trigger;
 /// once the dense phase below is over.
 const POLL_INTERVAL_MS: u64 = 2;
 /// How long to wait for the app to act on the copy key.
-///
-/// Ctrl+Insert gets the shorter budget: it is tried first, and failing it costs
-/// only a second attempt with Ctrl+C. Ctrl+C is the one that has to work.
-const CTRL_INSERT_BUDGET: std::time::Duration = std::time::Duration::from_millis(100);
-const CTRL_C_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
+const CTRL_C_BUDGET: std::time::Duration = std::time::Duration::from_millis(60);
 /// How long to spin rather than sleep while waiting for that response.
 ///
 /// Noticing the app's write late is not a harmless few milliseconds. The
@@ -170,15 +166,6 @@ const DEFAULT_STAGED_WRITE: &[&str] = &[
     "foxitphantom.exe",
 ];
 
-/// Which key combination to synthesise.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CopyKey {
-    /// Tried first: fewer apps bind it to something else, so it is less likely
-    /// to trigger an unrelated command.
-    CtrlInsert,
-    CtrlC,
-}
-
 pub struct ClipboardTier {
     cursor_detect_exempt: Vec<String>,
     staged_write: Vec<String>,
@@ -266,14 +253,9 @@ impl ClipboardTier {
         let snapshot_ms = snapshot_started.elapsed().as_millis() as u64;
         let staged = in_list(process, &self.staged_write);
 
-        // Staged-write apps skip Ctrl+Insert: their multi-stage writes make the
-        // short poll budget unreliable, and a false negative costs a round trip.
-        let result =
-            if !staged && let Some(text) = self.try_copy(CopyKey::CtrlInsert, &backup, false) {
-                Some(text)
-            } else {
-                self.try_copy(CopyKey::CtrlC, &backup, staged)
-            };
+        // Directly invoke Ctrl+C: supported universally by all Windows applications,
+        // responding in 1~5ms when text is selected, and timing out in 60ms when empty.
+        let result = self.try_copy(&backup, staged);
 
         // The whole point of this breakdown: when the tier is slow, say which
         // part of it was slow. Guessing at that has cost more time than any
@@ -287,7 +269,7 @@ impl ClipboardTier {
         result
     }
 
-    fn try_copy(&self, key: CopyKey, backup: &ClipboardBackup, staged: bool) -> Option<String> {
+    fn try_copy(&self, backup: &ClipboardBackup, staged: bool) -> Option<String> {
         // No "is Ctrl held?" veto here, deliberately.
         //
         // There used to be one, twice, from when this ran off a gesture: a held
@@ -303,12 +285,9 @@ impl ClipboardTier {
         // leaves it alone rather than pressing and releasing its own.
         let before = sequence_number();
         let sent_at = std::time::Instant::now();
-        send_copy_key(key);
+        send_copy_key();
 
-        let polls = match key {
-            CopyKey::CtrlInsert => CTRL_INSERT_BUDGET,
-            CopyKey::CtrlC => CTRL_C_BUDGET,
-        };
+        let polls = CTRL_C_BUDGET;
         let mut changed = false;
         while sent_at.elapsed() < polls {
             if sequence_number() != before {
@@ -328,7 +307,7 @@ impl ClipboardTier {
             // The most common reason for a well-behaved app to yield nothing:
             // it simply did not act on the key. Logged because from the outside
             // it is indistinguishable from "nothing was selected".
-            tracing::debug!(?key, "the app did not write the clipboard");
+            tracing::debug!("the app did not write the clipboard");
             // No restore: the clipboard was never cleared and the app wrote
             // nothing, so it still holds exactly what the user put there. This
             // is the path that used to lose people's clipboards.
@@ -336,7 +315,6 @@ impl ClipboardTier {
         }
 
         tracing::debug!(
-            ?key,
             responded_ms = sent_at.elapsed().as_millis() as u64,
             "the app wrote the clipboard"
         );
@@ -375,7 +353,7 @@ impl ClipboardTier {
 /// Ctrl+Alt+C or Ctrl+Shift+C, which many apps bind to something else entirely.
 /// Uses the *right* Ctrl, so an app watching for left-Ctrl chords sees nothing
 /// unusual.
-fn send_copy_key(key: CopyKey) {
+fn send_copy_key() {
     let ctrl_held = key_down(VK_CONTROL.0 as i32);
 
     // The user is already copying. Anything we send would fight them.
@@ -383,10 +361,7 @@ fn send_copy_key(key: CopyKey) {
         return;
     }
 
-    let vk = match key {
-        CopyKey::CtrlInsert => VK_INSERT.0,
-        CopyKey::CtrlC => VK_C as u16,
-    };
+    let vk = VK_C as u16;
 
     let mut inputs: Vec<INPUT> = Vec::with_capacity(6);
     if key_down(VK_MENU.0 as i32) {

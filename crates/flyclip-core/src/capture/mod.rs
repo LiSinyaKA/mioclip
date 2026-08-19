@@ -204,7 +204,45 @@ impl Engine {
             "UIA yielded no selection; falling through"
         );
 
-        // When UIA yielded no text selection:
+        // Determine whether this application permits synthetic copy key injection:
+        // - AppCaptureMode::PureUia => Strictly prohibited (always non-invasive deferred)
+        // - AppCaptureMode::Aggressive => Allowed
+        // - None (unconfigured app) => Respects global clipboard_fallback setting and cursor heuristics
+        let allow_synthetic_keys = match app_mode {
+            Some(crate::rules::AppCaptureMode::PureUia) => false,
+            Some(crate::rules::AppCaptureMode::Aggressive) => true,
+            _ => {
+                self.clipboard_enabled
+                    && self.clipboard.should_attempt(
+                        trigger,
+                        &process,
+                        attempt.control_type,
+                        triggered_by_user,
+                    )
+            }
+        };
+
+        if allow_synthetic_keys {
+            // Fetch selected text via clipboard fallback (with snapshot & restore)
+            if let Some(text) = self.clipboard.fetch_on_demand(&process)
+                && !text.trim().is_empty()
+            {
+                tracing::debug!(
+                    process = %process,
+                    chars = text.chars().count(),
+                    "captured text via clipboard fallback"
+                );
+                return Some(Selection {
+                    text,
+                    deferred: false,
+                    method: CaptureMethod::Clipboard,
+                    pos_level: trigger.fallback_pos_level,
+                    ..base
+                });
+            }
+        }
+
+        // When UIA and clipboard fallback yielded no selected text:
         // 1. DoubleClick without text selection:
         //    - In an editable area => Offer Paste-only bar (PopClip standard empty insertion point behavior).
         //    - Non-editable area => Decline completely (0 popup).
@@ -228,24 +266,6 @@ impl Engine {
         }
 
         // 2. Drag / ShiftClick selection gestures:
-        // Determine whether this application permits synthetic copy key injection:
-        // - AppCaptureMode::PureUia => Strictly prohibited (always non-invasive deferred)
-        // - AppCaptureMode::Aggressive => Allowed
-        // - None (unconfigured app) => Respects global clipboard_fallback setting and cursor heuristics
-        let allow_synthetic_keys = match app_mode {
-            Some(crate::rules::AppCaptureMode::PureUia) => false,
-            Some(crate::rules::AppCaptureMode::Aggressive) => true,
-            _ => {
-                self.clipboard_enabled
-                    && self.clipboard.should_attempt(
-                        trigger,
-                        &process,
-                        attempt.control_type,
-                        triggered_by_user,
-                    )
-            }
-        };
-
         if !allow_synthetic_keys {
             // When automatic clipboard key simulation is disabled or declined
             // (e.g. PureUia mode, or clipboard fallback disabled), fall back to
@@ -257,24 +277,6 @@ impl Engine {
             return Some(Selection {
                 text: String::new(),
                 deferred: true,
-                method: CaptureMethod::Clipboard,
-                pos_level: trigger.fallback_pos_level,
-                ..base
-            });
-        }
-
-        // Fetch selected text via clipboard fallback (with snapshot & restore)
-        if let Some(text) = self.clipboard.fetch_on_demand(&process)
-            && !text.trim().is_empty()
-        {
-            tracing::debug!(
-                process = %process,
-                chars = text.chars().count(),
-                "captured text via clipboard fallback"
-            );
-            return Some(Selection {
-                text,
-                deferred: false,
                 method: CaptureMethod::Clipboard,
                 pos_level: trigger.fallback_pos_level,
                 ..base

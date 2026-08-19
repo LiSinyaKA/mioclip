@@ -72,7 +72,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             auto_trigger: true,
-            clipboard_fallback: false,
+            clipboard_fallback: true,
             hold_trigger: true,
             // PopClip's default; documented in their guide as the threshold
             // after which a still hold pops the bar.

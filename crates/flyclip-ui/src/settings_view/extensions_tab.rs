@@ -45,7 +45,7 @@ impl SettingsView {
 
         // Drop indicator at the end
         if let Some(hover_idx) = self.drag_hover_index {
-            if hover_idx >= matching_indices.len() {
+            if hover_idx >= self.extensions.len() {
                 list = list.child(div().h(px(3.0)).w_full().bg(t.accent).rounded(px(2.0)));
             }
         }
@@ -117,7 +117,8 @@ impl SettingsView {
                                     .child("📂")
                                     .child(i.open_ext_folder()),
                             )
-                            .child(
+                            .child({
+                                let market_url = i.extension_market_url();
                                 div()
                                     .id("btn-explore-market")
                                     .px(px(12.0))
@@ -134,15 +135,13 @@ impl SettingsView {
                                     .gap(px(6.0))
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(|_, _, _, _| {
-                                            let _ = flyclip_exec::open_url(
-                                                "https://flyclip-app.github.io/extensions/",
-                                            );
+                                        cx.listener(move |_, _, _, _| {
+                                            let _ = flyclip_exec::open_url(market_url);
                                         }),
                                     )
                                     .child("🚀")
-                                    .child(i.visit_ext_market()),
-                            ),
+                                    .child(i.visit_ext_market())
+                            }),
                     ),
             )
             .child({

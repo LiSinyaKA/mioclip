@@ -365,7 +365,7 @@ impl SettingsView {
         let p_name = app.process_name.clone();
         let p_name_clone = p_name.clone();
         let w_title = app.window_title.clone();
-        let is_already_added = self.is_app_excluded(&p_name);
+        let is_already_added = self.has_app_rule(&p_name);
 
         div()
             .id(gpui::SharedString::from(format!("modal-pick-{}", p_name)))

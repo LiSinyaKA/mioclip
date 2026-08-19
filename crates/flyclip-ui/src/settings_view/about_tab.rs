@@ -173,6 +173,9 @@ impl SettingsView {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
+                                    if this.update_checking {
+                                        return;
+                                    }
                                     this.update_checking = true;
                                     cx.notify();
                                     (this.on_check_update)(cx);
@@ -190,16 +193,8 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .child(link_card(
-                        "🌐",
-                        i.about_website(),
-                        "https://flyclip-app.github.io",
-                    ))
-                    .child(link_card(
-                        "🧩",
-                        i.about_market(),
-                        "https://flyclip-app.github.io/extensions/",
-                    ))
+                    .child(link_card("🌐", i.about_website(), i.official_website_url()))
+                    .child(link_card("🧩", i.about_market(), i.extension_market_url()))
                     .child(link_card(
                         "💻",
                         i.about_repo(),

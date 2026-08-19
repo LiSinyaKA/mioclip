@@ -74,6 +74,24 @@ impl I18n {
         self.locale.starts_with("zh")
     }
 
+    /// Online extension marketplace URL localized for the current active language.
+    pub fn extension_market_url(&self) -> &'static str {
+        if self.is_zh() {
+            "https://flyclip-app.github.io/zh/extensions/"
+        } else {
+            "https://flyclip-app.github.io/extensions/"
+        }
+    }
+
+    /// Official website URL localized for the current active language.
+    pub fn official_website_url(&self) -> &'static str {
+        if self.is_zh() {
+            "https://flyclip-app.github.io/zh/"
+        } else {
+            "https://flyclip-app.github.io"
+        }
+    }
+
     #[inline]
     pub fn t(&self, key: &str) -> String {
         rust_i18n::t!(key, locale = self.locale).into_owned()
@@ -685,5 +703,20 @@ mod tests {
             en.banner_installed("Translation"),
             "Extension \"Translation\" successfully installed and enabled!"
         );
+
+        // URL localization
+        assert_eq!(
+            zh.extension_market_url(),
+            "https://flyclip-app.github.io/zh/extensions/"
+        );
+        assert_eq!(
+            en.extension_market_url(),
+            "https://flyclip-app.github.io/extensions/"
+        );
+        assert_eq!(
+            zh.official_website_url(),
+            "https://flyclip-app.github.io/zh/"
+        );
+        assert_eq!(en.official_website_url(), "https://flyclip-app.github.io");
     }
 }

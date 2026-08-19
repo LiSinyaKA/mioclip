@@ -106,19 +106,6 @@ impl AppFrame {
                         return;
                     }
                 }
-
-                // 2b. Explicit URL Selection Exclusion (when selected text is itself a URL)
-                if (selection.text.starts_with("http://")
-                    || selection.text.starts_with("https://")
-                    || selection.text.starts_with("file:///"))
-                    && flyclip_core::is_url_excluded(&selection.text, &self.settings.excluded_urls)
-                {
-                    tracing::info!(
-                        text = %selection.text,
-                        "selection suppressed by excluded url rule"
-                    );
-                    return;
-                }
             }
         }
 
