@@ -85,7 +85,11 @@ impl Default for Settings {
             hotkey: "Ctrl+Alt+Q".into(),
             bar_offset: 0,
             extension_order: Vec::new(),
-            disabled_extensions: Vec::new(),
+            disabled_extensions: vec![
+                "flyclip.mail".into(),
+                "flyclip.upper".into(),
+                "flyclip.lower".into(),
+            ],
             extension_options: std::collections::HashMap::new(),
             extension_sources: std::collections::HashMap::new(),
             extension_icons: std::collections::HashMap::new(),

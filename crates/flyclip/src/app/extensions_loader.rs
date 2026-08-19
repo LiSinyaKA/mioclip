@@ -402,20 +402,20 @@ pub fn compose(
 pub fn builtin_entries() -> Vec<ExtensionEntry> {
     const CONFIGS: &[(&str, &str)] = &[
         (
-            "flyclip.paste",
-            r#"{ "name": { "en": "Paste", "zh": "粘贴" }, "description": { "en": "Paste text from clipboard", "zh": "粘贴剪贴板文本" }, "actions": [{ "title": { "en": "Paste", "zh": "粘贴" }, "icon": "paste", "command": "paste", "requirements": ["paste"] }] }"#,
+            "flyclip.open-link",
+            r#"{ "name": { "en": "Open Link", "zh": "打开链接" }, "description": { "en": "Open URL in default browser", "zh": "在默认浏览器中打开网址" }, "actions": [{ "title": { "en": "Open Link", "zh": "打开链接" }, "icon": "link", "url": "{flyclip text}", "requirements": ["url"] }] }"#,
+        ),
+        (
+            "flyclip.search",
+            r#"{ "name": { "en": "Search", "zh": "搜索" }, "description": { "en": "Search selected text with chosen search engine", "zh": "使用自选搜索引擎搜索所选文本" }, "options": [{ "identifier": "engine", "label": { "en": "Search Engine", "zh": "搜索引擎" }, "type": "multiple", "values": ["https://www.bing.com/search?q=", "https://www.google.com/search?q=", "https://www.baidu.com/s?wd=", "https://duckduckgo.com/?q="], "value labels": ["Bing", "Google", "Baidu (百度)", "DuckDuckGo"], "default value": "https://www.bing.com/search?q=" }], "actions": [{ "title": { "en": "Search", "zh": "搜索" }, "icon": "search", "url": "{flyclip option engine}{flyclip text}", "clean query": true }] }"#,
         ),
         (
             "flyclip.copy",
             r#"{ "name": { "en": "Copy", "zh": "复制" }, "description": { "en": "Copy selected text to clipboard", "zh": "复制所选文本到剪贴板" }, "actions": [{ "title": { "en": "Copy", "zh": "复制" }, "icon": "copy", "command": "copy" }] }"#,
         ),
         (
-            "flyclip.search",
-            r#"{ "name": { "en": "Search", "zh": "搜索" }, "description": { "en": "Search selected text with Bing", "zh": "使用 Bing 搜索所选文本" }, "actions": [{ "title": { "en": "Search", "zh": "搜索" }, "icon": "search", "url": "https://www.bing.com/search?q={flyclip text}", "clean query": true }] }"#,
-        ),
-        (
-            "flyclip.open-link",
-            r#"{ "name": { "en": "Open Link", "zh": "打开链接" }, "description": { "en": "Open URL in default browser", "zh": "在默认浏览器中打开网址" }, "actions": [{ "title": { "en": "Open Link", "zh": "打开链接" }, "icon": "link", "url": "{flyclip text}", "requirements": ["url"] }] }"#,
+            "flyclip.paste",
+            r#"{ "name": { "en": "Paste", "zh": "粘贴" }, "description": { "en": "Paste text from clipboard", "zh": "粘贴剪贴板文本" }, "actions": [{ "title": { "en": "Paste", "zh": "粘贴" }, "icon": "paste", "command": "paste", "requirements": ["paste"] }] }"#,
         ),
         (
             "flyclip.mail",
