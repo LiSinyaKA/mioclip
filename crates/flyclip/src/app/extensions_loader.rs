@@ -331,15 +331,19 @@ pub fn load_all(settings: &Settings) -> (Vec<ExtensionEntry>, Vec<Offer>) {
             entry.disable();
         }
     }
-    // …and their order. Anything the order does not mention keeps its place
-    // after everything it does, alphabetically as the scan sorted it.
+    // …and their order. Anything explicitly ordered comes first in that order;
+    // unlisted extensions follow at the end, sorted alphabetically by name.
     let position = |entry: &ExtensionEntry| {
-        settings
-            .extension_order
-            .iter()
-            .position(|id| id == &entry_id(entry))
+        (
+            settings
+                .extension_order
+                .iter()
+                .position(|id| id == &entry_id(entry))
+                .unwrap_or(usize::MAX),
+            entry.name.to_lowercase(),
+        )
     };
-    entries.sort_by_key(|entry| (position(entry), entry.name.to_lowercase()));
+    entries.sort_by_key(|entry| position(entry));
 
     let actions = compose(&entries, &settings.extension_icons);
     (entries, actions)
@@ -418,16 +422,16 @@ pub fn builtin_entries() -> Vec<ExtensionEntry> {
             r#"{ "name": { "en": "Paste", "zh": "粘贴" }, "description": { "en": "Paste text from clipboard", "zh": "粘贴剪贴板文本" }, "actions": [{ "title": { "en": "Paste", "zh": "粘贴" }, "icon": "paste", "command": "paste", "requirements": ["paste"] }] }"#,
         ),
         (
-            "flyclip.mail",
-            r#"{ "name": { "en": "Send Email", "zh": "发邮件" }, "description": { "en": "Compose email to selected address", "zh": "向所选邮箱地址撰写邮件" }, "actions": [{ "title": { "en": "Send Email", "zh": "发邮件" }, "icon": "mail", "command": "mail", "requirements": ["email"] }] }"#,
-        ),
-        (
             "flyclip.upper",
             r#"{ "name": { "en": "Uppercase", "zh": "大写" }, "description": { "en": "Convert text to uppercase", "zh": "将选中文本转换为大写" }, "actions": [{ "title": { "en": "Uppercase", "zh": "大写" }, "icon": "upper", "command": "upper", "after": "paste-result" }] }"#,
         ),
         (
             "flyclip.lower",
             r#"{ "name": { "en": "Lowercase", "zh": "小写" }, "description": { "en": "Convert text to lowercase", "zh": "将选中文本转换为小写" }, "actions": [{ "title": { "en": "Lowercase", "zh": "小写" }, "icon": "lower", "command": "lower", "after": "paste-result" }] }"#,
+        ),
+        (
+            "flyclip.mail",
+            r#"{ "name": { "en": "Send Email", "zh": "发邮件" }, "description": { "en": "Compose email to selected address", "zh": "向所选邮箱地址撰写邮件" }, "actions": [{ "title": { "en": "Send Email", "zh": "发邮件" }, "icon": "mail", "command": "mail", "requirements": ["email"] }] }"#,
         ),
     ];
 
@@ -459,4 +463,33 @@ pub fn builtin_entries() -> Vec<ExtensionEntry> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_extension_order_matches_expected() {
+        let builtin_ids: Vec<String> = builtin_entries().iter().map(entry_id).collect();
+        let expected = vec![
+            "flyclip.open-link",
+            "flyclip.search",
+            "flyclip.copy",
+            "flyclip.paste",
+            "flyclip.upper",
+            "flyclip.lower",
+            "flyclip.mail",
+        ];
+        assert_eq!(builtin_ids, expected);
+
+        let settings = Settings::default();
+        let (entries, _) = load_all(&settings);
+        let ids: Vec<String> = entries.iter().map(entry_id).collect();
+
+        // The default built-ins must be sorted in the expected order at the front,
+        // followed by any installed on-disk third party extensions.
+        assert!(ids.len() >= expected.len());
+        assert_eq!(&ids[..expected.len()], &expected[..]);
+    }
 }

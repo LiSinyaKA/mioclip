@@ -84,7 +84,15 @@ impl Default for Settings {
             // one does rather than failing quietly.
             hotkey: "Ctrl+Alt+Q".into(),
             bar_offset: 0,
-            extension_order: Vec::new(),
+            extension_order: vec![
+                "flyclip.open-link".into(),
+                "flyclip.search".into(),
+                "flyclip.copy".into(),
+                "flyclip.paste".into(),
+                "flyclip.upper".into(),
+                "flyclip.lower".into(),
+                "flyclip.mail".into(),
+            ],
             disabled_extensions: vec![
                 "flyclip.mail".into(),
                 "flyclip.upper".into(),

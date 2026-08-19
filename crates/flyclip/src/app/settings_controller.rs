@@ -358,6 +358,8 @@ impl AppFrame {
                         frame.pending_install = None;
                         let success = download_result.is_ok();
                         if success {
+                            frame.settings.extension_order.retain(|id| id != &ext_id);
+                            frame.settings.extension_order.insert(0, ext_id.clone());
                             frame
                                 .settings
                                 .extension_sources
@@ -418,6 +420,10 @@ impl AppFrame {
                     "extension snippet installed successfully at {}",
                     config_file.display()
                 );
+                let ext_id = req.id.clone().unwrap_or_else(|| req.name.clone());
+                self.settings.extension_order.retain(|id| id != &ext_id);
+                self.settings.extension_order.insert(0, ext_id);
+                self.persist();
                 true
             };
 
@@ -468,6 +474,18 @@ impl AppFrame {
                     "could not install local extension package {}: {e}",
                     src_path.display()
                 );
+            } else {
+                let ext_id = if let Some(id) = req.id.clone() {
+                    id
+                } else if let Ok((_, Some(id))) = flyclip_ext::registry::inspect_package(&src_path)
+                {
+                    id
+                } else {
+                    ext_name.clone()
+                };
+                self.settings.extension_order.retain(|id| id != &ext_id);
+                self.settings.extension_order.insert(0, ext_id);
+                self.persist();
             }
 
             // Reload all extensions into runtime and UI

@@ -60,10 +60,12 @@ fn main() {
                         .await;
                     let items = entries(variant);
                     variant += 1;
-                    let _ = cx.update(|cx| bar.set_actions(items, cx));
+                    cx.update(|cx| {
+                        bar.set_actions(items, cx);
+                    });
 
                     // Park the mouse first so the bar lands at a known place.
-                    unsafe { SetCursorPos(900, 500).ok().expect("set cursor") };
+                    unsafe { SetCursorPos(900, 500).expect("set cursor") };
                     std::thread::sleep(std::time::Duration::from_millis(40));
                     let mut cursor = POINT::default();
                     unsafe {
@@ -79,11 +81,11 @@ fn main() {
                     // Hover a button, then leave.
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     let (x, y, _w, h) = bar.placed_rect();
-                    unsafe { SetCursorPos(x + 50, y + h / 2).ok().expect("hover move") };
+                    unsafe { SetCursorPos(x + 50, y + h / 2).expect("hover move") };
                     println!("hovering at ({},{})", x + 50, y + h / 2);
                     std::thread::sleep(std::time::Duration::from_millis(2500));
 
-                    unsafe { SetCursorPos(900, 680).ok().expect("move away") };
+                    unsafe { SetCursorPos(900, 680).expect("move away") };
                     std::thread::sleep(std::time::Duration::from_millis(600));
                     tooltip.hide();
                     bar.hide();

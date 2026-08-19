@@ -252,8 +252,6 @@ impl SettingsView {
             ExtensionKind::Separator => i.tag_separator(),
         };
 
-        let initial_char = row.name.chars().next().unwrap_or('★');
-
         // Check if this card is being dragged
         let is_dragging = self.dragging_extension == Some(index);
 
@@ -324,75 +322,36 @@ impl SettingsView {
                     .child("⋮⋮"),
             )
             .child(
+                // Extension name and tag
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
+                    .gap(px(8.0))
                     .flex_1()
                     .min_w(px(0.0))
                     .child(
-                        // Extension Icon Badge
-                        if is_sep {
-                            div()
-                                .size(px(32.0))
-                                .flex_shrink_0()
-                                .rounded(px(7.0))
-                                .bg(t.bg)
-                                .border_1()
-                                .border_color(t.card_border)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(div().w(px(2.0)).h(px(16.0)).bg(t.accent).rounded(px(1.0)))
-                        } else {
-                            div()
-                                .size(px(32.0))
-                                .flex_shrink_0()
-                                .rounded(px(7.0))
-                                .bg(t.accent_subtle)
-                                .border_1()
-                                .border_color(t.accent)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_size(px(14.0))
-                                .text_color(t.accent)
-                                .child(initial_char.to_string())
-                        },
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child(if is_sep {
+                                i.separator_title()
+                            } else {
+                                row.name.clone()
+                            }),
                     )
                     .child(
-                        // Extension name and tag
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.text_primary)
-                                    .child(if is_sep {
-                                        i.separator_title()
-                                    } else {
-                                        row.name.clone()
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
-                                    .bg(t.bg)
-                                    .border_1()
-                                    .border_color(t.card_border)
-                                    .text_size(px(10.5))
-                                    .text_color(t.text_muted)
-                                    .child(tag_label),
-                            ),
+                            .flex_shrink_0()
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(t.bg)
+                            .border_1()
+                            .border_color(t.card_border)
+                            .text_size(px(10.5))
+                            .text_color(t.text_muted)
+                            .child(tag_label),
                     ),
             )
             .child(
