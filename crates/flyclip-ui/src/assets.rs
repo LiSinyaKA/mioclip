@@ -9,6 +9,10 @@ use gpui::{AssetSource, SharedString};
 
 /// Every icon this build knows about, as `(path, bytes)`.
 const ICONS: &[(&str, &[u8])] = &[
+    (
+        "flyclip_icon.png",
+        include_bytes!("../../../assets/flyclip_icon.png"),
+    ),
     ("icons/copy.svg", include_bytes!("../assets/icons/copy.svg")),
     (
         "icons/paste.svg",

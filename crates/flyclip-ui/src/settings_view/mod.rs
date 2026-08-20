@@ -1,8 +1,8 @@
 //! The settings window: modern, themed, bilingual, modularized architecture.
 
 use gpui::{
-    App, Context, Entity, FocusHandle, MouseButton, Render, SharedString, Window, div, prelude::*,
-    px, svg,
+    App, Context, Entity, FocusHandle, MouseButton, Render, SharedString, Window, div, img,
+    prelude::*, px, svg,
 };
 
 use crate::i18n::{I18n, Language};
@@ -470,19 +470,9 @@ impl SettingsView {
                             .gap(px(10.0))
                             .px(px(4.0))
                             .child(
-                                div()
+                                img("flyclip_icon.png")
                                     .size(px(32.0))
-                                    .rounded(px(8.0))
-                                    .bg(t.accent)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        svg()
-                                            .path("icons/paste.svg")
-                                            .size(px(17.0))
-                                            .text_color(rgba_const(0xffffffff)),
-                                    ),
+                                    .rounded(px(8.0)),
                             )
                             .child(
                                 div()

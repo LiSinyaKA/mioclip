@@ -48,64 +48,6 @@ impl SettingsView {
             .flex_col()
             .gap(px(20.0))
             .child(
-                // Hero Banner
-                div()
-                    .p(px(24.0))
-                    .rounded(px(14.0))
-                    .bg(t.card_bg)
-                    .border_1()
-                    .border_color(t.card_border)
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(14.0))
-                            .child(
-                                div()
-                                    .size(px(48.0))
-                                    .rounded(px(12.0))
-                                    .bg(t.accent)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        svg()
-                                            .path("icons/paste.svg")
-                                            .size(px(24.0))
-                                            .text_color(rgba_const(0xffffffff)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_size(px(20.0))
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(t.text_primary)
-                                            .child("FlyClip"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(t.accent)
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .child(format!("Release v{}", self.version)),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(t.text_secondary)
-                            .child(i.about_tagline()),
-                    ),
-            )
-            .child(
                 // Software Update Card
                 div()
                     .p(px(16.0))
