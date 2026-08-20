@@ -38,7 +38,8 @@ WizardStyle=modern
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=commandline dialog
 ArchitecturesInstallIn64BitMode=x64compatible
-CloseApplications=yes
+CloseApplications=force
+CloseApplicationsFilter=*.exe
 RestartApplications=no
 
 [Languages]
@@ -52,6 +53,7 @@ chinesesimplified.UninstallSubPrompt=此操作将从系统中移除 FlyClip 应�
 chinesesimplified.CleanUserDataCheckbox=同时删除用户数据目录（包含自定义配置、已装插件与日志）
 chinesesimplified.BtnUninstall=卸载 (&U)
 chinesesimplified.BtnCancel=取消 (&C)
+chinesesimplified.AutoStart=开机自动启动 FlyClip
 
 english.UninstallTitle=FlyClip Uninstall
 english.UninstallPrompt=Are you sure you want to uninstall FlyClip?
@@ -59,10 +61,11 @@ english.UninstallSubPrompt=This will remove FlyClip application files from your 
 english.CleanUserDataCheckbox=Also delete user data directory (settings, extensions, and logs)
 english.BtnUninstall=Uninstall (&U)
 english.BtnCancel=Cancel (&C)
+english.AutoStart=Launch FlyClip on system startup
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "autostart"; Description: "开机自动启动 FlyClip (Launch on system startup)"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "autostart"; Description: "{cm:AutoStart}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
 Source: "{#SourceDir}\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
@@ -93,9 +96,19 @@ Type: files; Name: "{app}\flyclip.log"
 var
   CleanUserData: Boolean;
 
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Result := '';
+  // Force close any running instance of flyclip before installing or updating files
+  Exec('taskkill.exe', '/F /IM {#AppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(250);
+end;
+
 function InitializeUninstall(): Boolean;
 var
-  I: Integer;
+  I, ResultCode: Integer;
   UninstallForm: TSetupForm;
   TitleLabel, SubLabel: TLabel;
   CleanCheckBox: TNewCheckBox;
@@ -103,6 +116,10 @@ var
 begin
   Result := True;
   CleanUserData := False;
+
+  // Force close any running instance of flyclip before uninstalling
+  Exec('taskkill.exe', '/F /IM {#AppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(250);
 
   // Support silent uninstallation parameter: unins000.exe /SILENT /CLEANDATA=1
   for I := 1 to ParamCount do

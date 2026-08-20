@@ -14,8 +14,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, FindWindowW, HWND_BROADCAST, PostMessageW, RegisterClassW,
-    RegisterWindowMessageW, SendMessageW, WINDOW_EX_STYLE, WM_COPYDATA, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    RegisterWindowMessageW, SendMessageW, WINDOW_EX_STYLE, WM_CLOSE, WM_COPYDATA, WM_ENDSESSION,
+    WM_QUERYENDSESSION, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -158,6 +158,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     if msg == raise_message() {
         if let Some(handler) = ON_RAISE.get() {
             (*handler)();
+        }
+        return LRESULT(0);
+    }
+
+    if msg == WM_CLOSE {
+        std::process::exit(0);
+    }
+
+    if msg == WM_QUERYENDSESSION {
+        return LRESULT(1);
+    }
+
+    if msg == WM_ENDSESSION {
+        if w.0 != 0 {
+            std::process::exit(0);
         }
         return LRESULT(0);
     }
