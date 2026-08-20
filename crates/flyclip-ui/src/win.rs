@@ -21,10 +21,10 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST,
-    IsWindowVisible, MA_NOACTIVATE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, WINDOW_EX_STYLE, WINDOWPOS,
-    WM_ACTIVATE, WM_MOUSEACTIVATE, WM_WINDOWPOSCHANGING, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST,
+    IsWindowVisible, LWA_ALPHA, MA_NOACTIVATE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowLongPtrW,
+    SetWindowPos, WINDOW_EX_STYLE, WINDOWPOS, WM_ACTIVATE, WM_MOUSEACTIVATE, WM_WINDOWPOSCHANGING,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 /// Subclass procedure intercepting WM_MOUSEACTIVATE, WM_WINDOWPOSCHANGING and
@@ -89,6 +89,29 @@ pub fn make_non_activating(hwnd: HWND) {
     suppress_border(hwnd);
     suppress_shadow(hwnd);
     let _ = unsafe { SetWindowSubclass(hwnd, Some(bar_subclass_proc), 1, 0) };
+}
+
+/// Configure a layered, non-activating window with hardware alpha blending (for HUD notifications).
+pub fn make_layered_window(hwnd: HWND) {
+    let current = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+    let wanted = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED).0 as isize;
+    unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, current | wanted) };
+    set_window_alpha(hwnd, 0);
+    suppress_border(hwnd);
+    suppress_shadow(hwnd);
+    let _ = unsafe { SetWindowSubclass(hwnd, Some(bar_subclass_proc), 1, 0) };
+}
+
+/// Set the window alpha transparency (0 = fully invisible, 255 = fully opaque) via DWM.
+pub fn set_window_alpha(hwnd: HWND, alpha: u8) {
+    let _ = unsafe {
+        SetLayeredWindowAttributes(
+            hwnd,
+            windows::Win32::Foundation::COLORREF(0),
+            alpha,
+            LWA_ALPHA,
+        )
+    };
 }
 
 /// Stop DWM drawing its own non-client rendering around the window.

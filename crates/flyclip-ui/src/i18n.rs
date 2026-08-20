@@ -678,6 +678,26 @@ impl I18n {
     pub fn update_ready_to_install_desc(&self) -> String {
         self.t("update.ready_to_install_desc")
     }
+
+    // Startup HUD Notification
+    pub fn startup_hud_title(&self) -> String {
+        self.t("startup_hud.title")
+    }
+    pub fn startup_hud_status_active(&self) -> String {
+        self.t("startup_hud.status_active")
+    }
+    pub fn startup_hud_desc(&self, hotkey: &str) -> String {
+        if hotkey.trim().is_empty() {
+            self.t("startup_hud.desc_default")
+        } else {
+            rust_i18n::t!(
+                "startup_hud.desc_with_hotkey",
+                locale = self.locale,
+                hotkey = hotkey
+            )
+            .into_owned()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -703,6 +723,14 @@ mod tests {
             en.banner_installed("Translation"),
             "Extension \"Translation\" successfully installed and enabled!"
         );
+
+        // Startup HUD localization
+        assert_eq!(zh.startup_hud_title(), "FlyClip");
+        assert_eq!(en.startup_hud_title(), "FlyClip");
+        assert_eq!(zh.startup_hud_status_active(), "已启动到后台托盘");
+        assert_eq!(en.startup_hud_status_active(), "Started in Background Tray");
+        assert!(zh.startup_hud_desc("Ctrl+Alt+Q").contains("Ctrl+Alt+Q"));
+        assert!(en.startup_hud_desc("Ctrl+Alt+Q").contains("Ctrl+Alt+Q"));
 
         // URL localization
         assert_eq!(

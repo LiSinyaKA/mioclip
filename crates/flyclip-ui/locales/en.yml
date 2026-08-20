@@ -204,5 +204,11 @@ update:
   no_release_notes: "No release notes provided."
   ready_to_install_desc: "Installer package is ready. Click below to launch setup."
 
+startup_hud:
+  title: "FlyClip"
+  status_active: "Started in Background Tray"
+  desc_with_hotkey: "Select text to pop action bar, or press %{hotkey}"
+  desc_default: "Select text anywhere to pop up the action bar"
+
 
 

@@ -128,6 +128,7 @@ fn main() -> anyhow::Result<()> {
     gpui_platform::application()
         .with_assets(flyclip_ui::assets::Assets)
         .run(|cx| {
+            cx.set_quit_mode(gpui::QuitMode::Explicit);
             if let Err(e) = app::build(cx, settings, shared) {
                 tracing::error!("could not start the app: {e}");
                 cx.quit();

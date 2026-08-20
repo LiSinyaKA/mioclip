@@ -174,6 +174,23 @@ pub fn build(cx: &mut App, settings: Settings, shared: Arc<Shared>) -> anyhow::R
     })
     .detach();
 
+    // Show animated startup HUD notification ("已启动到后台托盘")
+    let (hud_title, hud_badge, hud_subtitle) = {
+        let frame_ref = frame.read(cx);
+        let i18n = flyclip_ui::I18n::new(
+            flyclip_ui::Language::from_u8(frame_ref.settings.language),
+            flyclip_core::system_is_chinese(),
+        );
+        let title = i18n.startup_hud_title();
+        let badge = i18n.startup_hud_status_active();
+        let subtitle = i18n.startup_hud_desc(&frame_ref.settings.hotkey);
+        (title, badge, subtitle)
+    };
+
+    if let Err(e) = flyclip_ui::StartupHud::show(cx, hud_title, hud_badge, hud_subtitle) {
+        tracing::warn!("could not show startup hud: {e}");
+    }
+
     // Pre-warm the tooltip window during idle (2s after startup) so first hover has 0 latency.
     let weak = frame.downgrade();
     cx.spawn(async move |cx| {
@@ -191,10 +208,10 @@ pub fn build(cx: &mut App, settings: Settings, shared: Arc<Shared>) -> anyhow::R
     })
     .detach();
 
-    // Trim initial working set once UI initialization and GPU pipelines settle.
+    // Trim initial working set once HUD animation, UI initialization and GPU pipelines settle.
     cx.spawn(async move |cx| {
         cx.background_executor()
-            .timer(std::time::Duration::from_millis(1000))
+            .timer(std::time::Duration::from_millis(2800))
             .await;
         flyclip_core::win::trim_working_set();
     })

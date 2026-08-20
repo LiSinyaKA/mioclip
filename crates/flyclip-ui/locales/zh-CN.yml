@@ -204,5 +204,11 @@ update:
   no_release_notes: "暂无版本说明"
   ready_to_install_desc: "安装包已准备就绪，点击下方按钮将立即启动安装程序。"
 
+startup_hud:
+  title: "FlyClip"
+  status_active: "已启动到后台托盘"
+  desc_with_hotkey: "选中文本即刻弹出动作栏，或按 %{hotkey} 唤出"
+  desc_default: "在任意窗口选中文本即可弹出动作栏"
+
 
 

@@ -53,20 +53,30 @@ MSAA 捕获层、打包与签名。
 提权窗口（任务管理器、注册表编辑器）读不到选区，这条至今无解——
 要么整体提权，要么走 `uiAccess`（需签名并装进 Program Files）。
 
-## 文档
+## 文档导航
 
-- [`docs/RULES.md`](docs/RULES.md) —— **排除规则系统规范与使用指南**：应用排除、网站通配符、白名单机制、多浏览器 UIA 捕获架构与基准压测
-- [`docs/EXTENSIONS.md`](docs/EXTENSIONS.md) —— **扩展规范与开发指南**：动作分类优先级、内嵌 JS 引擎、跨平台调用 CLI / 本地 HTTP 服务（Pot & STranslate）、WebDAV 多端同步兼容
-- [`docs/GPUI_UI_GUIDELINES.md`](docs/GPUI_UI_GUIDELINES.md) —— **GPUI 界面开发与防崩溃规范**：异步文件对话框、焦点管理与交互原则
-- [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) —— 需求与技术方案：做什么、怎么做、为什么这么定
-- [`docs/ROADMAP.md`](docs/ROADMAP.md) —— 计划与进度，含踩过的坑和被推翻的结论
+### 📋 产品策划与路线规划
+- [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) —— **产品需求与行为定义**：核心场景、三条不可妥协原则、选区捕获与动作条窗口行为
+- [`docs/ROADMAP.md`](docs/ROADMAP.md) —— **开发计划与进度路线图**：里程碑规划（M0-M7）、各阶段技术债务与实机踩坑记录
 
-## 诊断
+### 📐 核心架构与技术规范
+- [`docs/POPUP_LOGIC.md`](docs/POPUP_LOGIC.md) —— **选区捕获与弹出逻辑设计**：鼠标手势状态机、UIA 四阶抓词流水线、智能可编辑性探测
+- [`docs/RULES.md`](docs/RULES.md) —— **排除规则系统规范**：应用排除、网站通配符、白名单机制、多浏览器 UIA 捕获架构与基准压测
+- [`docs/EXTENSIONS.md`](docs/EXTENSIONS.md) —— **扩展规范与开发指南**：PopClip 兼容模型、内嵌 JS 引擎、跨平台调用 CLI / 本地服务、WebDAV 多端同步
+- [`docs/GPUI_UI_GUIDELINES.md`](docs/GPUI_UI_GUIDELINES.md) —— **GPUI 界面开发规范**：异步文件对话框、焦点管理、Theme Token 色彩与交互原则
+
+### 🛠️ 工具与工程维护
+- [`docs/TOOLS.md`](docs/TOOLS.md) —— **工具与工程维护总览**：构建发布脚本、打包器、性能画像探针与数据同步工具
+- [`docs/ICONS.md`](docs/ICONS.md) —— **图标设计与图标库规范**：24×24 视口标准、45+ 内置精选图标库与 5 步新增图标流程
+
+## 诊断与维护工具
 
 ```powershell
 scripts\dev.bat -Example clipprobe   # 剪贴板被谁占着、占多久
 scripts\dev.bat -Example spike       # 手动划词，看捕获链每一层的结果
-scripts\dev.bat -Example corpus      # 跑 PopClip 扩展语料
+scripts\dev.bat -Example hooktest    # 底层全局鼠标钩子自检
+scripts\dev.bat -Example corpus      # 跑 PopClip 扩展语料库批量解析
+python scripts\update_tld.py         # 自动从 IANA 同步最新 TLD 顶级域名库
 ```
 
 ## 致谢与许可

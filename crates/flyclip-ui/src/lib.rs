@@ -8,6 +8,7 @@ pub mod bar;
 pub mod bar_view;
 pub mod i18n;
 pub mod settings_view;
+pub mod startup_hud;
 pub mod text_input;
 pub mod theme;
 pub mod tooltip;
@@ -20,6 +21,7 @@ pub use settings_view::{
     Banner, ExtensionActionInfo, ExtensionKind, ExtensionRow, InstallDialog, OptionField,
     OptionFieldKind, Page, RunningAppInfo, SettingsCallbacks, SettingsView, UpdateDialogState,
 };
+pub use startup_hud::StartupHud;
 pub use text_input::TextInput;
 pub use theme::{Theme, ThemeMode};
 pub use tooltip::Tooltip;
