@@ -232,7 +232,7 @@ impl StartupHud {
                 let elapsed = start.elapsed().as_secs_f32() * 1000.0;
                 if elapsed >= total_ms {
                     win::hide_native(hwnd);
-                    let _ = cx.update(|cx| {
+                    cx.update(|cx| {
                         let _ = handle.update(cx, |_, window, _| {
                             window.remove_window();
                         });
