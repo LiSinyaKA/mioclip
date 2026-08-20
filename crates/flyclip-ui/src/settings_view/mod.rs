@@ -469,11 +469,7 @@ impl SettingsView {
                             .items_center()
                             .gap(px(10.0))
                             .px(px(4.0))
-                            .child(
-                                img("flyclip_icon.png")
-                                    .size(px(32.0))
-                                    .rounded(px(8.0)),
-                            )
+                            .child(img("flyclip_icon.png").size(px(32.0)).rounded(px(8.0)))
                             .child(
                                 div()
                                     .flex()

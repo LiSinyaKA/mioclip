@@ -33,7 +33,7 @@ use types::{EVENTS, LiveButton};
 /// Everything the UI thread owns, as one GPUI entity.
 pub struct AppFrame {
     pub(crate) bar: Bar,
-    pub(crate) tooltip: Tooltip,
+    pub(crate) tooltip: Option<Tooltip>,
     pub(crate) settings_window: Option<gpui::WindowHandle<SettingsView>>,
     /// The gpui id of the settings window, to notice its closing.
     pub(crate) settings_id: Option<gpui::WindowId>,
@@ -53,6 +53,7 @@ pub struct AppFrame {
     /// then the installed ones, both ordered by the user's saved order.
     pub(crate) extensions: Vec<ExtensionEntry>,
     pub(crate) pending_install: Option<crate::protocol::InstallRequest>,
+    pub(crate) trim_generation: usize,
 }
 
 /// Register the passive-mode hotkey.
@@ -107,7 +108,6 @@ pub fn build(cx: &mut App, settings: Settings, shared: Arc<Shared>) -> anyhow::R
     let bar_hwnd = bar.hwnd().0 as isize;
     shared.set_bar_hwnd(bar_hwnd);
     types::set_bar_hwnd(bar_hwnd);
-    let tooltip = Tooltip::open(cx)?;
 
     let tray = Tray::create(settings.auto_trigger)?;
     let beacon = crate::single::Beacon::create(raise)?;
@@ -125,7 +125,7 @@ pub fn build(cx: &mut App, settings: Settings, shared: Arc<Shared>) -> anyhow::R
 
     let frame = cx.new(|_| AppFrame {
         bar,
-        tooltip,
+        tooltip: None,
         settings_window: None,
         settings_id: None,
         tray,
@@ -138,6 +138,7 @@ pub fn build(cx: &mut App, settings: Settings, shared: Arc<Shared>) -> anyhow::R
         shared,
         extensions,
         pending_install: None,
+        trim_generation: 0,
     });
 
     // Bar clicks run on this thread's state; wire the handler now that the
@@ -167,8 +168,35 @@ pub fn build(cx: &mut App, settings: Settings, shared: Arc<Shared>) -> anyhow::R
             if frame.settings_id == Some(id) {
                 frame.settings_window = None;
                 frame.settings_id = None;
+                flyclip_core::win::trim_working_set();
             }
         });
+    })
+    .detach();
+
+    // Pre-warm the tooltip window during idle (2s after startup) so first hover has 0 latency.
+    let weak = frame.downgrade();
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(2000))
+            .await;
+        let _ = weak.update(cx, |frame, cx| {
+            if frame.tooltip.is_none() {
+                match Tooltip::open(cx) {
+                    Ok(tip) => frame.tooltip = Some(tip),
+                    Err(e) => tracing::warn!("could not pre-warm tooltip window: {e}"),
+                }
+            }
+        });
+    })
+    .detach();
+
+    // Trim initial working set once UI initialization and GPU pipelines settle.
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(1000))
+            .await;
+        flyclip_core::win::trim_working_set();
     })
     .detach();
 
@@ -202,10 +230,35 @@ impl AppFrame {
         match event {
             Event::Dismiss => {
                 tracing::debug!("dismissed");
-                self.tooltip.hide();
+                if let Some(tooltip) = &self.tooltip {
+                    tooltip.hide();
+                }
                 self.bar.hide();
+
+                // Debounce working set trim by 3 seconds to avoid system-call churn on rapid interactions
+                self.trim_generation = self.trim_generation.wrapping_add(1);
+                let target_gen = self.trim_generation;
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(3))
+                        .await;
+                    let _ = cx.update(|cx| {
+                        let _ = weak.update(cx, |frame, _| {
+                            if frame.trim_generation == target_gen
+                                && frame.settings_window.is_none()
+                            {
+                                flyclip_core::win::trim_working_set();
+                            }
+                        });
+                    });
+                })
+                .detach();
             }
-            Event::Show(selection, is_hotkey) => self.show_bar(&selection, is_hotkey, cx),
+            Event::Show(selection, is_hotkey) => {
+                // Invalidate any pending debounced working set trim
+                self.trim_generation = self.trim_generation.wrapping_add(1);
+                self.show_bar(&selection, is_hotkey, cx);
+            }
             Event::Command(command) => self.command(command, cx),
             Event::Raise => self.show_main(cx),
             Event::RequestInstall(req) => self.show_install_dialog(req, cx),

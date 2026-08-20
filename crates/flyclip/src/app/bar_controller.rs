@@ -53,7 +53,9 @@ impl AppFrame {
         cx: &mut gpui::Context<AppFrame>,
     ) {
         // A stale tooltip from the previous selection must not outlive it.
-        self.tooltip.hide();
+        if let Some(tooltip) = &self.tooltip {
+            tooltip.hide();
+        }
 
         if !is_hotkey {
             // 1. Check Application Rules (Disabled mode)
@@ -200,7 +202,9 @@ impl AppFrame {
 
         if entries.is_empty() {
             tracing::debug!("no action matched this selection; nothing to show");
-            self.tooltip.hide();
+            if let Some(tooltip) = &self.tooltip {
+                tooltip.hide();
+            }
             self.bar.hide();
             return;
         }
@@ -229,9 +233,21 @@ impl AppFrame {
             // need, so anything that changes the bar hides the tooltip too —
             // here, on clicks, on dismiss, on a new selection.
             Some(title) => {
-                self.tooltip.show_below(self.bar.placed_rect(), &title, cx);
+                if self.tooltip.is_none() {
+                    match flyclip_ui::Tooltip::open(cx) {
+                        Ok(tip) => self.tooltip = Some(tip),
+                        Err(e) => tracing::warn!("could not open tooltip window: {e}"),
+                    }
+                }
+                if let Some(tooltip) = &self.tooltip {
+                    tooltip.show_below(self.bar.placed_rect(), &title, cx);
+                }
             }
-            None => self.tooltip.hide(),
+            None => {
+                if let Some(tooltip) = &self.tooltip {
+                    tooltip.hide();
+                }
+            }
         }
     }
 
@@ -249,7 +265,9 @@ impl AppFrame {
                 return;
             };
             if !self.actions[button.action].action.stay_visible {
-                self.tooltip.hide();
+                if let Some(tooltip) = &self.tooltip {
+                    tooltip.hide();
+                }
                 self.bar.hide();
             }
             Job {
@@ -278,6 +296,7 @@ impl AppFrame {
         let modifiers = flyclip_exec::current_modifiers();
         let spawned = std::thread::Builder::new()
             .name("flyclip-action".into())
+            .stack_size(512 * 1024)
             .spawn(move || run_job(job, modifiers));
         if let Err(e) = spawned {
             tracing::warn!("could not start the action thread: {e}");
@@ -298,7 +317,10 @@ impl AppFrame {
         ));
         self.actions = Arc::new(compose(&self.extensions, &self.settings.extension_icons));
         self.live.clear();
-        self.tooltip.hide();
+        self.live.shrink_to_fit();
+        if let Some(tooltip) = &self.tooltip {
+            tooltip.hide();
+        }
         self.bar.hide();
     }
 }

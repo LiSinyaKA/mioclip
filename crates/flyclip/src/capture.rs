@@ -101,6 +101,7 @@ pub enum Message {
 pub fn spawn(shared: Arc<Shared>, sink: fn(Message)) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("flyclip-capture".into())
+        .stack_size(512 * 1024)
         .spawn(move || run(&shared, sink))
         .map(|_| ())
 }

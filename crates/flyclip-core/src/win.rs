@@ -875,6 +875,18 @@ fn active_browser_url_uncached(root_hwnd: HWND, process_name: &str) -> Option<St
     None
 }
 
+/// Trims the process working set memory, telling the Windows OS to reclaim unused and idle pages.
+pub fn trim_working_set() {
+    unsafe {
+        let process = windows::Win32::System::Threading::GetCurrentProcess();
+        let _ = windows::Win32::System::Threading::SetProcessWorkingSetSize(
+            process,
+            usize::MAX,
+            usize::MAX,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

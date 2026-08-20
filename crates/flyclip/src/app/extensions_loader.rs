@@ -287,6 +287,7 @@ pub fn flatten_options(
             flat.insert(field.id, field.value);
         }
     }
+    flat.shrink_to_fit();
     flat
 }
 
@@ -347,6 +348,7 @@ pub fn load_all(settings: &Settings) -> (Vec<ExtensionEntry>, Vec<Offer>) {
         )
     };
     entries.sort_by_key(|entry| position(entry));
+    entries.shrink_to_fit();
 
     let actions = compose(&entries, &settings.extension_icons);
     (entries, actions)
@@ -395,6 +397,7 @@ pub fn compose(
             Err(e) => tracing::warn!("{}: {e}", entry.name),
         }
     }
+    actions.shrink_to_fit();
     actions
 }
 

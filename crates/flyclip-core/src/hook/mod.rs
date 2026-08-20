@@ -66,6 +66,7 @@ impl MouseHook {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let handle = std::thread::Builder::new()
             .name("flyclip-mouse-hook".into())
+            .stack_size(256 * 1024)
             .spawn(move || hook_thread(ready_tx))?;
 
         // The thread id is only knowable from inside the thread, and shutdown
