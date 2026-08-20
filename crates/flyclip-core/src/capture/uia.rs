@@ -257,7 +257,7 @@ impl UiaCapture {
                 RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
                 _ => {}
             }
-            if ct == Some(ControlType::Document) || ct == Some(ControlType::Window) {
+            if matches!(ct, Some(ControlType::Document | ControlType::Window)) {
                 break;
             }
         }
@@ -317,7 +317,7 @@ impl UiaCapture {
                 RangeRead::NoPattern => without_pattern += 1,
                 _ => {}
             }
-            if ct == Some(ControlType::Document) || ct == Some(ControlType::Window) {
+            if matches!(ct, Some(ControlType::Document | ControlType::Window)) {
                 break;
             }
         }

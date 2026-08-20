@@ -506,7 +506,9 @@ pub fn is_portable() -> bool {
         return true;
     }
     if let Ok(val) = std::env::var("FLYCLIP_PORTABLE") {
-        if val == "1" || val.eq_ignore_ascii_case("true") {
+        if matches!(val.as_str(), "1" | "true" | "TRUE" | "True")
+            || val.eq_ignore_ascii_case("true")
+        {
             return true;
         }
     }

@@ -93,8 +93,8 @@ fn unpack_archives(root: &Path) {
             .filter(|path| {
                 path.is_file()
                     && path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                        e.eq_ignore_ascii_case("flyclipextz")
-                            || e.eq_ignore_ascii_case("popclipextz")
+                        let e_lower = e.to_ascii_lowercase();
+                        matches!(e_lower.as_str(), "flyclipextz" | "popclipextz")
                     })
             })
             .collect::<Vec<_>>(),
@@ -267,9 +267,11 @@ pub fn inspect_package(path: &Path) -> Result<(String, Option<String>), String> 
         .find(|name| {
             let p = Path::new(name);
             p.file_name().and_then(|f| f.to_str()).is_some_and(|f| {
-                f.eq_ignore_ascii_case("Config.yaml")
-                    || f.eq_ignore_ascii_case("Config.json")
-                    || f.eq_ignore_ascii_case("Config.plist")
+                let f_lower = f.to_ascii_lowercase();
+                matches!(
+                    f_lower.as_str(),
+                    "config.yaml" | "config.json" | "config.plist"
+                )
             })
         })
         .map(str::to_string);

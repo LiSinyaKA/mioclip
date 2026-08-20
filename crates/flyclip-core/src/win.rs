@@ -228,11 +228,14 @@ pub fn is_window_editable(hwnd: HWND, process: &str) -> bool {
     if len > 0 {
         let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
         let class_lower = class_name.to_ascii_lowercase();
-        if class_lower == "edit"
-            || class_lower.starts_with("richedit")
-            || class_lower.contains("scintilla")
-            || class_lower.contains("editor")
-        {
+        let is_edit_class = match class_lower.as_str() {
+            "edit" => true,
+            s if s.starts_with("richedit") || s.contains("scintilla") || s.contains("editor") => {
+                true
+            }
+            _ => false,
+        };
+        if is_edit_class {
             let style = unsafe {
                 windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(
                     target_hwnd,
@@ -269,6 +272,43 @@ pub fn is_point_window_editable(point: crate::types::Point, process: &str) -> bo
     };
     let child_hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(pt) };
     if !child_hwnd.is_invalid() && is_window_editable(child_hwnd, process) {
+        return true;
+    }
+    false
+}
+
+/// Checks if an HWND belongs to the Windows Desktop or Taskbar.
+pub fn is_desktop_or_taskbar_window(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() || hwnd.0.is_null() {
+        return false;
+    }
+    let mut class_buf = [0u16; 256];
+    let len =
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut class_buf) };
+    if len > 0 {
+        let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
+        let class_lower = class_name.to_ascii_lowercase();
+        return matches!(
+            class_lower.as_str(),
+            "progman"
+                | "workerw"
+                | "shelldll_defview"
+                | "syslistview32"
+                | "shell_traywnd"
+                | "shell_secondarytraywnd"
+        );
+    }
+    false
+}
+
+/// Checks if a screen point is located on the Windows Desktop or Taskbar.
+pub fn is_point_desktop_or_taskbar(point: crate::types::Point) -> bool {
+    let pt = windows::Win32::Foundation::POINT {
+        x: point.x,
+        y: point.y,
+    };
+    let child_hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(pt) };
+    if !child_hwnd.is_invalid() && is_desktop_or_taskbar_window(child_hwnd) {
         return true;
     }
     false
@@ -487,6 +527,33 @@ pub fn is_browser_window(_hwnd: HWND, process_name: &str) -> bool {
     is_browser_process(process_name)
 }
 
+/// Whether the process is a recognized file manager / shell process where dragging items represents file operations rather than text selection.
+pub fn is_file_manager_process(process: &str) -> bool {
+    let p = process.to_ascii_lowercase();
+    let stem = p.strip_suffix(".exe").unwrap_or(&p);
+    matches!(
+        stem,
+        "explorer"
+            | "totalcmd"
+            | "totalcmd64"
+            | "dopus"
+            | "directoryopus"
+            | "onecommander"
+            | "files"
+            | "xyplorer"
+            | "q-dir"
+            | "tablacus"
+            | "freecommander"
+            | "clover"
+            | "xplorer2"
+            | "xplorer2_64"
+            | "xplorer2_uc"
+            | "doublecmd"
+            | "speedcommander"
+            | "altap"
+    )
+}
+
 struct BrowserUrlCacheEntry {
     url: Option<String>,
     window_title: String,
@@ -592,18 +659,16 @@ fn active_browser_url_uncached(root_hwnd: HWND, process_name: &str) -> Option<St
         if v.is_empty() {
             return None;
         }
-        if v.starts_with("http://") || v.starts_with("https://") || v.starts_with("file:///") {
-            return Some(v.to_string());
-        }
-        if v.starts_with("about:")
-            || v.starts_with("chrome://")
-            || v.starts_with("edge://")
-            || v.starts_with("brave://")
+        if let Some((scheme, _)) = v.split_once(':')
+            && matches!(
+                scheme,
+                "http" | "https" | "file" | "about" | "chrome" | "edge" | "brave"
+            )
         {
             return Some(v.to_string());
         }
         let host_part = v.split(['/', ':', '?', '#']).next().unwrap_or(v);
-        if host_part == "localhost" || host_part == "127.0.0.1" {
+        if matches!(host_part, "localhost" | "127.0.0.1") {
             return Some(format!("http://{v}"));
         }
         // Validate domain format with IANA TLD & File extension disambiguation
@@ -642,14 +707,12 @@ fn active_browser_url_uncached(root_hwnd: HWND, process_name: &str) -> Option<St
     fn is_address_bar_element(ele: &uiautomation::UIElement) -> bool {
         if let Ok(id) = ele.get_automation_id() {
             let id_lower = id.to_ascii_lowercase();
-            if id_lower == "addresseditbox"
-                || id_lower == "urlbar-input"
-                || id_lower == "view_1020"
-                || id_lower.contains("omnibox")
-                || id_lower.contains("address")
-                || id_lower.contains("urlbar")
-            {
-                return true;
+            match id_lower.as_str() {
+                "addresseditbox" | "urlbar-input" | "view_1020" => return true,
+                s if s.contains("omnibox") || s.contains("address") || s.contains("urlbar") => {
+                    return true;
+                }
+                _ => {}
             }
         }
         if let Ok(name) = ele.get_name() {
@@ -764,17 +827,12 @@ fn active_browser_url_uncached(root_hwnd: HWND, process_name: &str) -> Option<St
     }
 
     // Fast path 1: Process-specific targeted Address Bar AutomationIds
-    let targeted_ids: &[&str] = if stem == "msedge" {
-        &["addressEditBox"]
-    } else if stem.contains("firefox")
-        || stem == "zen"
-        || stem == "waterfox"
-        || stem == "librewolf"
-        || stem == "floorp"
-    {
-        &["urlbar-input"]
-    } else {
-        &["view_1020", "addressEditBox", "urlbar-input"]
+    let targeted_ids: &[&str] = match stem {
+        "msedge" => &["addressEditBox"],
+        s if s.contains("firefox") || matches!(s, "zen" | "waterfox" | "librewolf" | "floorp") => {
+            &["urlbar-input"]
+        }
+        _ => &["view_1020", "addressEditBox", "urlbar-input"],
     };
 
     for &auto_id in targeted_ids {
@@ -815,4 +873,29 @@ fn active_browser_url_uncached(root_hwnd: HWND, process_name: &str) -> Option<St
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_desktop_invalid_window_check() {
+        let invalid = HWND::default();
+        assert!(!is_desktop_or_taskbar_window(invalid));
+        assert!(!is_window_editable(invalid, "explorer.exe"));
+    }
+
+    #[test]
+    fn test_file_manager_process_check() {
+        assert!(is_file_manager_process("explorer.exe"));
+        assert!(is_file_manager_process("EXPLORER.EXE"));
+        assert!(is_file_manager_process("totalcmd64.exe"));
+        assert!(is_file_manager_process("dopus.exe"));
+        assert!(is_file_manager_process("clover.exe"));
+        assert!(is_file_manager_process("xplorer2_64.exe"));
+        assert!(is_file_manager_process("doublecmd.exe"));
+        assert!(!is_file_manager_process("notepad.exe"));
+        assert!(!is_file_manager_process("chrome.exe"));
+    }
 }

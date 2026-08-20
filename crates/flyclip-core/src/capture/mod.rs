@@ -71,6 +71,58 @@ impl Engine {
         let hwnd = win::foreground_window()?;
         let process = win::process_name(hwnd).unwrap_or_default();
 
+        // When triggered by user hotkey, bypass gesture heuristics and proceed to capture
+        if !triggered_by_user {
+            let is_ibeam = win::is_cursor_ibeam(trigger.down_cursor)
+                || win::is_cursor_ibeam(trigger.up_cursor);
+
+            // If the cursor is NOT I-Beam, check if the gesture occurred on the Windows Desktop,
+            // Taskbar, or in a File Manager where dragging represents file manipulation.
+            if !is_ibeam {
+                // 1. Desktop or Taskbar suppression
+                if win::is_desktop_or_taskbar_window(hwnd)
+                    || win::is_point_desktop_or_taskbar(trigger.mouse_start)
+                    || win::is_point_desktop_or_taskbar(trigger.mouse_end)
+                {
+                    tracing::debug!(
+                        process = %process,
+                        "gesture on Windows Desktop or Taskbar with non-IBeam cursor; ignoring"
+                    );
+                    return None;
+                }
+
+                // 2. File Manager suppression (Explorer, Total Commander, Directory Opus, etc.)
+                if win::is_file_manager_process(&process) {
+                    tracing::debug!(
+                        process = %process,
+                        "gesture in file manager with non-IBeam cursor (file/folder interaction); ignoring"
+                    );
+                    return None;
+                }
+
+                // If foreground process is not a file manager, check if drag originated from one
+                let start_hwnd = unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(
+                        windows::Win32::Foundation::POINT {
+                            x: trigger.mouse_start.x,
+                            y: trigger.mouse_start.y,
+                        },
+                    )
+                };
+                if !start_hwnd.is_invalid() {
+                    let start_process = win::process_name(start_hwnd).unwrap_or_default();
+                    if win::is_file_manager_process(&start_process) {
+                        tracing::debug!(
+                            process = %process,
+                            start_process = %start_process,
+                            "drag originated from file manager with non-IBeam cursor; ignoring"
+                        );
+                        return None;
+                    }
+                }
+            }
+        }
+
         let app_mode = crate::rules::match_app_rule(&process, &self.app_rules);
 
         // 1. If this app is configured as Disabled and not triggered by user hotkey,
@@ -266,13 +318,29 @@ impl Engine {
         }
 
         // 2. Drag / ShiftClick selection gestures:
-        if !allow_synthetic_keys {
+        let is_text_selection_likely = win::is_cursor_ibeam(trigger.down_cursor)
+            || win::is_cursor_ibeam(trigger.up_cursor)
+            || is_editable
+            || matches!(
+                attempt.control_type,
+                Some(
+                    uiautomation::controls::ControlType::Document
+                        | uiautomation::controls::ControlType::Text
+                        | uiautomation::controls::ControlType::Edit
+                )
+            );
+
+        if !allow_synthetic_keys && is_text_selection_likely {
             // When automatic clipboard key simulation is disabled or declined
             // (e.g. PureUia mode, or clipboard fallback disabled), fall back to
-            // Deferred Selection on drag gestures:
+            // Deferred Selection on drag gestures over text:
             tracing::debug!(
                 process = %process,
-                "UIA yielded no selection, using non-invasive deferred capture"
+                is_ibeam_down = win::is_cursor_ibeam(trigger.down_cursor),
+                is_ibeam_up = win::is_cursor_ibeam(trigger.up_cursor),
+                is_editable,
+                control_type = ?attempt.control_type,
+                "UIA yielded no selection, using non-invasive deferred capture for text selection"
             );
             return Some(Selection {
                 text: String::new(),

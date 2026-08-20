@@ -42,10 +42,19 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let invocation_arg = args.iter().skip(1).find(|arg| {
         let trimmed = arg.trim().trim_matches('"');
+        if trimmed.starts_with("flyclip://") {
+            return true;
+        }
         let lower = trimmed.to_lowercase();
-        lower.starts_with("flyclip://")
-            || lower.ends_with(".flyclipextz")
-            || lower.ends_with(".flyclipext")
+        lower
+            .rsplit_once('.')
+            .map(|(_, ext)| {
+                matches!(
+                    ext,
+                    "flyclipextz" | "flyclipext" | "popclipextz" | "popclipext"
+                )
+            })
+            .unwrap_or(false)
     });
 
     let Some(_claim) = single::claim() else {

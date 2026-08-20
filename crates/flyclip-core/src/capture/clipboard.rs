@@ -221,6 +221,12 @@ impl ClipboardTier {
             return true;
         }
 
+        // In file managers (Explorer, Total Commander, etc.), dragging with arrow or hand cursor
+        // is dragging/selecting files or directories, NEVER selecting text.
+        if crate::win::is_file_manager_process(process) {
+            return false;
+        }
+
         if trigger.up_cursor != arrow && trigger.up_cursor != hand {
             return in_list(process, &self.cursor_detect_exempt);
         }
@@ -957,24 +963,36 @@ fn restore_metafile(entry: &FormatEntry) {
 /// application-defined handle types that cannot safely be locked.
 fn is_skipped_format(format: u32) -> bool {
     let f = format as u16;
-    if matches!(
-        f,
-        f if f == CF_TEXT.0
-            || f == CF_OEMTEXT.0
-            || f == CF_LOCALE.0
-            || f == CF_BITMAP.0
-            || f == CF_PALETTE.0
-            || f == CF_METAFILEPICT.0
-            || f == CF_OWNERDISPLAY.0
-            || f == CF_DSPTEXT.0
-            || f == CF_DSPBITMAP.0
-            || f == CF_DSPMETAFILEPICT.0
-            || f == CF_DSPENHMETAFILE.0
-    ) {
-        return true;
+    const CF_TEXT_VAL: u16 = CF_TEXT.0;
+    const CF_OEMTEXT_VAL: u16 = CF_OEMTEXT.0;
+    const CF_LOCALE_VAL: u16 = CF_LOCALE.0;
+    const CF_BITMAP_VAL: u16 = CF_BITMAP.0;
+    const CF_PALETTE_VAL: u16 = CF_PALETTE.0;
+    const CF_METAFILEPICT_VAL: u16 = CF_METAFILEPICT.0;
+    const CF_OWNERDISPLAY_VAL: u16 = CF_OWNERDISPLAY.0;
+    const CF_DSPTEXT_VAL: u16 = CF_DSPTEXT.0;
+    const CF_DSPBITMAP_VAL: u16 = CF_DSPBITMAP.0;
+    const CF_DSPMETAFILEPICT_VAL: u16 = CF_DSPMETAFILEPICT.0;
+    const CF_DSPENHMETAFILE_VAL: u16 = CF_DSPENHMETAFILE.0;
+
+    match f {
+        CF_TEXT_VAL
+        | CF_OEMTEXT_VAL
+        | CF_LOCALE_VAL
+        | CF_BITMAP_VAL
+        | CF_PALETTE_VAL
+        | CF_METAFILEPICT_VAL
+        | CF_OWNERDISPLAY_VAL
+        | CF_DSPTEXT_VAL
+        | CF_DSPBITMAP_VAL
+        | CF_DSPMETAFILEPICT_VAL
+        | CF_DSPENHMETAFILE_VAL => true,
+        _ => match format {
+            f if (CF_PRIVATEFIRST.0 as u32..=CF_PRIVATELAST.0 as u32).contains(&f) => true,
+            f if (CF_GDIOBJFIRST.0 as u32..=CF_GDIOBJLAST.0 as u32).contains(&f) => true,
+            _ => false,
+        },
     }
-    (format >= CF_PRIVATEFIRST.0 as u32 && format <= CF_PRIVATELAST.0 as u32)
-        || (format >= CF_GDIOBJFIRST.0 as u32 && format <= CF_GDIOBJLAST.0 as u32)
 }
 
 /// Read the clipboard as text, preferring Unicode and falling back to ANSI.

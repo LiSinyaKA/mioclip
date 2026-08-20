@@ -115,10 +115,17 @@ pub fn handle_arg(raw: &str) {
         handle_url(trimmed);
     } else {
         let path = std::path::Path::new(trimmed);
-        if path.exists()
-            || trimmed.to_lowercase().ends_with(".flyclipextz")
-            || trimmed.to_lowercase().ends_with(".flyclipext")
-        {
+        let lower = trimmed.to_lowercase();
+        let is_ext_suffix = lower
+            .rsplit_once('.')
+            .map(|(_, ext)| {
+                matches!(
+                    ext,
+                    "flyclipextz" | "flyclipext" | "popclipextz" | "popclipext"
+                )
+            })
+            .unwrap_or(false);
+        if path.exists() || is_ext_suffix {
             handle_path(path);
         } else {
             crate::app::post(crate::app::Event::Raise);
@@ -143,12 +150,21 @@ pub fn handle_paths(paths: Vec<std::path::PathBuf>) {
                 path.file_name()
                     .and_then(|f| f.to_str())
                     .is_some_and(|name| {
-                        let lower = name.to_lowercase();
-                        lower.ends_with(".flyclipextz")
-                            || lower.ends_with(".flyclipext")
-                            || (path.is_dir()
-                                && (path.join("Config.yaml").exists()
-                                    || path.join("Config.json").exists()))
+                        let has_ext_suffix = name
+                            .to_lowercase()
+                            .rsplit_once('.')
+                            .map(|(_, ext)| {
+                                matches!(
+                                    ext,
+                                    "flyclipextz" | "flyclipext" | "popclipextz" | "popclipext"
+                                )
+                            })
+                            .unwrap_or(false);
+                        let has_config = path.is_dir()
+                            && (path.join("Config.yaml").exists()
+                                || path.join("Config.json").exists()
+                                || path.join("Config.plist").exists());
+                        has_ext_suffix || has_config
                     })
             })
             .collect();
@@ -208,7 +224,7 @@ pub fn handle_url(raw_url: &str) {
         None => (url_body.trim_matches('/'), ""),
     };
 
-    if action == "install-extension" || action == "install" {
+    if matches!(action, "install-extension" | "install") {
         let req = parse_install_query(query);
         crate::app::post(crate::app::Event::RequestInstall(req));
     } else {

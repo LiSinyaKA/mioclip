@@ -156,10 +156,13 @@ pub fn describe_row(
     let mut actions = action_infos(entry);
     if let Some(ci) = &custom_icon {
         for act in &mut actions {
-            if ci == crate::settings::CUSTOM_ICON_TEXT || ci == crate::settings::CUSTOM_ICON_NONE {
-                act.icon_name = None;
-            } else {
-                act.icon_name = Some(ci.clone());
+            match ci.as_str() {
+                crate::settings::CUSTOM_ICON_TEXT | crate::settings::CUSTOM_ICON_NONE => {
+                    act.icon_name = None;
+                }
+                _ => {
+                    act.icon_name = Some(ci.clone());
+                }
             }
         }
     }
