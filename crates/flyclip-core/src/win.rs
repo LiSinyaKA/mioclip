@@ -156,45 +156,68 @@ pub fn is_window_editable(hwnd: HWND, process: &str) -> bool {
     let proc_lower = process.to_ascii_lowercase();
     let stem = proc_lower.strip_suffix(".exe").unwrap_or(&proc_lower);
 
-    // Known text editor / IDE processes where selections are in editable documents
-    const EDITABLE_PROCS: &[&str] = &[
-        "notepad",
-        "notepad++",
-        "code",
-        "devenv",
-        "clion",
-        "idea64",
-        "pycharm64",
-        "webstorm64",
-        "sublime_text",
-        "wordpad",
-        "winword",
-        "excel",
-        "powerpnt",
-        "typora",
-        "obsidian",
-        "cursor",
-        "zed",
-        "neovide",
-        "windowsterminal",
-        "feishu",
-        "lark",
-        "dingtalk",
-        "wechat",
-        "weixin",
-        "wechatappex",
-        "qq",
-        "qqnt",
-        "qqapp",
-        "tim",
-        "telegram",
-        "slack",
-        "discord",
-        "teams",
-        "ms-teams",
-        "msteams",
-    ];
-    if EDITABLE_PROCS.contains(&stem) {
+    // 1. Pure text editors, IDEs and programmer tools where the entire client area is an editable document
+    let is_editor = matches!(
+        stem,
+        // Windows & Classic / Lightweight Text Editors
+        "notepad"
+            | "notepad++"
+            | "notepad--"
+            | "notepad2"
+            | "notepad3"
+            | "notepad4"
+            | "notepadnext"
+            | "emeditor"
+            | "emed64"
+            | "emed32"
+            | "editplus"
+            | "ultraedit"
+            | "uex"
+            | "uex64"
+            | "sublime_text"
+            | "textpad"
+            | "geany"
+            | "kate"
+            | "scite"
+            | "cudatext"
+            | "bowpad"
+            | "hbuilderx"
+            | "hx"
+            // Modern Code Editors & Terminals
+            | "code"
+            | "vscodium"
+            | "cursor"
+            | "windsurf"
+            | "zed"
+            | "neovide"
+            | "gvim"
+            | "nvim"
+            | "emacs"
+            | "windowsterminal"
+            // IDEs (Visual Studio & JetBrains)
+            | "devenv"
+            | "clion"
+            | "clion64"
+            | "idea"
+            | "idea64"
+            | "pycharm"
+            | "pycharm64"
+            | "webstorm"
+            | "webstorm64"
+            | "goland"
+            | "goland64"
+            | "rider"
+            | "rider64"
+            | "rustrover"
+            | "rustrover64"
+            | "datagrip"
+            | "datagrip64"
+            | "rubymine"
+            | "rubymine64"
+            | "studio64"
+            | "fleet"
+    );
+    if is_editor {
         return true;
     }
 
@@ -554,6 +577,9 @@ pub fn is_file_manager_process(process: &str) -> bool {
     )
 }
 
+const BROWSER_URL_CACHE_MAX_SIZE: usize = 16;
+const BROWSER_URL_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+
 struct BrowserUrlCacheEntry {
     url: Option<String>,
     window_title: String,
@@ -579,7 +605,7 @@ pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
     }
 
     let hwnd_key = root_hwnd.0 as isize;
-    let now = std::time::Instant::now();
+    let query_start = std::time::Instant::now();
     let current_title = window_title(root_hwnd);
 
     // 1. Check per-window title + TTL cache (0ms instant return if page title hasn't changed)
@@ -587,7 +613,7 @@ pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
         let cache = BROWSER_URL_CACHE.lock().unwrap();
         if let Some(entry) = cache.get(&hwnd_key) {
             if entry.window_title == current_title
-                && now.duration_since(entry.timestamp) < std::time::Duration::from_secs(10)
+                && query_start.duration_since(entry.timestamp) < BROWSER_URL_CACHE_TTL
             {
                 return entry.url.clone();
             }
@@ -597,20 +623,30 @@ pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
     // 2. Query via UIA
     let url = active_browser_url_uncached(root_hwnd, process_name);
 
-    // 3. Store in cache & keep bounded to 16 windows max
+    // 3. Store in cache (guarded against concurrent older writes) & keep bounded to MAX_SIZE
     {
         let mut cache = BROWSER_URL_CACHE.lock().unwrap();
-        cache.insert(
-            hwnd_key,
-            BrowserUrlCacheEntry {
-                url: url.clone(),
-                window_title: current_title,
-                timestamp: now,
-            },
-        );
+        let should_insert = match cache.get(&hwnd_key) {
+            Some(existing) => existing.timestamp <= query_start,
+            None => true,
+        };
+        if should_insert {
+            cache.insert(
+                hwnd_key,
+                BrowserUrlCacheEntry {
+                    url: url.clone(),
+                    window_title: current_title,
+                    timestamp: query_start,
+                },
+            );
+        }
 
-        if cache.len() > 16 {
-            if let Some((&oldest_key, _)) = cache.iter().min_by_key(|(_, e)| e.timestamp) {
+        if cache.len() > BROWSER_URL_CACHE_MAX_SIZE {
+            if let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, e)| e.timestamp)
+                .map(|(&k, _)| k)
+            {
                 cache.remove(&oldest_key);
             }
         }
@@ -618,6 +654,14 @@ pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
     url
 }
 
+/// Queries the active URL from the browser's address bar via UI Automation.
+///
+/// Employs a multi-stage search strategy:
+/// 1. Awakens dormant Chromium accessibility providers via `AccessibleObjectFromWindow`.
+/// 2. FastPath 0: Searches only within top-level `ToolBar` controls (bypassing full document DOM in < 1ms).
+/// 3. FastPath 1: Uses targeted browser AutomationIds (`addressEditBox`, `urlbar-input`, `view_1020`).
+/// 4. FastPath 2: Uses standard localized name lookups (e.g. "Address and search bar", "地址和搜索栏").
+/// 5. Path 3: Checks the currently focused element.
 fn active_browser_url_uncached(root_hwnd: HWND, process_name: &str) -> Option<String> {
     // Wake up Chromium accessibility provider if dormant
     use windows::core::Interface;

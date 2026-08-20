@@ -12,17 +12,21 @@
    - 2.2 防误触与抖动过滤 (Jitter, Drag Tolerance & Titlebar Avoidance)
    - 2.3 四类手势判定状态机 (Drag, Click, Hold, Hotkey)
    - 2.4 历史点击时序保护 (Stale Click Dismissal)
+   - 2.5 跨线程事件投递与 Win32 消息循环瞬时唤醒 (`WM_NULL` Wake-up)
+   - 2.6 非文本拖拽与特殊系统区域抑制体系 (Non-Text Drag & System Zone Suppression)
 3. [四阶文本捕获体系与历史排坑 (Capture Hierarchy)](#3-四阶文本捕获体系与历史排坑-capture-hierarchy)
    - 3.1 Tier 1: UI Automation (UIA) 元素级抓词
    - 3.2 UIA 历史疑难杂症与深度排坑 (TextPattern2, DOM Nesting, SAFEARRAY)
    - 3.3 Tier 2: 延迟抓词机制 (Deferred Selection / Lazy Evaluation)
+     - 3.3.1 延迟选词的严格门禁与空选区防误弹
    - 3.4 Tier 3: 剪贴板无损降级与并发争抢保护 (Clipboard Fallback)
 4. [智能可编辑性探测与长按精准弹出 (Smart Editability & Hold)](#4-智能可编辑性探测与长按精准弹出-smart-editability--hold)
    - 4.1 为什么必须进行细粒度可编辑性判定？
-   - 4.2 元素级四阶判定算法 (`is_element_editable`)
-   - 4.3 鼠标落点像素反查与安全祖先爬树 (`is_point_editable`)
-   - 4.4 窗口级样式与已知代码编辑器白名单 (`is_window_editable`)
-   - 4.5 场景判定与动作过滤矩阵
+   - 4.2 四梯队超快短路判定网络 (Short-Circuit Editability Evaluation)
+   - 4.3 为什么 IM / 聊天软件（微信、飞书等）严禁整体加入 `EDITABLE_PROCS`？
+   - 4.4 元素级四阶判定算法 (`is_element_editable`)
+   - 4.5 鼠标落点像素反查与安全祖先爬树 (`is_point_editable`)
+   - 4.6 场景判定与动作过滤矩阵
 5. [活动浏览器真实 URL 提取引擎 (Browser URL Extraction)](#5-活动浏览器真实-url-提取引擎-browser-url-extraction)
    - 5.1 Chromium 无障碍休眠唤醒
    - 5.2 四阶段地址栏查找流水线 (FastPath 0 ~ Path 3)
@@ -129,6 +133,47 @@ $$\text{Event.time\_ms} - \text{bar\_shown\_at} < 0 \implies \text{判定为过�
   ```
   通过向 UI 线程消息队列投递无副作用的 `WM_NULL` 空消息，**在 0.001ms 内瞬时打断 Win32 消息循环休眠**，彻底抹平了 250ms 的事件分发延迟。
 
+### 2.6 非文本拖拽与特殊系统区域抑制体系 (Non-Text Drag & System Zone Suppression)
+
+用户在日常使用 Windows 时，存在大量**位移显著但完全不属于文本选区**的鼠标拖拽行为（如桌面框选图标、文件移动、拖拽滚动条/进度条等）。若不对这些场景进行精确过滤，会导致浮动动作条频繁误弹。FlyClip 构建了三重非文本拖拽抑制防线：
+
+#### 2.6.1 桌面壁纸与任务栏框选抑制 (`is_desktop_or_taskbar_window` / `is_point_desktop_or_taskbar`)
+* **痛点场景**：用户在 Windows 桌面空白处拖拽框选多个图标（Lasso Selection），或在任务栏区域拖拽应用图标调整顺序；
+* **识别原理**：
+  * 检测目标 HWND 及起止坐标落点的 Win32 窗口类名：`Progman`、`WorkerW`、`SysListView32`（桌面图标列表）、`Shell_TrayWnd`（主任务栏）、`Shell_SecondaryTrayWnd`（副屏任务栏）；
+* **拦截策略**：只要起止点落在上述区域且光标为非工字光标（`!is_ibeam`），在捕获流水线第一微秒内直接返回 `None`，不触发任何后续 UIA 查询或剪贴板操作。
+
+#### 2.6.2 文件管理器框选与文件拖拽抑制 (`is_file_manager_process`)
+* **痛点场景**：在资源管理器或第三方文件管理工具中框选文件列表、拖拽文件到其他文件夹、拖拽调整左右目录树分割面板；
+* **覆盖工具**：Windows Explorer (`explorer.exe`)、Total Commander (`totalcmd64.exe`)、Directory Opus (`dopus.exe`)、Double Commander (`doublecmd.exe`)、XYplorer (`xyplorer.exe`)、Clover (`clover.exe`)、OneCommander 等；
+* **拦截策略**：
+  1. 检查当前前台进程是否为文件管理器；
+  2. 若前台进程已切换（如拖拽文件跨窗口放置），通过 `WindowFromPoint(trigger.mouse_start)` 溯源拖拽起始窗口；
+  3. 若起始或结束归属于文件管理器且光标为非工字光标（`!is_ibeam`），立即拦截。
+
+#### 2.6.3 滚动条、进度条、滑块与 UI 控件拖拽抑制 (Scrollbar & Slider Suppression)
+* **痛点场景**：用户在微信、飞书、浏览器、PDF 阅读器或视频播放器中拖动右侧滚动条滑块浏览内容，或拖动音频/视频进度条；
+* **识别与拦截机制**：
+  1. **光标形态初筛**：拖拽控件时的系统光标为标准箭头 `IDC_ARROW`、手型 `IDC_HAND` 或调整尺寸箭头 `IDC_SIZENS` / `IDC_SIZEWE`，绝非工字光标（`IDC_IBEAM`）；
+  2. **UIA 控件类型精准排除**：
+     ```rust
+     let is_drag_on_scrollbar_or_control = matches!(
+         attempt.control_type,
+         Some(
+             ControlType::ScrollBar
+                 | ControlType::Slider
+                 | ControlType::ProgressBar
+                 | ControlType::Thumb
+                 | ControlType::Button
+                 | ControlType::Header
+                 | ControlType::HeaderItem
+                 | ControlType::TabItem
+                 | ControlType::Separator
+         )
+     );
+     ```
+  3. **铁律：拖拽未选中文本严禁弹出**：若 UIA 和剪贴板均未提取到有效文本，且不满足 I-Beam 延迟抓词条件，状态机坚决返回 `None`，彻底终结滚动条/进度条拖动误弹。
+
 ---
 
 ## 3. 四阶文本捕获体系与历史排坑 (Capture Hierarchy)
@@ -189,6 +234,12 @@ graph TD
 * **实现**：立即利用鼠标手势坐标弹出动作条（`deferred: true`），完全不读取文本；只有当用户**主动点击了动作条上的某个按钮**时，才在后台线程执行抓词并校验 Matcher 条件。
 * **收益**：彻底消除了无意义的剪贴板争抢与性能损耗。
 
+#### 3.3.1 延迟选词的严格门禁与空选区防误弹
+延迟选词虽然带来了极高的性能与流畅度，但若缺少门禁，会将非文本拖拽误判为延迟选区：
+1. **工字光标绝对门禁**：只有在 `is_cursor_ibeam(down_cursor) || is_cursor_ibeam(up_cursor)` 成立时，才表明用户在文本段落上完成了划选；
+2. **UI 控件拖拽排除**：即使在延迟模式下，若检测到命中 `ScrollBar`、`Slider`、`ProgressBar` 等控件，直接返回 `None`；
+3. **空选区禁止生成 Paste 栏**：拖拽手势未捕获到文本时，坚决返回 `None`。空选区唤起 Paste 栏的特权仅保留给双击（`DoubleClick`）与长按（`Hold`）。
+
 ### 3.4 Tier 3: 剪贴板无损降级与并发争抢保护 (Clipboard Fallback)
 在极少数不支持 UIA 的传统 Win32 程序中：
 1. **绝不清空剪贴板**：清空剪贴板会发出全局 `WM_CLIPBOARDUPDATE`，唤醒桌面上所有剪贴板管理工具抢锁。
@@ -216,9 +267,9 @@ graph TD
                                         │
         ┌───────────────────────────────┴───────────────────────────────┐
         ▼                                                               ▼
-【梯队 1：工字光标探针 is_ibeam】 (0.0001ms)              【梯队 2：编辑器进程白名单 is_window_editable】 (0.001ms)
-Hook 采样 trigger.down/up_cursor == IDC_IBEAM           Notepad, VS Code, JetBrains, WinWord, 飞书/微信 等
-(彻底解决微信、钉钉、Telegram 等 DirectUI 自绘应用)             (窗口或类名原生可编辑)
+【梯队 1：工字光标探针 is_ibeam】 (0.0001ms)              【梯队 2：纯文本编辑器白名单 is_window_editable】 (0.001ms)
+Hook 采样 trigger.down/up_cursor == IDC_IBEAM           Notepad, VS Code, JetBrains, CLion, Typora, Obsidian 等
+(彻底解决微信、钉钉、Telegram 等 DirectUI 自绘输入框)       (主工作区天然为可编辑文档)
         │                                                               │
         └───────────────────────────────┬───────────────────────────────┘
                                         │ (均未命中时短路向下)
@@ -238,7 +289,17 @@ WindowFromPoint -> Edit / RichEdit 样式判定              element_from_point 
 1. **跨自绘框架通用性**：任何软件（无论是微信 DirectUI、Flutter、Qt、自研游戏聊天框还是各类旧版 Win32 控件），为了契合 Windows 交互规范，鼠标悬停在输入框上方时，其窗口过程必然响应 `WM_SETCURSOR` 将系统光标置为 `IDC_IBEAM`（工字型光标）；
 2. **天然防误触**：在微信聊天记录文字区、头像或侧边栏长按时，光标为普通箭头（`IDC_ARROW`），`is_ibeam` 返回 `false`，从而保持静默绝不误弹。
 
-### 4.3 元素级四阶判定算法 (`is_element_editable`)
+### 4.3 为什么 IM / 聊天软件（微信、飞书等）严禁整体加入 `EDITABLE_PROCS`？
+* **历史教训**：早期版本曾将 `wechat`、`weixin`、`feishu`、`lark`、`qq` 等应用进程名直接放入 `is_window_editable` 白名单；
+* **带来的严重副作用**：
+  1. 导致微信和飞书的**整个主窗口**（包括聊天历史记录、会话列表、通讯录侧边栏、滚动条、视频播放器进度条）都被一刀切判定为“可编辑区”；
+  2. 用户在聊天记录区划选文字时，浮动条会错误出现【剪切】按钮（实际上无法剪切对方发的消息）；
+  3. 用户在拖动消息列表的滚动条或聊天视频进度条时，抓词失败后会因为 `is_editable=true` 误触发空白 Paste 栏弹出。
+* **架构解耦准则**：
+  * **仅限主工作区天然为纯文本 / 代码编辑器的应用**（如 VS Code, Notepad++, Notepad--, EmEditor, Sublime Text, CLion 等）；
+  * 混合型 UI 软件（聊天软件、浏览器、邮件客户端）的输入框，一律通过【梯队 1：工字光标探针】和【梯队 4：UIA 元素探针】实现局部像素级精准判定。
+
+### 4.4 元素级四阶判定算法 (`is_element_editable`)
 对任意 UIA 元素进行严格的层级判定：
 
 ```rust

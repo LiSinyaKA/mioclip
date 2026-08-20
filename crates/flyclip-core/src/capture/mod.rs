@@ -61,9 +61,9 @@ impl Engine {
 
     /// Capture the selection a completed gesture just produced.
     ///
-    /// `triggered_by_user` marks a hotkey-driven capture rather than an
-    /// automatic one. It relaxes the clipboard tier's guards, since an explicit
-    /// request carries intent that a mouse gesture does not.
+    /// `triggered_by_user` marks an explicit user-driven capture (e.g. hotkey or Hold gesture)
+    /// rather than an automatic gesture. It relaxes the clipboard tier's guards, since an explicit
+    /// request carries intent that an automatic mouse drag does not.
     pub fn capture(&self, trigger: &Trigger, triggered_by_user: bool) -> Option<Selection> {
         // Deliberately the foreground window rather than the gesture's own
         // hwnd: by now focus has settled, and that is what the UIA tree is
@@ -71,11 +71,12 @@ impl Engine {
         let hwnd = win::foreground_window()?;
         let process = win::process_name(hwnd).unwrap_or_default();
 
+        // Sample I-Beam cursor status once at entry to avoid repeated Win32 GetCursorInfo queries
+        let is_ibeam =
+            win::is_cursor_ibeam(trigger.down_cursor) || win::is_cursor_ibeam(trigger.up_cursor);
+
         // When triggered by user hotkey, bypass gesture heuristics and proceed to capture
         if !triggered_by_user {
-            let is_ibeam = win::is_cursor_ibeam(trigger.down_cursor)
-                || win::is_cursor_ibeam(trigger.up_cursor);
-
             // If the cursor is NOT I-Beam, check if the gesture occurred on the Windows Desktop,
             // Taskbar, or in a File Manager where dragging represents file manipulation.
             if !is_ibeam {
@@ -136,9 +137,6 @@ impl Engine {
         // Bypassing full UIA text selection search cuts latency from 200ms+ to < 0.2ms.
         if trigger.kind == crate::hook::gesture::TriggerKind::Hold {
             // Check signals in order of lowest latency (short-circuiting expensive UIA COM queries)
-            let is_ibeam = win::is_cursor_ibeam(trigger.down_cursor)
-                || win::is_cursor_ibeam(trigger.up_cursor);
-
             let (is_editable, is_uia) = if is_ibeam
                 || win::is_window_editable(hwnd, &process)
                 || win::is_point_window_editable(trigger.mouse_end, &process)
@@ -318,50 +316,43 @@ impl Engine {
         }
 
         // 2. Drag / ShiftClick selection gestures:
-        let is_text_selection_likely = win::is_cursor_ibeam(trigger.down_cursor)
-            || win::is_cursor_ibeam(trigger.up_cursor)
-            || is_editable
-            || matches!(
-                attempt.control_type,
-                Some(
-                    uiautomation::controls::ControlType::Document
-                        | uiautomation::controls::ControlType::Text
-                        | uiautomation::controls::ControlType::Edit
-                )
-            );
+        // When both UIA and clipboard fallback yielded no selected text:
+        // A drag gesture with no selected text is only deferred if the cursor was explicitly I-Beam
+        // (e.g. PureUia / Non-invasive mode in Word/Excel where text was selected but not queried upfront).
+        // If the cursor was NOT I-Beam, the user was dragging a scrollbar, progress bar, slider, tab, or window element.
+        let is_drag_on_scrollbar_or_control = matches!(
+            attempt.control_type,
+            Some(
+                uiautomation::controls::ControlType::ScrollBar
+                    | uiautomation::controls::ControlType::Slider
+                    | uiautomation::controls::ControlType::ProgressBar
+                    | uiautomation::controls::ControlType::Thumb
+                    | uiautomation::controls::ControlType::Button
+                    | uiautomation::controls::ControlType::Header
+                    | uiautomation::controls::ControlType::HeaderItem
+                    | uiautomation::controls::ControlType::TabItem
+                    | uiautomation::controls::ControlType::Separator
+            )
+        );
 
-        if !allow_synthetic_keys && is_text_selection_likely {
-            // When automatic clipboard key simulation is disabled or declined
-            // (e.g. PureUia mode, or clipboard fallback disabled), fall back to
-            // Deferred Selection on drag gestures over text:
+        if !allow_synthetic_keys && is_ibeam && !is_drag_on_scrollbar_or_control {
             tracing::debug!(
                 process = %process,
-                is_ibeam_down = win::is_cursor_ibeam(trigger.down_cursor),
-                is_ibeam_up = win::is_cursor_ibeam(trigger.up_cursor),
-                is_editable,
-                control_type = ?attempt.control_type,
-                "UIA yielded no selection, using non-invasive deferred capture for text selection"
+                is_ibeam,
+                "UIA yielded no selection on I-Beam text drag, using non-invasive deferred capture"
             );
             return Some(Selection {
                 text: String::new(),
                 deferred: true,
                 method: CaptureMethod::Clipboard,
                 pos_level: trigger.fallback_pos_level,
+                is_editable,
                 ..base
             });
         }
 
-        if is_editable {
-            return Some(Selection {
-                text: String::new(),
-                deferred: false,
-                method: CaptureMethod::Clipboard,
-                pos_level: trigger.fallback_pos_level,
-                is_editable: true,
-                ..base
-            });
-        }
-
+        // On any Drag gesture where no text was captured and cursor is not I-Beam (e.g. scrollbar, progress bar),
+        // always decline to prevent unwanted popup.
         None
     }
 }
