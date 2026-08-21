@@ -132,12 +132,10 @@ begin
   end;
 
   // Interactive GUI uninstallation: display modern confirmation window with checkbox toggle
-  if not WizardSilent then
+  if not UninstallSilent then
   begin
-    UninstallForm := TSetupForm.Create(nil);
+    UninstallForm := CreateCustomForm(ScaleX(460), ScaleY(180), False, False);
     try
-      UninstallForm.ClientWidth := ScaleX(460);
-      UninstallForm.ClientHeight := ScaleY(180);
       UninstallForm.Caption := CustomMessage('UninstallTitle');
       UninstallForm.Position := poScreenCenter;
       UninstallForm.BorderStyle := bsDialog;
