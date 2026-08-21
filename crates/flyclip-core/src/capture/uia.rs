@@ -541,11 +541,12 @@ fn bounding_rects(range: &IUIAutomationTextRange) -> Option<(TextRect, TextRect)
     // SAFETY: the array is VT_R8 per the UIA contract; we read exactly the
     // element count the bounds reported, truncated to whole quads.
     let values = unsafe { std::slice::from_raw_parts(data as *const f64, count as usize) };
-    let quads = values.chunks_exact(4).len();
-    let mut valid = values
-        .chunks_exact(4)
+    let (quads_slice, _) = values.as_chunks::<4>();
+    let quads = quads_slice.len();
+    let mut valid = quads_slice
+        .iter()
         .filter(|q| q[2] > MIN_RECT_WIDTH && q[3] < MAX_RECT_HEIGHT)
-        .map(to_rect);
+        .map(|q| to_rect(q));
 
     let first = valid.next();
     // Scanning from the back rather than draining the whole iterator. With a
