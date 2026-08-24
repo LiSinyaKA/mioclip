@@ -227,16 +227,24 @@ pub fn is_window_editable(hwnd: HWND, process: &str) -> bool {
         return false;
     }
 
-    // Check Win32 focus window class
+    // Desktop, Taskbar and File Managers are shell containers and never editable as a whole window
+    if is_desktop_or_taskbar_window(hwnd) || is_file_manager_process(process) {
+        return false;
+    }
+
+    // Check Win32 focus window class within the window's own GUI thread
+    let thread_id =
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, None) };
     let mut thread_info = windows::Win32::UI::WindowsAndMessaging::GUITHREADINFO {
         cbSize: std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::GUITHREADINFO>()
             as u32,
         ..Default::default()
     };
-    let target_hwnd = if unsafe {
-        windows::Win32::UI::WindowsAndMessaging::GetGUIThreadInfo(0, &mut thread_info)
-    }
-    .is_ok()
+    let target_hwnd = if thread_id != 0
+        && unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetGUIThreadInfo(thread_id, &mut thread_info)
+        }
+        .is_ok()
         && !thread_info.hwndFocus.is_invalid()
     {
         thread_info.hwndFocus
@@ -244,13 +252,11 @@ pub fn is_window_editable(hwnd: HWND, process: &str) -> bool {
         hwnd
     };
 
-    let mut class_buf = [0u16; 256];
-    let len = unsafe {
-        windows::Win32::UI::WindowsAndMessaging::GetClassNameW(target_hwnd, &mut class_buf)
-    };
-    if len > 0 {
-        let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
-        let class_lower = class_name.to_ascii_lowercase();
+    if is_desktop_or_taskbar_window(target_hwnd) {
+        return false;
+    }
+
+    if let Some(class_lower) = get_hwnd_class_name(target_hwnd) {
         let is_edit_class = match class_lower.as_str() {
             "edit" => true,
             s if s.starts_with("richedit") || s.contains("scintilla") || s.contains("editor") => {
@@ -271,6 +277,11 @@ pub fn is_window_editable(hwnd: HWND, process: &str) -> bool {
     }
 
     false
+}
+
+/// Converts a raw isize pointer handle to a Win32 HWND.
+pub fn to_hwnd(raw: isize) -> HWND {
+    windows::Win32::Foundation::HWND(raw as *mut _)
 }
 
 static IBEAM_CURSOR: std::sync::LazyLock<isize> = std::sync::LazyLock::new(|| unsafe {
@@ -294,10 +305,51 @@ pub fn is_point_window_editable(point: crate::types::Point, process: &str) -> bo
         y: point.y,
     };
     let child_hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(pt) };
-    if !child_hwnd.is_invalid() && is_window_editable(child_hwnd, process) {
-        return true;
+    if child_hwnd.is_invalid() || child_hwnd.0.is_null() {
+        return false;
     }
-    false
+    if is_desktop_or_taskbar_window(child_hwnd) {
+        return false;
+    }
+    let child_process = process_name(child_hwnd).unwrap_or_else(|| process.to_string());
+    if is_file_manager_process(&child_process) {
+        // In file managers, only explicit Edit controls (e.g. rename box or address bar) are editable
+        if let Some(class_lower) = get_hwnd_class_name(child_hwnd)
+            && (class_lower == "edit" || class_lower.starts_with("richedit"))
+        {
+            let style = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(
+                    child_hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+                )
+            } as u32;
+            const ES_READONLY: u32 = 0x0800;
+            return (style & ES_READONLY) == 0;
+        }
+        return false;
+    }
+    is_window_editable(child_hwnd, &child_process)
+}
+
+fn get_hwnd_class_name(hwnd: HWND) -> Option<String> {
+    if hwnd.is_invalid() || hwnd.0.is_null() {
+        return None;
+    }
+    let mut class_buf = [0u16; 256];
+    let len =
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut class_buf) };
+    if len > 0 {
+        Some(String::from_utf16_lossy(&class_buf[..len as usize]).to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn is_desktop_or_taskbar_root_class(class_lower: &str) -> bool {
+    matches!(
+        class_lower,
+        "progman" | "workerw" | "shell_traywnd" | "shell_secondarytraywnd"
+    )
 }
 
 /// Checks if an HWND belongs to the Windows Desktop or Taskbar.
@@ -305,21 +357,50 @@ pub fn is_desktop_or_taskbar_window(hwnd: HWND) -> bool {
     if hwnd.is_invalid() || hwnd.0.is_null() {
         return false;
     }
-    let mut class_buf = [0u16; 256];
-    let len =
-        unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut class_buf) };
-    if len > 0 {
-        let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
-        let class_lower = class_name.to_ascii_lowercase();
-        return matches!(
-            class_lower.as_str(),
-            "progman"
-                | "workerw"
-                | "shelldll_defview"
-                | "syslistview32"
-                | "shell_traywnd"
-                | "shell_secondarytraywnd"
-        );
+    if let Some(c) = get_hwnd_class_name(hwnd)
+        && is_desktop_or_taskbar_root_class(&c)
+    {
+        return true;
+    }
+    let root = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
+        )
+    };
+    if !root.is_invalid()
+        && !root.0.is_null()
+        && root != hwnd
+        && let Some(root_class) = get_hwnd_class_name(root)
+        && is_desktop_or_taskbar_root_class(&root_class)
+    {
+        return true;
+    }
+    false
+}
+
+/// Checks if an HWND belongs to a recognized file manager (Explorer, Total Commander, etc.).
+pub fn is_file_manager_window(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() || hwnd.0.is_null() {
+        return false;
+    }
+    if let Some(proc) = process_name(hwnd)
+        && is_file_manager_process(&proc)
+    {
+        return true;
+    }
+    let root = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
+        )
+    };
+    if !root.is_invalid()
+        && !root.0.is_null()
+        && root != hwnd
+        && let Some(proc) = process_name(root)
+    {
+        return is_file_manager_process(&proc);
     }
     false
 }
@@ -939,7 +1020,31 @@ mod tests {
     fn test_desktop_invalid_window_check() {
         let invalid = HWND::default();
         assert!(!is_desktop_or_taskbar_window(invalid));
+        assert!(!is_file_manager_window(invalid));
         assert!(!is_window_editable(invalid, "explorer.exe"));
+        assert!(!is_point_window_editable(
+            crate::types::Point::new(-99999, -99999),
+            "explorer.exe"
+        ));
+    }
+
+    #[test]
+    fn test_desktop_root_class_names() {
+        assert!(is_desktop_or_taskbar_root_class("progman"));
+        assert!(is_desktop_or_taskbar_root_class("workerw"));
+        assert!(is_desktop_or_taskbar_root_class("shell_traywnd"));
+        assert!(is_desktop_or_taskbar_root_class("shell_secondarytraywnd"));
+        assert!(!is_desktop_or_taskbar_root_class("syslistview32"));
+        assert!(!is_desktop_or_taskbar_root_class("notepad"));
+        assert!(!is_desktop_or_taskbar_root_class("edit"));
+    }
+
+    #[test]
+    fn test_file_manager_and_desktop_not_editable() {
+        let invalid = HWND::default();
+        assert!(!is_window_editable(invalid, "explorer.exe"));
+        assert!(!is_window_editable(invalid, "totalcmd64.exe"));
+        assert!(!is_window_editable(invalid, "dopus.exe"));
     }
 
     #[test]

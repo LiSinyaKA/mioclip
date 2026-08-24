@@ -137,19 +137,20 @@ $$\text{Event.time\_ms} - \text{bar\_shown\_at} < 0 \implies \text{判定为过�
 
 用户在日常使用 Windows 时，存在大量**位移显著但完全不属于文本选区**的鼠标拖拽行为（如桌面框选图标、文件移动、拖拽滚动条/进度条等）。若不对这些场景进行精确过滤，会导致浮动动作条频繁误弹。FlyClip 构建了三重非文本拖拽抑制防线：
 
-#### 2.6.1 桌面壁纸与任务栏框选抑制 (`is_desktop_or_taskbar_window` / `is_point_desktop_or_taskbar`)
-* **痛点场景**：用户在 Windows 桌面空白处拖拽框选多个图标（Lasso Selection），或在任务栏区域拖拽应用图标调整顺序；
+#### 2.6.1 桌面壁纸与任务栏抑制 (`is_desktop_or_taskbar_window` / `is_point_desktop_or_taskbar`)
+* **痛点场景**：用户在 Windows 桌面空白处拖拽框选图标（Lasso Selection）、双击空白处、长按桌面，或在任务栏区域点击/拖拽；
 * **识别原理**：
-  * 检测目标 HWND 及起止坐标落点的 Win32 窗口类名：`Progman`、`WorkerW`、`SysListView32`（桌面图标列表）、`Shell_TrayWnd`（主任务栏）、`Shell_SecondaryTrayWnd`（副屏任务栏）；
-* **拦截策略**：只要起止点落在上述区域且光标为非工字光标（`!is_ibeam`），在捕获流水线第一微秒内直接返回 `None`，不触发任何后续 UIA 查询或剪贴板操作。
+  * 检测目标 HWND 本身及其顶层根容器（`GA_ROOT`）的 Win32 类名：`Progman`、`WorkerW`、`Shell_TrayWnd`、`Shell_SecondaryTrayWnd`；
+  * 对 Windows 11 桌面内部的多层子窗口（如 `DirectUIHWND`、`DUIViewWndClassName`、`SysListView32`、`MSTaskListWClass`、`TrayNotifyWnd`）均能沿祖先链追溯并精准确认为桌面/任务栏环境；
+* **拦截策略**：只要起止落点、前台窗口或触发窗口归属上述区域且光标为非工字光标（`!is_ibeam`），在捕获流水线首个判定点直接返回 `None`，彻底杜绝误弹。
 
-#### 2.6.2 文件管理器框选与文件拖拽抑制 (`is_file_manager_process`)
-* **痛点场景**：在资源管理器或第三方文件管理工具中框选文件列表、拖拽文件到其他文件夹、拖拽调整左右目录树分割面板；
+#### 2.6.2 文件管理器抑制 (`is_file_manager_process` / `is_file_manager_window`)
+* **痛点场景**：在资源管理器或第三方文件管理工具中框选文件列表、拖拽文件、双击/长按文件列表空白背景等；
 * **覆盖工具**：Windows Explorer (`explorer.exe`)、Total Commander (`totalcmd64.exe`)、Directory Opus (`dopus.exe`)、Double Commander (`doublecmd.exe`)、XYplorer (`xyplorer.exe`)、Clover (`clover.exe`)、OneCommander 等；
 * **拦截策略**：
-  1. 检查当前前台进程是否为文件管理器；
-  2. 若前台进程已切换（如拖拽文件跨窗口放置），通过 `WindowFromPoint(trigger.mouse_start)` 溯源拖拽起始窗口；
-  3. 若起始或结束归属于文件管理器且光标为非工字光标（`!is_ibeam`），立即拦截。
+  1. 检查当前前台进程、起止落点窗口及触发窗口（`trigger.hwnd`）是否为文件管理器；
+  2. 若光标为非工字光标（`!is_ibeam`），代表正在进行文件/目录壳层交互而非文本选区，立即返回 `None` 拦截；
+  3. 当且仅当用户处于重命名框或地址栏（光标切换为 `IDC_IBEAM` 且命中实际 `Edit` 控件）时，才允许进入选区/可编辑捕获。
 
 #### 2.6.3 滚动条、进度条、滑块与 UI 控件拖拽抑制 (Scrollbar & Slider Suppression)
 * **痛点场景**：用户在微信、飞书、浏览器、PDF 阅读器或视频播放器中拖动右侧滚动条滑块浏览内容，或拖动音频/视频进度条；
@@ -316,11 +317,14 @@ pub fn is_element_editable(element: &UIElement) -> bool {
         return true;
     }
 
-    // 3. Document (Word, WPS, 富文本) 与自定义控件：检查 ValuePattern
-    if let Ok(val_pattern) = element.get_pattern::<uiautomation::patterns::UIValuePattern>()
-        && let Ok(is_ro) = val_pattern.is_readonly()
-    {
-        return !is_ro;
+    // 3. Document (Word, WPS, 富文本) 与 Custom 自定义输入控件：检查 ValuePattern
+    // 注意：ListItem、Pane、Group 等壳层容器常挂有 ValuePattern 但并非输入框，一律不予放行
+    if matches!(ct, ControlType::Document | ControlType::Custom) {
+        if let Ok(val_pattern) = element.get_pattern::<uiautomation::patterns::UIValuePattern>()
+            && let Ok(is_ro) = val_pattern.is_readonly()
+        {
+            return !is_ro;
+        }
     }
 
     false
@@ -328,7 +332,7 @@ pub fn is_element_editable(element: &UIElement) -> bool {
 ```
 
 > [!NOTE]
-> **排坑说明**：早先为了防止浏览器页面全文卡顿曾对 `ControlType::Document` 一刀切返回 `false`，导致 Word、WPS 等以 `Document` 为正文编辑区的软件长按失效。现改为统一通过 `val_pattern.is_readonly()` 检验，完美兼顾了 Office 与 Web 环境。
+> **排坑说明**：早先为了防止浏览器页面全文卡顿曾对 `ControlType::Document` 一刀切返回 `false`，导致 Word、WPS 等以 `Document` 为正文编辑区的软件长按失效。现改为统一仅对 `Document` 和 `Custom` 控件通过 `val_pattern.is_readonly()` 检验，既兼顾了 Office 与富文本输入组件，又彻底杜绝了桌面 `ListItem` / 资源管理器 `Pane` 挂载 `ValuePattern` 造成的误判。
 
 ### 4.4 鼠标落点像素反查与安全祖先爬树 (`is_point_editable`)
 当长按手势（Hold）触发且前序梯队未命中时：

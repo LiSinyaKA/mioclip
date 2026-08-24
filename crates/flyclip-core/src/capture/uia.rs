@@ -354,26 +354,44 @@ fn text_pattern(element: &UIElement) -> Option<UITextPattern> {
     Some(pattern)
 }
 
+/// Pure decision function for UIA control editability based on control type and ValuePattern.
+pub fn is_control_type_and_pattern_editable(
+    control_type: ControlType,
+    has_value_pattern: bool,
+    value_is_readonly: bool,
+) -> bool {
+    if control_type == ControlType::Text {
+        return false;
+    }
+    if control_type == ControlType::Edit || control_type == ControlType::ComboBox {
+        return true;
+    }
+
+    // ValuePattern check only for Document (Word, WPS, rich text editors) and Custom controls.
+    // List, ListItem, Pane, Group, etc. in File Explorer or Desktop frequently implement ValuePattern
+    // without being text input boxes.
+    if matches!(control_type, ControlType::Document | ControlType::Custom) {
+        return has_value_pattern && !value_is_readonly;
+    }
+
+    false
+}
+
 /// Checks whether a UIElement represents an editable control (input box, rich text editor, IDE).
 pub fn is_element_editable(element: &UIElement) -> bool {
     let Ok(ct) = element.get_control_type() else {
         return false;
     };
-    if ct == ControlType::Text {
-        return false;
-    }
-    if ct == ControlType::Edit || ct == ControlType::ComboBox {
-        return true;
-    }
-
-    // ValuePattern check for Document (Word, WPS, rich text editors) and custom controls
-    if let Ok(val_pattern) = element.get_pattern::<uiautomation::patterns::UIValuePattern>()
-        && let Ok(is_ro) = val_pattern.is_readonly()
-    {
-        return !is_ro;
-    }
-
-    false
+    let (has_val, is_ro) = if matches!(ct, ControlType::Document | ControlType::Custom) {
+        element
+            .get_pattern::<uiautomation::patterns::UIValuePattern>()
+            .ok()
+            .map(|p| (true, p.is_readonly().unwrap_or(true)))
+            .unwrap_or((false, true))
+    } else {
+        (false, true)
+    };
+    is_control_type_and_pattern_editable(ct, has_val, is_ro)
 }
 
 /// Try to read a selection from one element's `TextPattern`.
@@ -574,5 +592,97 @@ fn to_rect(q: &[f64]) -> TextRect {
         top: q[1] as i32,
         right: (q[0] + q[2]) as i32,
         bottom: (q[1] + q[3]) as i32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_control_type_editability() {
+        // Edit & ComboBox are always editable
+        assert!(is_control_type_and_pattern_editable(
+            ControlType::Edit,
+            false,
+            false
+        ));
+        assert!(is_control_type_and_pattern_editable(
+            ControlType::ComboBox,
+            false,
+            false
+        ));
+
+        // Text is never editable
+        assert!(!is_control_type_and_pattern_editable(
+            ControlType::Text,
+            true,
+            false
+        ));
+
+        // Document & Custom respect ValuePattern & is_readonly
+        assert!(is_control_type_and_pattern_editable(
+            ControlType::Document,
+            true,
+            false
+        ));
+        assert!(!is_control_type_and_pattern_editable(
+            ControlType::Document,
+            true,
+            true
+        ));
+        assert!(!is_control_type_and_pattern_editable(
+            ControlType::Document,
+            false,
+            false
+        ));
+
+        assert!(is_control_type_and_pattern_editable(
+            ControlType::Custom,
+            true,
+            false
+        ));
+        assert!(!is_control_type_and_pattern_editable(
+            ControlType::Custom,
+            true,
+            true
+        ));
+
+        // Desktop / File Manager shell containers must NEVER be editable even with non-readonly ValuePattern
+        assert!(!is_control_type_and_pattern_editable(
+            ControlType::ListItem,
+            true,
+            false
+        ));
+        assert!(!is_control_type_and_pattern_editable(
+            ControlType::List,
+            true,
+            false
+        ));
+        assert!(!is_control_type_and_pattern_editable(
+            ControlType::Pane,
+            true,
+            false
+        ));
+        assert!(!is_control_type_and_pattern_editable(
+            ControlType::Group,
+            true,
+            false
+        ));
+        assert!(!is_control_type_and_pattern_editable(
+            ControlType::Window,
+            true,
+            false
+        ));
+        assert!(!is_control_type_and_pattern_editable(
+            ControlType::Button,
+            true,
+            false
+        ));
+        assert!(!is_control_type_and_pattern_editable(
+            ControlType::ScrollBar,
+            true,
+            false
+        ));
     }
 }

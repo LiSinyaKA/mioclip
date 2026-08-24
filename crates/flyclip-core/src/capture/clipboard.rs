@@ -221,9 +221,13 @@ impl ClipboardTier {
             return true;
         }
 
-        // In file managers (Explorer, Total Commander, etc.), dragging with arrow or hand cursor
-        // is dragging/selecting files or directories, NEVER selecting text.
-        if crate::win::is_file_manager_process(process) {
+        // In file managers (Explorer, Total Commander, etc.) or Desktop/Taskbar, gestures with arrow or hand cursor
+        // represent interacting with files, desktop icons, or shell windows, NEVER selecting text.
+        if crate::win::is_file_manager_process(process)
+            || (trigger.hwnd != 0
+                && (crate::win::is_file_manager_window(crate::win::to_hwnd(trigger.hwnd))
+                    || crate::win::is_desktop_or_taskbar_window(crate::win::to_hwnd(trigger.hwnd))))
+        {
             return false;
         }
 

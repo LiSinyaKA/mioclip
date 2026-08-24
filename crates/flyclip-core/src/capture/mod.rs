@@ -61,7 +61,7 @@ impl Engine {
 
     /// Capture the selection a completed gesture just produced.
     ///
-    /// `triggered_by_user` marks an explicit user-driven capture (e.g. hotkey or Hold gesture)
+    /// `triggered_by_user` marks an explicit user-driven capture (e.g. hotkey)
     /// rather than an automatic gesture. It relaxes the clipboard tier's guards, since an explicit
     /// request carries intent that an automatic mouse drag does not.
     pub fn capture(&self, trigger: &Trigger, triggered_by_user: bool) -> Option<Selection> {
@@ -78,12 +78,31 @@ impl Engine {
         // When triggered by user hotkey, bypass gesture heuristics and proceed to capture
         if !triggered_by_user {
             // If the cursor is NOT I-Beam, check if the gesture occurred on the Windows Desktop,
-            // Taskbar, or in a File Manager where dragging represents file manipulation.
+            // Taskbar, or in a File Manager where gestures represent file/shell manipulation.
             if !is_ibeam {
+                let start_hwnd = unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(
+                        windows::Win32::Foundation::POINT {
+                            x: trigger.mouse_start.x,
+                            y: trigger.mouse_start.y,
+                        },
+                    )
+                };
+                let end_hwnd = unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(
+                        windows::Win32::Foundation::POINT {
+                            x: trigger.mouse_end.x,
+                            y: trigger.mouse_end.y,
+                        },
+                    )
+                };
+                let trigger_hwnd = win::to_hwnd(trigger.hwnd);
+
                 // 1. Desktop or Taskbar suppression
                 if win::is_desktop_or_taskbar_window(hwnd)
-                    || win::is_point_desktop_or_taskbar(trigger.mouse_start)
-                    || win::is_point_desktop_or_taskbar(trigger.mouse_end)
+                    || (!start_hwnd.is_invalid() && win::is_desktop_or_taskbar_window(start_hwnd))
+                    || (!end_hwnd.is_invalid() && win::is_desktop_or_taskbar_window(end_hwnd))
+                    || (trigger.hwnd != 0 && win::is_desktop_or_taskbar_window(trigger_hwnd))
                 {
                     tracing::debug!(
                         process = %process,
@@ -93,33 +112,16 @@ impl Engine {
                 }
 
                 // 2. File Manager suppression (Explorer, Total Commander, Directory Opus, etc.)
-                if win::is_file_manager_process(&process) {
+                if win::is_file_manager_process(&process)
+                    || (!start_hwnd.is_invalid() && win::is_file_manager_window(start_hwnd))
+                    || (!end_hwnd.is_invalid() && win::is_file_manager_window(end_hwnd))
+                    || (trigger.hwnd != 0 && win::is_file_manager_window(trigger_hwnd))
+                {
                     tracing::debug!(
                         process = %process,
                         "gesture in file manager with non-IBeam cursor (file/folder interaction); ignoring"
                     );
                     return None;
-                }
-
-                // If foreground process is not a file manager, check if drag originated from one
-                let start_hwnd = unsafe {
-                    windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(
-                        windows::Win32::Foundation::POINT {
-                            x: trigger.mouse_start.x,
-                            y: trigger.mouse_start.y,
-                        },
-                    )
-                };
-                if !start_hwnd.is_invalid() {
-                    let start_process = win::process_name(start_hwnd).unwrap_or_default();
-                    if win::is_file_manager_process(&start_process) {
-                        tracing::debug!(
-                            process = %process,
-                            start_process = %start_process,
-                            "drag originated from file manager with non-IBeam cursor; ignoring"
-                        );
-                        return None;
-                    }
                 }
             }
         }
