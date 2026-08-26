@@ -85,6 +85,7 @@ pub fn guess_icon(action: &CompiledAction) -> Option<Icon> {
             "copy" => Some(Icon::Copy),
             "paste" => Some(Icon::Paste),
             "mail" => Some(Icon::Mail),
+            "open" => Some(Icon::ExternalLink),
             "upper" => Some(Icon::Upper),
             "lower" => Some(Icon::Lower),
             _ => None,
@@ -197,6 +198,7 @@ pub fn action_infos(entry: &ExtensionEntry) -> Vec<flyclip_ui::ExtensionActionIn
                     "copy" => Some("copy".into()),
                     "paste" => Some("paste".into()),
                     "mail" => Some("mail".into()),
+                    "open" => Some("open".into()),
                     "upper" => Some("upper".into()),
                     "lower" => Some("lower".into()),
                     _ => None,
@@ -413,7 +415,7 @@ pub fn builtin_entries() -> Vec<ExtensionEntry> {
     const CONFIGS: &[(&str, &str)] = &[
         (
             "flyclip.open-link",
-            r#"{ "name": { "en": "Open Link", "zh": "打开链接" }, "description": { "en": "Open URL in default browser", "zh": "在默认浏览器中打开网址" }, "actions": [{ "title": { "en": "Open Link", "zh": "打开链接" }, "icon": "link", "url": "{flyclip text}", "requirements": ["url"] }] }"#,
+            r#"{ "name": { "en": "Open Link", "zh": "打开链接" }, "description": { "en": "Open URL in default browser", "zh": "在默认浏览器中打开网址" }, "actions": [{ "title": { "en": "Open Link", "zh": "打开链接" }, "icon": "link", "command": "open", "requirements": ["url"] }] }"#,
         ),
         (
             "flyclip.search",

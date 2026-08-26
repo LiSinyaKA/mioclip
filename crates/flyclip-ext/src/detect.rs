@@ -177,16 +177,77 @@ pub fn find_emails(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Give a URL an explicit scheme if missing.
-///
-/// Keeps existing schemes (http://, https://, myapp://, vscode://, etc.) untouched.
-pub fn normalize_url(url: &str) -> String {
-    let lower = url.to_ascii_lowercase();
-    if lower.contains("://") || lower.starts_with("magnet:") || lower.starts_with("mailto:") {
-        url.to_string()
-    } else {
-        format!("https://{url}")
+fn starts_with_ci(s: &str, prefix: &str) -> bool {
+    s.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
+/// Checks whether the target already has an explicit scheme (e.g. `https://`, `mailto:`, `tel:`, `vscode://`)
+/// or represents a local/UNC path (e.g. `C:\...`, `C:/...`, `\\server\share`).
+pub(crate) fn has_scheme_or_path(target: &str) -> bool {
+    if target.starts_with('\\') || target.starts_with("//") {
+        return true;
     }
+
+    // Windows drive letters: "C:\", "C:/", or "C:"
+    let bytes = target.as_bytes();
+    if bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || matches!(bytes[2], b'\\' | b'/'))
+    {
+        return true;
+    }
+
+    // Hierarchical schemes (e.g. https://, vscode://, myapp://)
+    if let Some(pos) = target.find("://") {
+        let scheme = &target[..pos];
+        if is_valid_scheme(scheme) {
+            return true;
+        }
+    }
+
+    // Common non-hierarchical schemes
+    if starts_with_ci(target, "mailto:")
+        || starts_with_ci(target, "magnet:")
+        || starts_with_ci(target, "tel:")
+        || starts_with_ci(target, "urn:")
+        || starts_with_ci(target, "geo:")
+    {
+        return true;
+    }
+
+    false
+}
+
+/// Give a pre-validated URL an explicit scheme if missing.
+///
+/// Fast path for requirement checks where `is_valid_url` has already been run.
+pub fn normalize_validated_url(url: &str) -> String {
+    let trimmed = url.trim();
+    debug_assert!(is_valid_url(trimmed), "caller must pre-validate: {url:?}");
+    if has_scheme_or_path(trimmed) {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    }
+}
+
+/// Normalize an arbitrary target string for launching via system shell:
+/// - If it already has a scheme, UNC path, or drive path, leaves it untouched.
+/// - If it contains whitespace, leaves it untouched.
+/// - If it is a valid web/local URL (e.g. `github.com`, `localhost:8080`, `127.0.0.1:3000`), prepends `https://`.
+/// - Otherwise leaves it untouched for the shell to handle (e.g. `readme.md`, `notepad.exe`).
+pub fn normalize_url(target: &str) -> String {
+    let trimmed = target.trim();
+    if has_scheme_or_path(trimmed) || trimmed.contains(char::is_whitespace) {
+        return trimmed.to_string();
+    }
+    if is_valid_url(trimmed) {
+        return format!("https://{trimmed}");
+    }
+    trimmed.to_string()
 }
 
 /// Whether the whole text is one URL and nothing else.
@@ -523,5 +584,69 @@ mod tests {
         assert!(path_exists(temp.to_str().unwrap()));
         assert!(!path_exists(r"C:\this\does\not\exist\anywhere\at\all"));
         assert!(!path_exists(""));
+    }
+
+    #[test]
+    fn test_normalize_url_variations() {
+        assert_eq!(normalize_url("https://github.com"), "https://github.com");
+        assert_eq!(normalize_url("http://example.com"), "http://example.com");
+        assert_eq!(normalize_url("github.com"), "https://github.com");
+        assert_eq!(normalize_url("www.baidu.com"), "https://www.baidu.com");
+        assert_eq!(normalize_url("localhost:8080"), "https://localhost:8080");
+        assert_eq!(
+            normalize_url("127.0.0.1:3000/api"),
+            "https://127.0.0.1:3000/api"
+        );
+        assert_eq!(normalize_url("tel:+123.456"), "tel:+123.456");
+        assert_eq!(
+            normalize_url("mailto:user@domain.com"),
+            "mailto:user@domain.com"
+        );
+        assert_eq!(
+            normalize_url("vscode://file/c:/foo"),
+            "vscode://file/c:/foo"
+        );
+        assert_eq!(
+            normalize_url("obsidian://open?vault=work"),
+            "obsidian://open?vault=work"
+        );
+
+        // Windows local and UNC paths
+        assert_eq!(normalize_url(r"C:\Users\a\b.txt"), r"C:\Users\a\b.txt");
+        assert_eq!(normalize_url("C:/Users/a/b.txt"), "C:/Users/a/b.txt");
+        assert_eq!(
+            normalize_url(r"\\server\share\doc.pdf"),
+            r"\\server\share\doc.pdf"
+        );
+
+        // Plain words or non-URLs
+        assert_eq!(normalize_url("readme.md"), "readme.md");
+        assert_eq!(normalize_url("notepad.exe"), "notepad.exe");
+        assert_eq!(normalize_url("e.g. foo.bar"), "e.g. foo.bar");
+        assert_eq!(normalize_url("  "), "");
+    }
+
+    #[test]
+    fn normalize_does_not_split_multibyte_characters() {
+        assert_eq!(normalize_url("中文中文"), "中文中文");
+        assert_eq!(normalize_url("😀😀"), "😀😀");
+        assert_eq!(normalize_validated_url("a.co/中文"), "https://a.co/中文");
+        assert_eq!(normalize_validated_url("x.io/中文"), "https://x.io/中文");
+        assert_eq!(normalize_validated_url("t.cn/文章"), "https://t.cn/文章");
+    }
+
+    #[test]
+    fn test_normalize_validated_url_basics() {
+        assert_eq!(normalize_validated_url("github.com"), "https://github.com");
+        assert_eq!(
+            normalize_validated_url("https://github.com"),
+            "https://github.com"
+        );
+        assert_eq!(normalize_validated_url("http://a.com"), "http://a.com");
+        assert_eq!(
+            normalize_validated_url("localhost:8080"),
+            "https://localhost:8080"
+        );
+        assert_eq!(normalize_validated_url("vscode://clone"), "vscode://clone");
     }
 }

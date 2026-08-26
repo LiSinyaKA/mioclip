@@ -188,7 +188,7 @@ OLE 要求 STA，而捕获线程是 MTA（`uiautomation` 决定的，不可改�
 | AppleScript | `applescript*` | ❌ 无对应，导入时跳过并报告 |
 | 服务 / 快捷指令 | `service name` / `shortcut name` | ❌ 无对应 |
 
-**URL 模板占位符**：`***` 与 `{flyclip text}`（兼容 `{popclip text}`）、`{flyclip option <id>}`。
+**URL 模板占位符**：`***` 与 `{flyclip text}`（兼容 `{popclip text}`、`{query}`）、`{url}`（兼容 `{flyclip url}`、`{flyclip raw text}` 原生未编码）、`{flyclip option <id>}`（兼容 `{popclip option <id>}`）。
 文本自动去首尾空白并 URL 编码；`clean query` 先把换行制表符归一成空格再编码；
 `spaces as plus` 把空格编成 `+`（字面的 `+` 仍要编码，否则会被读成空格）。
 按住 Alt 点击时文本加双引号，走精确短语搜索。

@@ -1,5 +1,7 @@
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
-use flyclip_ext::detect::{find_urls, is_only_url, is_valid_url, normalize_url};
+use flyclip_ext::detect::{
+    find_urls, is_only_url, is_valid_url, normalize_url, normalize_validated_url,
+};
 use flyclip_ext::tld::{is_file_or_code_extension, is_iana_tld};
 
 fn bench_tld_binary_search(c: &mut Criterion) {
@@ -95,6 +97,10 @@ fn bench_url_detection(c: &mut Criterion) {
 
     group.bench_function("normalize_bare_domain", |b| {
         b.iter(|| black_box(normalize_url(black_box("unifan.top"))))
+    });
+
+    group.bench_function("normalize_validated_bare_domain", |b| {
+        b.iter(|| black_box(normalize_validated_url(black_box("unifan.top"))))
     });
 
     group.finish();

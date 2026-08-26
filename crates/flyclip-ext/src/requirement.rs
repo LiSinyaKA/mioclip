@@ -245,12 +245,12 @@ fn check(requirement: &Requirement, text: &str, ctx: &Context) -> Outcome {
         Formatting => met(ctx.has_formatting),
 
         Url => match detect::find_urls(text).as_slice() {
-            [one] => Outcome::Narrowed(detect::normalize_url(one)),
+            [one] => Outcome::Narrowed(detect::normalize_validated_url(one)),
             _ => Outcome::Unmet,
         },
         IsUrl => {
             if detect::is_only_url(text) {
-                Outcome::Narrowed(detect::normalize_url(text.trim()))
+                Outcome::Narrowed(detect::normalize_validated_url(text.trim()))
             } else {
                 Outcome::Unmet
             }

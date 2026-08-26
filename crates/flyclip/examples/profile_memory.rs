@@ -34,7 +34,7 @@ fn main() {
     let builtins = [
         (
             "flyclip.open-link",
-            r#"{ "name": "Open Link", "actions": [{ "title": "Open Link", "icon": "link", "url": "{flyclip text}", "requirements": ["url"] }] }"#,
+            r#"{ "name": "Open Link", "actions": [{ "title": "Open Link", "icon": "link", "command": "open", "requirements": ["url"] }] }"#,
         ),
         (
             "flyclip.search",

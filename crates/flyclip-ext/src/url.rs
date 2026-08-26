@@ -4,14 +4,16 @@
 //! the official corpus are URL actions and they are the single biggest group we
 //! can carry across unchanged.
 //!
-//! Two decisions the source material leaves open, settled here from the corpus
-//! rather than guessed at:
+//! Key decisions:
 //!
 //! * **Option values are inserted verbatim, not URL-encoded.** Every real use of
 //!   `{popclip option ...}` in the corpus is structural — a hostname
 //!   (`https://{popclip option site}/search?q=***`), a path segment
-//!   (`glosbe.com/{option src}/{option dst}/`), a custom scheme's authority
-//!   (`tot://{option page}/append`). Encoding them would break all of those.
+//!   (`glosbe.com/{popclip option src}/{popclip option dst}/`), a custom scheme's authority
+//!   (`tot://{popclip option page}/append`). Encoding them would break all of those.
+//! * **Query placeholders (`***`, `{query}`, `{flyclip text}`, `{popclip text}`) are trimmed and percent-encoded.**
+//! * **Raw URL placeholders (`{url}`, `{flyclip url}`, `{flyclip raw text}`) are inserted unencoded.**
+//!   They receive the unquoted text even if `flags.verbatim` (Alt key) is active.
 //! * **An unrecognised `{...}` is left alone.** A template is not ours to
 //!   rewrite; a brace that means something to the target site must survive.
 
@@ -34,14 +36,16 @@ pub struct UrlFlags {
 /// Expand a URL template.
 ///
 /// `text` is the matched text — already narrowed by `requirements` and by any
-/// `regex`. It is trimmed and percent-encoded here; callers pass it raw.
+/// `regex`. Callers pass it raw; query placeholders are trimmed and percent-encoded.
 pub fn expand(
     template: &str,
     text: &str,
     options: &HashMap<String, String>,
     flags: UrlFlags,
 ) -> String {
-    let inserted = encode(&prepare(text, flags), flags.spaces_as_plus);
+    let unencoded = text.trim();
+    let prepared = prepare(text, flags);
+    let inserted = encode(&prepared, flags.spaces_as_plus);
 
     let mut out = String::with_capacity(template.len() + inserted.len());
     let bytes = template.as_bytes();
@@ -55,7 +59,8 @@ pub fn expand(
         // `find` is relative to the slice, so `end` is an offset from `i`.
         if bytes[i] == b'{'
             && let Some(end) = template[i..].find('}')
-            && let Some(value) = placeholder(&template[i + 1..i + end], &inserted, options)
+            && let Some(value) =
+                placeholder(&template[i + 1..i + end], &inserted, unencoded, options)
         {
             out.push_str(&value);
             i += end + 1;
@@ -73,25 +78,48 @@ pub fn expand(
 /// Resolve the inside of a `{...}` pair, or `None` to leave it verbatim.
 fn placeholder<'a>(
     inner: &str,
-    text: &'a str,
+    encoded_text: &'a str,
+    unencoded_text: &'a str,
     options: &'a HashMap<String, String>,
 ) -> Option<Cow<'a, str>> {
-    // Both spellings, so imported configs need no rewriting.
-    let rest = inner
-        .strip_prefix("flyclip ")
-        .or_else(|| inner.strip_prefix("popclip "))?
-        .trim();
+    let trimmed = inner.trim();
 
-    if rest == "text" {
-        return Some(Cow::Borrowed(text));
+    // popclip prefix is kept strictly compatible with PopClip official spec (text, option <id>)
+    if let Some(rest) = trimmed.strip_prefix("popclip ") {
+        let rest = rest.trim();
+        if rest == "text" {
+            return Some(Cow::Borrowed(encoded_text));
+        }
+        let id = rest.strip_prefix("option ")?.trim();
+        // An option the extension never declared resolves to empty rather than
+        // leaving the braces in the URL: a half-substituted template is worse than
+        // a missing value, which the target site can at least report sensibly.
+        return Some(Cow::Borrowed(options.get(id).map_or("", String::as_str)));
     }
-    let id = rest.strip_prefix("option ")?.trim();
-    // An option the extension never declared resolves to empty rather than
-    // leaving the braces in the URL: a half-substituted template is worse than
-    // a missing value, which the target site can at least report sensibly.
-    Some(Cow::Borrowed(
-        options.get(id).map(String::as_str).unwrap_or(""),
-    ))
+
+    // flyclip prefix supports FlyClip extensions (text, query, url, raw text, option <id>)
+    if let Some(rest) = trimmed.strip_prefix("flyclip ") {
+        let rest = rest.trim();
+        if rest == "text" || rest == "query" {
+            return Some(Cow::Borrowed(encoded_text));
+        }
+        if rest == "url" || rest == "raw text" {
+            return Some(Cow::Borrowed(unencoded_text));
+        }
+        let id = rest.strip_prefix("option ")?.trim();
+        // Same rationale as above: undeclared options resolve to empty.
+        return Some(Cow::Borrowed(options.get(id).map_or("", String::as_str)));
+    }
+
+    // Bare documented placeholders from manifest spec: {query}, {url}
+    if trimmed == "query" {
+        return Some(Cow::Borrowed(encoded_text));
+    }
+    if trimmed == "url" {
+        return Some(Cow::Borrowed(unencoded_text));
+    }
+
+    None
 }
 
 /// Everything done to the text before encoding.
@@ -272,5 +300,65 @@ mod tests {
     #[test]
     fn non_ascii_templates_do_not_split_characters() {
         assert_eq!(plain("https://x/搜索?q=***", "a"), "https://x/搜索?q=a");
+    }
+
+    #[test]
+    fn url_and_raw_text_placeholders_remain_unencoded() {
+        assert_eq!(
+            plain("{flyclip url}", "https://example.com/a/b?c=d#e"),
+            "https://example.com/a/b?c=d#e"
+        );
+        assert_eq!(
+            plain("{url}", "https://example.com/a/b?c=d#e"),
+            "https://example.com/a/b?c=d#e"
+        );
+        assert_eq!(plain("{query}", "a b"), "a%20b");
+        assert_eq!(plain("{flyclip query}", "a b"), "a%20b");
+        assert_eq!(
+            plain("{flyclip raw text}", "https://example.com/a/b?c=d#e"),
+            "https://example.com/a/b?c=d#e"
+        );
+    }
+
+    #[test]
+    fn verbatim_alt_flag_does_not_quote_unencoded_url() {
+        let flags = UrlFlags {
+            verbatim: true,
+            ..UrlFlags::default()
+        };
+        // Query placeholders get quotes
+        assert_eq!(
+            expand("https://x/?q={query}", "my term", &HashMap::new(), flags),
+            "https://x/?q=%22my%20term%22"
+        );
+        // Raw URL placeholders remain pure without surrounding quotes
+        assert_eq!(
+            expand("{url}", "https://example.com", &HashMap::new(), flags),
+            "https://example.com"
+        );
+        assert_eq!(
+            expand(
+                "{flyclip url}",
+                "https://example.com",
+                &HashMap::new(),
+                flags
+            ),
+            "https://example.com"
+        );
+    }
+
+    #[test]
+    fn unrecognised_and_popclip_unsupported_placeholders_remain_verbatim() {
+        // PopClip official specification does not define {popclip url} or {popclip query}
+        assert_eq!(
+            plain("{popclip url}", "https://example.com"),
+            "{popclip url}"
+        );
+        assert_eq!(plain("{popclip query}", "a b"), "{popclip query}");
+        assert_eq!(plain("{unknown placeholder}", "a"), "{unknown placeholder}");
+
+        // Inner whitespace is tolerated
+        assert_eq!(plain("{ flyclip text }", "a b"), "a%20b");
+        assert_eq!(plain("{ flyclip url }", "https://x"), "https://x");
     }
 }

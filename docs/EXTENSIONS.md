@@ -73,8 +73,9 @@ FlyClip 在启动时会自动扫描并加载用户扩展目录：
 ### 3.1 URL 动作 (`url`)
 用于打开网页、调用在线搜索引擎或触发第三方应用的 URL Scheme。
 * **支持的占位符**：
-  * `***` 或 `{query}`：当前选中的文本（自动进行 URL 编码）。
-  * `{url}`：选中的 URL 地址。
+  * `***`、`{query}`、`{flyclip text}` 或 `{flyclip query}`：当前选中的文本（自动进行 URL 编码）。
+  * `{url}`、`{flyclip url}` 或 `{flyclip raw text}`：选中的原始文本或 URL（保持未编码，建议配合 `requirements: [url]` 使用）。
+  * `{flyclip option <id>}`：获取用户配置选项的参数值。
 * **示例**：
   ```yaml
   actions:

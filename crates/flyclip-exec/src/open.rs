@@ -8,10 +8,18 @@ use windows::core::{HSTRING, PCWSTR};
 ///
 /// `ShellExecuteW` covers http(s), custom schemes an app has registered
 /// (`obsidian://`, `tot://` — a good share of the official corpus), `mailto:`,
-/// and plain file paths, all through the same call.
+/// and plain file paths. Bare domain URLs (e.g. `github.com`) are automatically
+/// normalized with an `https://` scheme before launching.
 pub fn url(target: &str) -> Result<(), crate::ExecError> {
+    let target = target.trim();
+    if target.is_empty() {
+        return Err(crate::ExecError::OpenFailed(String::new()));
+    }
+
+    let normalized = flyclip_ext::detect::normalize_url(target);
+
     let verb = HSTRING::from("open");
-    let target_w = HSTRING::from(target);
+    let target_w = HSTRING::from(&normalized);
 
     // SAFETY: both strings outlive the call, and ShellExecuteW copies what it
     // needs. Passing no parent window is what a background tool should do.
@@ -32,6 +40,6 @@ pub fn url(target: &str) -> Result<(), crate::ExecError> {
     if result.0 as isize > 32 {
         Ok(())
     } else {
-        Err(crate::ExecError::OpenFailed(target.to_string()))
+        Err(crate::ExecError::OpenFailed(normalized))
     }
 }
