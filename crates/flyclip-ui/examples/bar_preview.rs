@@ -32,7 +32,7 @@ fn entries(variant: usize) -> Vec<BarEntry> {
 
 fn main() {
     tracing_subscriber::fmt::init();
-    gpui_platform::application()
+    gpui_kit::application()
         .with_assets(flyclip_ui::assets::Assets)
         .run(|cx| {
             let mut bar = Bar::open(cx).expect("bar opens");

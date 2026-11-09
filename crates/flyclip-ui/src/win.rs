@@ -23,13 +23,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST,
     IsWindowVisible, LWA_ALPHA, MA_NOACTIVATE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowLongPtrW,
-    SetWindowPos, WINDOW_EX_STYLE, WINDOWPOS, WM_ACTIVATE, WM_MOUSEACTIVATE, WM_WINDOWPOSCHANGING,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    SetWindowPos, WINDOW_EX_STYLE, WINDOWPOS, WM_ACTIVATE, WM_DISPLAYCHANGE, WM_MOVE,
+    WM_MOUSEACTIVATE, WM_WINDOWPOSCHANGING, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST,
 };
 
-/// Subclass procedure intercepting WM_MOUSEACTIVATE, WM_WINDOWPOSCHANGING and
-/// WM_ACTIVATE so that resizing (via GPUI or Win32), clicking or hovering over
-/// the floating bar NEVER activates the window or steals focus from target apps.
+/// Subclass procedure intercepting WM_MOUSEACTIVATE, WM_WINDOWPOSCHANGING,
+/// WM_ACTIVATE, WM_MOVE and WM_DISPLAYCHANGE so that:
+/// 1. Resizing (via GPUI or Win32), clicking or hovering over the floating bar
+///    NEVER activates the window or steals focus from target apps.
+/// 2. Programmatic placement via SetWindowPos (e.g. moving the window from offscreen
+///    parking coordinates -32000, -32000 onto the screen) does not synchronously
+///    trigger GPUI's display_changed / moved callbacks which attempt a re-entrant
+///    `cx.update` while the App mutable borrow is already active.
 unsafe extern "system" fn bar_subclass_proc(
     hwnd: HWND,
     msg: u32,
@@ -53,6 +59,14 @@ unsafe extern "system" fn bar_subclass_proc(
         // and bypassing default activation prevents internal bookkeeping from triggering
         // focus loss in foreground host applications (e.g. Office / IDE editors).
         WM_ACTIVATE => LRESULT(0),
+        // Swallowing WM_MOVE and WM_DISPLAYCHANGE prevents GPUI's Windows backend
+        // from synchronously invoking `display_changed` or `moved` callbacks inside
+        // `NtUserSetWindowPos`. Since the floating bar is positioned purely via Win32
+        // SetWindowPos and its per-monitor DPI is managed by FlyClip directly, GPUI's
+        // desktop window display tracking is unnecessary and causes fatal re-entrant
+        // mutable App borrows.
+        WM_MOVE => LRESULT(0),
+        WM_DISPLAYCHANGE => LRESULT(0),
         _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
     }
 }

@@ -39,6 +39,27 @@ fn main() -> anyhow::Result<()> {
         tracing::info!("log: {}", path.display());
     }
 
+    std::panic::set_hook(Box::new(|info| {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".into());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "Box<Any>".into()
+        };
+        let msg = format!("PANIC at {location}: {payload}\nBacktrace:\n{backtrace:?}\n");
+        tracing::error!("{msg}");
+        if let Some(dir) = settings::config_dir() {
+            let _ = std::fs::write(dir.join("panic.log"), &msg);
+        }
+        eprintln!("{msg}");
+    }));
+
     let args: Vec<String> = std::env::args().collect();
     let invocation_arg = args.iter().skip(1).find(|arg| {
         let trimmed = arg.trim().trim_matches('"');
@@ -125,9 +146,10 @@ fn main() -> anyhow::Result<()> {
 
     install_console_handler();
 
-    gpui_platform::application()
+    gpui_kit::application()
         .with_assets(flyclip_ui::assets::Assets)
         .run(|cx| {
+            gpui_kit::init(cx);
             cx.set_quit_mode(gpui::QuitMode::Explicit);
             if let Err(e) = app::build(cx, settings, shared) {
                 tracing::error!("could not start the app: {e}");

@@ -89,7 +89,7 @@ fn hwnd_of(window: &Window) -> Option<HWND> {
 fn main() {
     tracing_subscriber::fmt::init();
 
-    gpui_platform::application().run(|cx: &mut App| {
+    gpui_kit::application().run(|cx: &mut App| {
         // 4. the tray shares gpui's pump: same thread, ordinary message window.
         let menu = muda::Menu::new();
         let quit = muda::MenuItem::with_id("quit", "退出 spike", true, None);

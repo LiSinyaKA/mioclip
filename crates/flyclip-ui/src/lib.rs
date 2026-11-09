@@ -30,10 +30,10 @@ pub use tooltip::Tooltip;
 /// to live in constants.
 pub(crate) const fn rgba_const(hex: u32) -> gpui::Rgba {
     let [r, g, b, a] = hex.to_be_bytes();
-    gpui::Rgba::new(
-        r as f32 / 255.0,
-        g as f32 / 255.0,
-        b as f32 / 255.0,
-        a as f32 / 255.0,
-    )
+    gpui::Rgba {
+        r: r as f32 / 255.0,
+        g: g as f32 / 255.0,
+        b: b as f32 / 255.0,
+        a: a as f32 / 255.0,
+    }
 }

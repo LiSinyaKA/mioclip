@@ -12,7 +12,7 @@ fn main() {
 
     let start_stats = dhat::HeapStats::get();
 
-    gpui_platform::application()
+    gpui_kit::application()
         .with_assets(flyclip_ui::assets::Assets)
         .run(move |cx| {
             let app_stats = dhat::HeapStats::get();
