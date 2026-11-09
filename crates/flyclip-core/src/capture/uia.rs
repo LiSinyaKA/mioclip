@@ -32,6 +32,11 @@ use crate::types::CaptureMethod;
 /// here exactly as the original does.
 const UIA_IS_SELECTION_ACTIVE_PROPERTY_ID: i32 = 30034;
 
+/// `UIA_IsReadOnlyAttributeId` (from `UIAutomationClient.h`).
+/// Queries whether a `UITextRange` at a given point is read-only (`true`) or
+/// editable (`false`).
+const UIA_IS_READONLY_ATTRIBUTE_ID: i32 = 40015;
+
 /// `UIA_TextPattern2Id`.
 ///
 /// The `uiautomation` crate's `UITextPattern` only ever asks for
@@ -55,6 +60,25 @@ const UIA_TEXT_PATTERN2_ID: i32 = 10024;
 /// the selection is managed by an ancestor — usually the `Document` element —
 /// that does support `TextPattern`. Ten levels covers the observed nesting.
 const MAX_ANCESTOR_WALK: usize = 10;
+
+/// How far up the ancestor chain to hunt for an editable container (stopping
+/// immediately at `ControlType::Document | ControlType::Window`).
+const MAX_EDITABLE_ANCESTOR_WALK: usize = 16;
+
+/// Tri-state editability verdict from UI Automation at a screen point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointEditability {
+    /// UIA positively identified an editable control (e.g. `Edit`, `ComboBox`,
+    /// `<div contenteditable="true">`, or native editable `Document`).
+    Editable,
+    /// UIA resolved the inner control tree at the point (e.g. `Image`, read-only
+    /// `Text` / OCR overlay, `Button`, or web `RootWebArea` `Document`) and
+    /// confirmed it is NOT editable. Overrides `IDC_IBEAM` cursor heuristics.
+    ReadOnly,
+    /// The window is opaque to UIA (e.g. WeChat DirectUI `Pane`/`Window`).
+    /// The caller should fall back to cursor/Win32 heuristics.
+    Opaque,
+}
 
 /// Rects at or below this width are a collapsed caret, not a selection.
 const MIN_RECT_WIDTH: f64 = 1.0;
@@ -163,30 +187,187 @@ impl UiaCapture {
 
     /// Checks whether the element under the mouse position is an editable control.
     pub fn is_point_editable(&self, point: crate::types::Point) -> bool {
+        self.point_editability(point, false) == PointEditability::Editable
+    }
+
+    /// Evaluates the tri-state editability of the control at `point`.
+    ///
+    /// Distinguishes three states:
+    /// - [`PointEditability::Editable`]: UIA positively identified an editable control
+    ///   (`Edit`, `ComboBox`, `<div contenteditable="true">`, or native editable `Document`).
+    /// - [`PointEditability::ReadOnly`]: UIA resolved the DOM/control tree at `point`
+    ///   (e.g. `Image`, read-only `Text` / OCR overlay on an image, `Button`, or web
+    ///   `RootWebArea` `Document`) and confirmed it is NOT editable.
+    /// - [`PointEditability::Opaque`]: The window is opaque to UIA (e.g. WeChat DirectUI
+    ///   `Pane`/`Window`), so the caller should fall back to cursor heuristics.
+    pub fn point_editability(
+        &self,
+        point: crate::types::Point,
+        is_ibeam: bool,
+    ) -> PointEditability {
+        crate::win::wake_chromium_uia(crate::win::window_from_point(point));
+
         let pt = uiautomation::types::Point::new(point.x, point.y);
         let Ok(element) = self.automation.element_from_point(pt) else {
+            return PointEditability::Opaque;
+        };
+        let Ok(leaf_ct) = element.get_control_type() else {
+            return PointEditability::Opaque;
+        };
+
+        // 1. Explicitly non-editable visual / UI chrome controls (images, buttons, scrollbars, etc.)
+        if matches!(
+            leaf_ct,
+            ControlType::Image
+                | ControlType::Button
+                | ControlType::ScrollBar
+                | ControlType::Slider
+                | ControlType::ProgressBar
+                | ControlType::Thumb
+                | ControlType::ToolBar
+                | ControlType::Menu
+                | ControlType::MenuBar
+                | ControlType::MenuItem
+                | ControlType::Tab
+                | ControlType::TabItem
+                | ControlType::CheckBox
+                | ControlType::RadioButton
+                | ControlType::StatusBar
+                | ControlType::TitleBar
+                | ControlType::Separator
+                | ControlType::Hyperlink
+        ) {
+            return PointEditability::ReadOnly;
+        }
+
+        // 2. Check the leaf element itself
+        if is_element_editable(&element) {
+            return PointEditability::Editable;
+        }
+
+        let mut saw_web = is_web_element(&element)
+            || (leaf_ct == ControlType::Document && is_web_document_element(&element));
+        let mut doc_element: Option<UIElement> = if leaf_ct == ControlType::Document {
+            Some(element.clone())
+        } else {
+            None
+        };
+
+        // 3. Walk ancestors up to the Document / Window boundary.
+        // Never treat an ancestor Document (such as Chromium's RootWebArea) as an
+        // editable container: if the user is inside an input box or contenteditable
+        // region, that container sits *below* the Document.
+        if !matches!(leaf_ct, ControlType::Document | ControlType::Window)
+            && let Ok(walker) = self.automation.get_control_view_walker()
+        {
+            let mut current = element.clone();
+            for _ in 0..MAX_EDITABLE_ANCESTOR_WALK {
+                let Ok(parent) = walker.get_parent(&current) else {
+                    break;
+                };
+                let parent_ct = parent.get_control_type().ok();
+                if is_web_element(&parent) {
+                    saw_web = true;
+                }
+                if matches!(parent_ct, Some(ControlType::Document | ControlType::Window)) {
+                    if parent_ct == Some(ControlType::Document) {
+                        if is_web_document_element(&parent) {
+                            saw_web = true;
+                        }
+                        doc_element = Some(parent);
+                    }
+                    break;
+                }
+                if is_element_editable(&parent) {
+                    return PointEditability::Editable;
+                }
+                current = parent;
+            }
+        }
+
+        // 4. Query UIA TextPattern RangeFromPoint + UIA_IsReadOnlyAttributeId (40015).
+        // In Chromium, Word, RichEdit, and WPF, this inspects the exact DOM/text node
+        // at `pt` and reports `Some(false)` when editable or `Some(true)` when read-only.
+        let readonly_attr = range_is_readonly_at_point(&element, pt).or_else(|| {
+            doc_element
+                .as_ref()
+                .and_then(|doc| range_is_readonly_at_point(doc, pt))
+        });
+
+        if readonly_attr == Some(false) {
+            return PointEditability::Editable;
+        }
+
+        // 5. Support canvas / overlay editors (Monaco, xterm.js, or custom editors)
+        // where a focused editable control contains `point` or is a tiny proxy <textarea>.
+        if is_ibeam && self.is_focused_editable_for_point(point) {
+            return PointEditability::Editable;
+        }
+
+        if readonly_attr == Some(true) {
+            return PointEditability::ReadOnly;
+        }
+
+        // 6. If UIA resolved into a web DOM tree (not a bare dormant Window/Pane),
+        // or resolved a specific read-only control, the point is definitively read-only.
+        if saw_web
+            && (!matches!(leaf_ct, ControlType::Window | ControlType::Pane)
+                || doc_element.is_some())
+        {
+            return PointEditability::ReadOnly;
+        }
+
+        if matches!(
+            leaf_ct,
+            ControlType::Text
+                | ControlType::List
+                | ControlType::ListItem
+                | ControlType::Tree
+                | ControlType::TreeItem
+                | ControlType::DataGrid
+                | ControlType::DataItem
+                | ControlType::Table
+                | ControlType::Header
+                | ControlType::HeaderItem
+        ) {
+            return PointEditability::ReadOnly;
+        }
+
+        PointEditability::Opaque
+    }
+
+    fn is_focused_editable_for_point(&self, point: crate::types::Point) -> bool {
+        let Ok(focused) = self.automation.get_focused_element() else {
             return false;
         };
-        if is_element_editable(&element) {
+        let Ok(ct) = focused.get_control_type() else {
+            return false;
+        };
+        if matches!(
+            ct,
+            ControlType::Document | ControlType::Window | ControlType::Pane
+        ) {
+            return false;
+        }
+        if !is_element_editable(&focused) {
+            return false;
+        }
+        let Ok(rect) = focused.get_bounding_rectangle() else {
+            return false;
+        };
+        let width = rect.get_width();
+        let height = rect.get_height();
+        if width > 0
+            && height > 0
+            && point.x >= rect.get_left()
+            && point.x <= rect.get_right()
+            && point.y >= rect.get_top()
+            && point.y <= rect.get_bottom()
+        {
             return true;
         }
-        let Ok(walker) = self.automation.get_control_view_walker() else {
-            return false;
-        };
-        let mut current = element;
-        for _ in 0..MAX_ANCESTOR_WALK {
-            let Ok(parent) = walker.get_parent(&current) else {
-                break;
-            };
-            if is_element_editable(&parent) {
-                return true;
-            }
-            if let Ok(ct) = parent.get_control_type()
-                && ct == ControlType::Window
-            {
-                break;
-            }
-            current = parent;
+        if ct == ControlType::Edit && (0..=20).contains(&width) && (0..=20).contains(&height) {
+            return true;
         }
         false
     }
@@ -196,10 +377,11 @@ impl UiaCapture {
     ///
     /// `mouse` is where the gesture ended.
     pub fn capture(&self, mouse: crate::types::Point) -> UiaAttempt {
-        match self.under_cursor(mouse) {
+        let (cursor_ct, cursor_read) = self.under_cursor(mouse);
+        match cursor_read {
             RangeRead::Located(outcome) => {
                 return UiaAttempt {
-                    control_type: None,
+                    control_type: cursor_ct,
                     outcome: Some(*outcome),
                     text_only: None,
                 };
@@ -217,30 +399,38 @@ impl UiaCapture {
             RangeRead::NoPattern | RangeRead::Nothing => {}
         }
 
-        self.at_focus()
+        let mut attempt = self.at_focus();
+        if cursor_ct.is_some()
+            && matches!(
+                attempt.control_type,
+                None | Some(ControlType::Document | ControlType::Window | ControlType::Pane)
+            )
+        {
+            attempt.control_type = cursor_ct;
+        }
+        attempt
     }
 
     /// Walk up from the element under the cursor.
-    fn under_cursor(&self, mouse: crate::types::Point) -> RangeRead {
+    fn under_cursor(&self, mouse: crate::types::Point) -> (Option<ControlType>, RangeRead) {
         let point = uiautomation::types::Point::new(mouse.x, mouse.y);
         let Ok(element) = self.automation.element_from_point(point) else {
             tracing::debug!(x = mouse.x, y = mouse.y, "no element under the cursor");
-            return RangeRead::Nothing;
+            return (None, RangeRead::Nothing);
         };
-        tracing::debug!(
-            control_type = ?element.get_control_type().ok(),
-            "element under the cursor"
-        );
+        let leaf_ct = element.get_control_type().ok();
+        tracing::debug!(control_type = ?leaf_ct, "element under the cursor");
 
+        let mut chain_editable = is_element_editable(&element);
         let mut text_only = None;
-        match try_text_pattern(&element, true) {
-            RangeRead::Located(outcome) => return RangeRead::Located(outcome),
+        match try_text_pattern(&element, true, chain_editable) {
+            RangeRead::Located(outcome) => return (leaf_ct, RangeRead::Located(outcome)),
             RangeRead::TextOnly(text) => text_only = Some(text),
             _ => {}
         }
 
         let Ok(walker) = self.automation.get_control_view_walker() else {
-            return finish(text_only);
+            return (leaf_ct, finish(text_only));
         };
         let mut current = element;
         for depth in 0..MAX_ANCESTOR_WALK {
@@ -249,19 +439,23 @@ impl UiaCapture {
             };
             current = parent;
             let ct = current.get_control_type().ok();
-            match try_text_pattern(&current, false) {
+            let is_doc_or_win = matches!(ct, Some(ControlType::Document | ControlType::Window));
+            if !is_doc_or_win {
+                chain_editable = chain_editable || is_element_editable(&current);
+            }
+            match try_text_pattern(&current, false, chain_editable) {
                 RangeRead::Located(outcome) => {
                     tracing::debug!("found selection {} level(s) above the cursor", depth + 1);
-                    return RangeRead::Located(outcome);
+                    return (leaf_ct, RangeRead::Located(outcome));
                 }
                 RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
                 _ => {}
             }
-            if matches!(ct, Some(ControlType::Document | ControlType::Window)) {
+            if is_doc_or_win {
                 break;
             }
         }
-        finish(text_only)
+        (leaf_ct, finish(text_only))
     }
 
     /// Read the current selection from the focused element, if any.
@@ -282,8 +476,9 @@ impl UiaCapture {
 
         tracing::debug!(?control_type, "focused element");
 
+        let mut chain_editable = is_element_editable(&focused);
         let mut without_pattern = 0usize;
-        match try_text_pattern(&focused, true) {
+        match try_text_pattern(&focused, true, chain_editable) {
             RangeRead::Located(outcome) => {
                 attempt.outcome = Some(*outcome);
                 return attempt;
@@ -304,7 +499,11 @@ impl UiaCapture {
             };
             current = parent;
             let ct = current.get_control_type().ok();
-            match try_text_pattern(&current, false) {
+            let is_doc_or_win = matches!(ct, Some(ControlType::Document | ControlType::Window));
+            if !is_doc_or_win {
+                chain_editable = chain_editable || is_element_editable(&current);
+            }
+            match try_text_pattern(&current, false, chain_editable) {
                 RangeRead::Located(outcome) => {
                     tracing::debug!("found selection {} level(s) above focus", depth + 1);
                     attempt.outcome = Some(*outcome);
@@ -317,7 +516,7 @@ impl UiaCapture {
                 RangeRead::NoPattern => without_pattern += 1,
                 _ => {}
             }
-            if matches!(ct, Some(ControlType::Document | ControlType::Window)) {
+            if is_doc_or_win {
                 break;
             }
         }
@@ -354,6 +553,65 @@ fn text_pattern(element: &UIElement) -> Option<UITextPattern> {
     Some(pattern)
 }
 
+/// Checks if a `UIValuePattern` string looks like a document URL (as exposed by
+/// Chromium's `AXPlatformNodeBase::GetValueForControl` on `RootWebArea` `Document` nodes).
+pub fn is_url_like_value(val: &str) -> bool {
+    let v = val.trim();
+    if v.is_empty() || v.contains('\n') || v.contains('\r') {
+        return false;
+    }
+    if v.contains("://") {
+        return true;
+    }
+    let lower = v.to_ascii_lowercase();
+    lower.starts_with("about:")
+        || lower.starts_with("data:")
+        || lower.starts_with("blob:")
+        || lower.starts_with("chrome:")
+        || lower.starts_with("edge:")
+        || lower.starts_with("file:")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("devtools:")
+}
+
+fn is_web_element(element: &UIElement) -> bool {
+    if let Ok(fw) = element.get_framework_id() {
+        let fw_lower = fw.to_ascii_lowercase();
+        if fw_lower == "chrome" || fw_lower == "gecko" {
+            return true;
+        }
+    }
+    if let Ok(cls) = element.get_classname() {
+        let cls_lower = cls.to_ascii_lowercase();
+        if cls_lower.contains("chrome_renderwidgethosthwnd")
+            || cls_lower.contains("mozillawindowclass")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a `ControlType::Document` element is a web `RootWebArea` / `role="document"`
+/// container rather than a native editable document control.
+///
+/// In Chromium/Electron (including Feishu and its Image Viewer), every `RootWebArea`
+/// has `ControlType::Document` and implements `UIValuePattern` (`is_readonly = false`)
+/// to expose the page URL. Treating it as an editable input box would misclassify
+/// every pixel of every Chromium window as editable.
+fn is_web_document_element(element: &UIElement) -> bool {
+    if is_web_element(element) {
+        return true;
+    }
+    if let Ok(val_pattern) = element.get_pattern::<uiautomation::patterns::UIValuePattern>()
+        && let Ok(val) = val_pattern.get_value()
+        && is_url_like_value(&val)
+    {
+        return true;
+    }
+    false
+}
+
 /// Pure decision function for UIA control editability based on control type and ValuePattern.
 pub fn is_control_type_and_pattern_editable(
     control_type: ControlType,
@@ -364,7 +622,7 @@ pub fn is_control_type_and_pattern_editable(
         return false;
     }
     if control_type == ControlType::Edit || control_type == ControlType::ComboBox {
-        return true;
+        return !(has_value_pattern && value_is_readonly);
     }
 
     // ValuePattern check only for Document (Word, WPS, rich text editors) and Custom controls.
@@ -382,15 +640,36 @@ pub fn is_element_editable(element: &UIElement) -> bool {
     let Ok(ct) = element.get_control_type() else {
         return false;
     };
-    let (has_val, is_ro) = if matches!(ct, ControlType::Document | ControlType::Custom) {
+    if ct == ControlType::Text {
+        return false;
+    }
+    if ct == ControlType::Document && is_web_document_element(element) {
+        return false;
+    }
+    let default_ro = !matches!(ct, ControlType::Edit | ControlType::ComboBox);
+    let (has_val, is_ro) = if matches!(
+        ct,
+        ControlType::Edit
+            | ControlType::ComboBox
+            | ControlType::Document
+            | ControlType::Custom
+            | ControlType::Group
+    ) {
         element
             .get_pattern::<uiautomation::patterns::UIValuePattern>()
             .ok()
-            .map(|p| (true, p.is_readonly().unwrap_or(true)))
+            .map(|p| (true, p.is_readonly().unwrap_or(default_ro)))
             .unwrap_or((false, true))
     } else {
         (false, true)
     };
+    // Rich-text contenteditable containers (e.g. `<div contenteditable="true">` in
+    // Feishu / Chromium / Electron) map to `ControlType::Group` and expose a
+    // non-readonly `UIValuePattern` alongside `UITextPattern` (or web FrameworkId).
+    // File Explorer collapsible groups expose `UIValuePattern` without `UITextPattern`.
+    if ct == ControlType::Group {
+        return has_val && !is_ro && (is_web_element(element) || text_pattern(element).is_some());
+    }
     is_control_type_and_pattern_editable(ct, has_val, is_ro)
 }
 
@@ -400,7 +679,11 @@ pub fn is_element_editable(element: &UIElement) -> bool {
 /// document range, but only after `IsSelectionActive` confirms something really
 /// is selected — querying that attribute first is what stops this from pulling
 /// the entire document every time the caret merely sits somewhere.
-fn try_text_pattern(element: &UIElement, allow_document_fallback: bool) -> RangeRead {
+fn try_text_pattern(
+    element: &UIElement,
+    allow_document_fallback: bool,
+    chain_editable: bool,
+) -> RangeRead {
     let Some(pattern) = text_pattern(element) else {
         // Not logged here: on an app that supports it nowhere, this runs once
         // per ancestor and buries everything else.
@@ -408,7 +691,8 @@ fn try_text_pattern(element: &UIElement, allow_document_fallback: bool) -> Range
     };
 
     let mut is_editable = None;
-    let mut get_editable = || *is_editable.get_or_insert_with(|| is_element_editable(element));
+    let mut get_editable =
+        || *is_editable.get_or_insert_with(|| chain_editable || is_element_editable(element));
 
     let mut text_only = None;
 
@@ -419,7 +703,8 @@ fn try_text_pattern(element: &UIElement, allow_document_fallback: bool) -> Range
             tracing::debug!(ranges = ranges.len(), "GetSelection");
             let editable = get_editable();
             for range in &ranges {
-                match range_to_outcome(range, editable) {
+                let range_ed = editable || (range_is_readonly(range) == Some(false));
+                match range_to_outcome(range, range_ed) {
                     RangeRead::Located(outcome) => return RangeRead::Located(outcome),
                     RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
                     _ => {}
@@ -512,6 +797,35 @@ fn is_selection_active(range: &UITextRange) -> bool {
         let inner = &variant.Anonymous.Anonymous;
         VARENUM(inner.vt.0) == VT_BOOL && inner.Anonymous.boolVal.as_bool()
     }
+}
+
+/// Queries `UIA_IsReadOnlyAttributeId` (40015) on a text range.
+/// Returns `Some(true)` if read-only, `Some(false)` if editable, or `None` if unsupported/mixed.
+fn range_is_readonly(range: &UITextRange) -> Option<bool> {
+    let variant = unsafe {
+        range
+            .as_ref()
+            .GetAttributeValue(UIA_TEXTATTRIBUTE_ID(UIA_IS_READONLY_ATTRIBUTE_ID))
+    }
+    .ok()?;
+
+    // SAFETY: reading the tag before the payload, and only reading the payload
+    // once the tag says it is a VARIANT_BOOL.
+    unsafe {
+        let inner = &variant.Anonymous.Anonymous;
+        if VARENUM(inner.vt.0) == VT_BOOL {
+            Some(inner.Anonymous.boolVal.as_bool())
+        } else {
+            None
+        }
+    }
+}
+
+/// Queries whether the text range at `pt` within `element`'s `TextPattern` is read-only.
+fn range_is_readonly_at_point(element: &UIElement, pt: uiautomation::types::Point) -> Option<bool> {
+    let pattern = text_pattern(element)?;
+    let range = pattern.get_range_from_point(pt).ok()?;
+    range_is_readonly(&range)
 }
 
 /// Ensures the SAFEARRAY from `GetBoundingRectangles` is freed on every path.
@@ -684,5 +998,36 @@ mod tests {
             true,
             false
         ));
+
+        // Readonly Edit / ComboBox controls must not be treated as editable
+        assert!(!is_control_type_and_pattern_editable(
+            ControlType::Edit,
+            true,
+            true
+        ));
+        assert!(!is_control_type_and_pattern_editable(
+            ControlType::ComboBox,
+            true,
+            true
+        ));
+        assert!(is_control_type_and_pattern_editable(
+            ControlType::Edit,
+            true,
+            false
+        ));
+    }
+
+    #[test]
+    fn test_url_like_value_detection() {
+        assert!(is_url_like_value("https://www.feishu.cn/messenger/"));
+        assert!(is_url_like_value("chrome-extension://abcdef/index.html"));
+        assert!(is_url_like_value("file:///C:/Users/test/image.png"));
+        assert!(is_url_like_value("about:blank"));
+        assert!(is_url_like_value("data:text/html,<h1>Hi</h1>"));
+        assert!(is_url_like_value("blob:https://feishu.cn/1234-5678"));
+        assert!(is_url_like_value("bytedance://image_viewer"));
+        assert!(!is_url_like_value(""));
+        assert!(!is_url_like_value("Hello world"));
+        assert!(!is_url_like_value("first line\nhttps://example.com"));
     }
 }

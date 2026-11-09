@@ -252,11 +252,14 @@ pub fn is_window_editable(hwnd: HWND, process: &str) -> bool {
         hwnd
     };
 
-    if is_desktop_or_taskbar_window(target_hwnd) {
+    if is_desktop_or_taskbar_window(target_hwnd) || is_image_viewer_window(target_hwnd) {
         return false;
     }
 
     if let Some(class_lower) = get_hwnd_class_name(target_hwnd) {
+        if class_lower == "_wwg" {
+            return true;
+        }
         let is_edit_class = match class_lower.as_str() {
             "edit" => true,
             s if s.starts_with("richedit") || s.contains("scintilla") || s.contains("editor") => {
@@ -277,6 +280,143 @@ pub fn is_window_editable(hwnd: HWND, process: &str) -> bool {
     }
 
     false
+}
+
+/// Returns the Win32 window handle under a screen point.
+pub fn window_from_point(point: crate::types::Point) -> HWND {
+    let pt = windows::Win32::Foundation::POINT {
+        x: point.x,
+        y: point.y,
+    };
+    unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(pt) }
+}
+
+/// Awakens a dormant Chromium/Electron accessibility provider on a window if needed.
+///
+/// Chromium and Electron windows (such as newly opened popup windows like Feishu's
+/// Image Viewer) keep their accessibility tree dormant until a client sends
+/// `WM_GETOBJECT` (`OBJID_CLIENT`). Guarded by `LAST_WOKEN_HWND` so repeated
+/// queries against the same window cost nothing.
+pub fn wake_chromium_uia(hwnd: HWND) {
+    use std::sync::atomic::AtomicIsize;
+    use windows::core::Interface;
+
+    static LAST_WOKEN_HWND: AtomicIsize = AtomicIsize::new(0);
+
+    if hwnd.is_invalid() || hwnd.0.is_null() {
+        return;
+    }
+    let key = hwnd.0 as isize;
+    if LAST_WOKEN_HWND.load(Ordering::Relaxed) == key {
+        return;
+    }
+
+    let is_chromium = get_hwnd_class_name(hwnd).is_some_and(|c| c.starts_with("chrome_"));
+    if !is_chromium {
+        return;
+    }
+
+    LAST_WOKEN_HWND.store(key, Ordering::Relaxed);
+    const OBJID_CLIENT: u32 = 0xFFFFFFFC;
+    let mut _acc: Option<windows::Win32::UI::Accessibility::IAccessible> = None;
+    let _ = unsafe {
+        windows::Win32::UI::Accessibility::AccessibleObjectFromWindow(
+            hwnd,
+            OBJID_CLIENT,
+            &windows::Win32::UI::Accessibility::IAccessible::IID,
+            &mut _acc as *mut _ as *mut _,
+        )
+    };
+}
+
+fn is_image_viewer_class_name(class_lower: &str) -> bool {
+    matches!(
+        class_lower,
+        "imagepreviewwnd"
+            | "wechatimagepreviewwnd"
+            | "mmui::imagepreviewwindow"
+            | "photo_lightweight_viewer"
+            | "photos_photoviewer"
+            | "qimageview"
+            | "imagepreview"
+    )
+}
+
+fn is_image_viewer_title(title: &str) -> bool {
+    let t = title.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let lower = t.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "图片查看器"
+            | "图片预览"
+            | "查看图片"
+            | "图片查看"
+            | "媒体查看器"
+            | "image viewer"
+            | "image preview"
+            | "media viewer"
+            | "photo viewer"
+    )
+}
+
+/// Checks whether the process is a dedicated standalone image viewer application.
+pub fn is_image_viewer_process(process: &str) -> bool {
+    let p = process.to_ascii_lowercase();
+    let stem = p.strip_suffix(".exe").unwrap_or(&p);
+    matches!(
+        stem,
+        "microsoft.photos"
+            | "photos"
+            | "honeyview"
+            | "imageglass"
+            | "irfanview"
+            | "i_view64"
+            | "i_view32"
+            | "xnview"
+            | "xnviewmp"
+            | "fsviewer"
+            | "nomacs"
+            | "jpegview"
+            | "qview"
+            | "massigra"
+    )
+}
+
+/// Checks if an HWND belongs to a dedicated image/media preview window
+/// (e.g. Feishu's "图片查看器", WeChat's `ImagePreviewWnd`, Windows Photo Viewer).
+pub fn is_image_viewer_window(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() || hwnd.0.is_null() {
+        return false;
+    }
+    if let Some(c) = get_hwnd_class_name(hwnd)
+        && is_image_viewer_class_name(&c)
+    {
+        return true;
+    }
+    let root = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
+        )
+    };
+    if !root.is_invalid()
+        && !root.0.is_null()
+        && root != hwnd
+        && let Some(root_class) = get_hwnd_class_name(root)
+        && is_image_viewer_class_name(&root_class)
+    {
+        return true;
+    }
+    if let Some(proc) = process_name(hwnd)
+        && is_image_viewer_process(&proc)
+    {
+        return true;
+    }
+    let title = window_title(hwnd);
+    is_image_viewer_title(&title)
 }
 
 /// Converts a raw isize pointer handle to a Win32 HWND.
@@ -1058,5 +1198,22 @@ mod tests {
         assert!(is_file_manager_process("doublecmd.exe"));
         assert!(!is_file_manager_process("notepad.exe"));
         assert!(!is_file_manager_process("chrome.exe"));
+    }
+
+    #[test]
+    fn test_image_viewer_detection() {
+        let invalid = HWND::default();
+        assert!(!is_image_viewer_window(invalid));
+        assert!(is_image_viewer_class_name("imagepreviewwnd"));
+        assert!(is_image_viewer_class_name("photo_lightweight_viewer"));
+        assert!(!is_image_viewer_class_name("chrome_widgetwin_1"));
+        assert!(is_image_viewer_title("图片查看器"));
+        assert!(is_image_viewer_title("Image Viewer"));
+        assert!(is_image_viewer_title("查看图片"));
+        assert!(!is_image_viewer_title("飞书"));
+        assert!(!is_image_viewer_title("图片查看器.md - Visual Studio Code"));
+        assert!(is_image_viewer_process("Honeyview.exe"));
+        assert!(is_image_viewer_process("ImageGlass.exe"));
+        assert!(!is_image_viewer_process("feishu.exe"));
     }
 }

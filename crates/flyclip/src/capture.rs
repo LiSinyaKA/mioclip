@@ -215,6 +215,11 @@ fn run(shared: &Shared, sink: fn(Message)) {
             // bar before the button has had it.
             Some(Event::Dismiss) if on_bar => {}
             Some(Event::Dismiss) => {
+                if raw.hwnd != 0
+                    && raw.kind == flyclip_core::hook::gesture::MouseEventKind::LeftDown
+                {
+                    win::wake_chromium_uia(win::to_hwnd(raw.hwnd));
+                }
                 if let Some(shown) = bar_shown_at
                     && stale(happened_at, shown)
                 {

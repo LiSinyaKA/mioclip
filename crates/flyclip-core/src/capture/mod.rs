@@ -135,24 +135,22 @@ impl Engine {
             return None;
         }
 
+        let trigger_hwnd = win::to_hwnd(trigger.hwnd);
+        let point_hwnd = win::window_from_point(trigger.mouse_end);
+        let is_image_viewer = win::is_image_viewer_window(hwnd)
+            || (trigger.hwnd != 0 && win::is_image_viewer_window(trigger_hwnd))
+            || (!point_hwnd.is_invalid() && win::is_image_viewer_window(point_hwnd));
+
         // Fast path for Hold gestures: there is no selected text to extract.
         // Bypassing full UIA text selection search cuts latency from 200ms+ to < 0.2ms.
         if trigger.kind == crate::hook::gesture::TriggerKind::Hold {
-            // Check signals in order of lowest latency (short-circuiting expensive UIA COM queries)
-            let (is_editable, is_uia) = if is_ibeam
-                || win::is_window_editable(hwnd, &process)
-                || win::is_point_window_editable(trigger.mouse_end, &process)
-            {
-                (true, false)
-            } else if let Some(uia) = self.uia.as_ref() {
-                if uia.is_point_editable(trigger.mouse_end) {
-                    (true, true)
-                } else {
-                    (false, false)
-                }
-            } else {
-                (false, false)
-            };
+            let (is_editable, is_uia) = self.resolve_point_editability(
+                hwnd,
+                &process,
+                trigger.mouse_end,
+                is_ibeam,
+                is_image_viewer,
+            );
 
             if !is_editable {
                 tracing::debug!(
@@ -160,6 +158,7 @@ impl Engine {
                     x = trigger.mouse_end.x,
                     y = trigger.mouse_end.y,
                     is_ibeam,
+                    is_image_viewer,
                     "Hold gesture on non-editable area; silently ignoring"
                 );
                 return None;
@@ -193,21 +192,24 @@ impl Engine {
             None => uia::UiaAttempt::default(),
         };
 
-        let is_editable = attempt
-            .outcome
-            .as_ref()
-            .map(|o| o.is_editable)
-            .unwrap_or_else(|| {
-                win::is_cursor_ibeam(trigger.down_cursor)
-                    || win::is_cursor_ibeam(trigger.up_cursor)
-                    || win::is_window_editable(hwnd, &process)
-                    || win::is_point_window_editable(trigger.mouse_end, &process)
-                    || self
-                        .uia
-                        .as_ref()
-                        .map(|u| u.is_point_editable(trigger.mouse_end))
-                        .unwrap_or(false)
-            });
+        let is_editable = if is_image_viewer {
+            false
+        } else {
+            attempt
+                .outcome
+                .as_ref()
+                .map(|o| o.is_editable)
+                .unwrap_or_else(|| {
+                    self.resolve_point_editability(
+                        hwnd,
+                        &process,
+                        trigger.mouse_end,
+                        is_ibeam,
+                        is_image_viewer,
+                    )
+                    .0
+                })
+        };
 
         let base = Selection {
             mouse_start: trigger.mouse_start,
@@ -334,6 +336,7 @@ impl Engine {
                     | uiautomation::controls::ControlType::HeaderItem
                     | uiautomation::controls::ControlType::TabItem
                     | uiautomation::controls::ControlType::Separator
+                    | uiautomation::controls::ControlType::Image
             )
         );
 
@@ -356,6 +359,41 @@ impl Engine {
         // On any Drag gesture where no text was captured and cursor is not I-Beam (e.g. scrollbar, progress bar),
         // always decline to prevent unwanted popup.
         None
+    }
+
+    /// Evaluates whether a screen point is editable, returning `(is_editable, via_uia)`.
+    ///
+    /// Order of precedence:
+    /// 1. Dedicated image viewer windows (`is_image_viewer`) => strictly read-only `(false, false)`.
+    /// 2. Known text/code editors or Win32 `Edit`/`RichEdit`/`Scintilla`/`_WwG` controls => `(true, false)`.
+    /// 3. UIA tri-state inspection (`point_editability`):
+    ///    - `Editable`: UIA verified an input box / `contenteditable` control => `(true, true)`.
+    ///    - `ReadOnly`: UIA verified read-only content (e.g. `Image`, OCR text on an image,
+    ///      read-only chat message or web paragraph) => `(false, false)` even if `is_ibeam` is true.
+    ///    - `Opaque`: UIA cannot see inner controls (e.g. WeChat DirectUI) => falls back to `(is_ibeam, false)`.
+    fn resolve_point_editability(
+        &self,
+        hwnd: windows::Win32::Foundation::HWND,
+        process: &str,
+        point: Point,
+        is_ibeam: bool,
+        is_image_viewer: bool,
+    ) -> (bool, bool) {
+        if is_image_viewer {
+            return (false, false);
+        }
+        if win::is_window_editable(hwnd, process) || win::is_point_window_editable(point, process) {
+            return (true, false);
+        }
+        if let Some(uia) = self.uia.as_ref() {
+            match uia.point_editability(point, is_ibeam) {
+                uia::PointEditability::Editable => (true, true),
+                uia::PointEditability::ReadOnly => (false, false),
+                uia::PointEditability::Opaque => (is_ibeam, false),
+            }
+        } else {
+            (is_ibeam, false)
+        }
     }
 }
 
