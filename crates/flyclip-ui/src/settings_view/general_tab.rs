@@ -17,7 +17,6 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(px(20.0))
-            .child(self.page_title(i.gen_title()))
             .child(
                 // Trigger section
                 div()
@@ -114,7 +113,7 @@ impl SettingsView {
                                             .child(i.theme_mode_desc()),
                                     ),
                             )
-                            .child(div().flex_shrink_0().child(self.theme_dropdown(cx)))
+                            .child(div().flex_shrink_0().child(self.theme_selector(cx)))
                             .into_any_element(),
                         // Row 2: Language Dropdown
                         div()
@@ -143,7 +142,7 @@ impl SettingsView {
                                             .child(i.lang_desc()),
                                     ),
                             )
-                            .child(div().flex_shrink_0().child(self.lang_dropdown(cx)))
+                            .child(div().flex_shrink_0().child(self.language_selector(cx)))
                             .into_any_element(),
                         // Row 3: Bar Offset
                         div()
@@ -434,12 +433,9 @@ impl SettingsView {
                                 .text_color(t.accent)
                                 .child(hotkey_str),
                         )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(t.text_muted)
-                                .child("✎"),
-                        ),
+                        .child(div().text_size(px(11.0)).text_color(t.text_muted).child(
+                            crate::assets::ui_icon("icons/edit.svg", 15.0, t.text_secondary),
+                        )),
                 );
 
             if !is_default {

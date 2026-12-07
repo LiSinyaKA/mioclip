@@ -79,7 +79,7 @@ impl SettingsView {
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_size(px(14.0))
                                             .text_color(t.accent)
-                                            .child(row.name.chars().next().unwrap_or('⚙').to_string()),
+                                            .child(crate::assets::ui_icon("icons/sliders.svg", 18.0, t.text_secondary)),
                                     )
                                     .child(
                                         div()
@@ -227,7 +227,7 @@ impl SettingsView {
                                                             div()
                                                                 .text_size(px(10.0))
                                                                 .text_color(t.text_muted)
-                                                                .child(if is_open { "▲" } else { "▼" }),
+                                                                .child(crate::assets::ui_icon(if is_open { "icons/chevron-up.svg" } else { "icons/chevron-down.svg" }, 12.0, t.text_secondary)),
                                                         );
 
                                                     dropdown = dropdown.child(trigger);
@@ -304,7 +304,7 @@ impl SettingsView {
                                                                             div()
                                                                                 .text_size(px(12.0))
                                                                                 .text_color(t.accent)
-                                                                                .child("✓"),
+                                                                                .child(crate::assets::ui_icon("icons/check.svg", 15.0, t.text_secondary)),
                                                                         )
                                                                     } else {
                                                                         None
@@ -332,94 +332,32 @@ impl SettingsView {
                                                 OptionFieldKind::Text { .. } | OptionFieldKind::Secret => {
                                                     let is_secret = matches!(field.kind, OptionFieldKind::Secret);
                                                     let opt_key = format!("{}:{}", row.id, field.id);
-                                                    let not_set_str = i.hotkey_status_disabled();
-
-                                                    let input_entity = if let Some(existing) = self.option_inputs.get(&opt_key) {
-                                                        let current_val = existing.read(cx).text().to_string();
-                                                        if existing.read(cx).is_secret != is_secret {
+                                                    use gpui::Focusable;
+                                                    use gpui_kit::component::input::{Input, InputEvent, InputState};
+                                                    let entity = if let Some(existing) = self.option_inputs.get(&opt_key) {
+                                                        let state = existing.read(cx);
+                                                        let sync = !state.focus_handle(cx).is_focused(window) && state.value().as_ref() != field.value;
+                                                        if sync || state.presentation().is_masked() != is_secret {
                                                             existing.update(cx, |input, cx| {
-                                                                input.set_secret(is_secret, cx);
-                                                            });
-                                                        }
-                                                        if !existing.read(cx).focus_handle.is_focused(window)
-                                                            && current_val != field.value
-                                                        {
-                                                            existing.update(cx, |input, cx| {
-                                                                input.set_text_silent(field.value.clone(), cx);
+                                                                input.set_masked(is_secret, window, cx);
+                                                                if sync { input.set_value(field.value.clone(), window, cx); }
                                                             });
                                                         }
                                                         existing.clone()
                                                     } else {
-                                                        let val = field.value.clone();
-                                                        let entity = cx.new(|cx| {
-                                                            let mut ti = crate::text_input::TextInput::new(not_set_str, cx);
-                                                            ti.set_secret(is_secret, cx);
-                                                            ti.set_text_silent(val, cx);
-                                                            ti
-                                                        });
-                                                        let ext_idx = ext_index;
-                                                        let f_id = field.id.clone();
-                                                        cx.subscribe(
-                                                            &entity,
-                                                            move |this, _, event: &crate::text_input::TextInputEvent, cx| {
-                                                                if let crate::text_input::TextInputEvent::Change(text) = event {
-                                                                    (this.on_set_option)(ext_idx, f_id.clone(), text.clone(), cx);
-                                                                }
-                                                            },
-                                                        )
-                                                        .detach();
-                                                        self.option_inputs.insert(opt_key.clone(), entity.clone());
+                                                        let entity = cx.new(|cx| InputState::new(window, cx).default_value(field.value.clone()).masked(is_secret));
+                                                        let extension_id = row.id.clone();
+                                                        let field_id = field.id.clone();
+                                                        cx.subscribe(&entity, move |this, state, event: &InputEvent, cx| {
+                                                            if matches!(event, InputEvent::Change)
+                                                                && let Some(index) = this.extensions.iter().position(|ext| ext.id == extension_id) {
+                                                                (this.on_set_option)(index, field_id.clone(), state.read(cx).value().to_string(), cx);
+                                                            }
+                                                        }).detach();
+                                                        self.option_inputs.insert(opt_key, entity.clone());
                                                         entity
                                                     };
-
-                                                    let is_focused = input_entity.read(cx).focus_handle.is_focused(window);
-                                                    let focus_handle = input_entity.read(cx).focus_handle.clone();
-                                                    let input_for_click = input_entity.clone();
-                                                    let input_for_key = input_entity.clone();
-
-                                                    div()
-                                                        .id(gpui::ElementId::Name(
-                                                            format!("opt-input-box-{ext_index}-{}", field.id).into(),
-                                                        ))
-                                                        .track_focus(&focus_handle)
-                                                        .w_full()
-                                                        .h(px(36.0))
-                                                        .px(px(12.0))
-                                                        .bg(t.input_bg)
-                                                        .border_1()
-                                                        .border_color(if is_focused { t.accent } else { t.input_border })
-                                                        .rounded(px(8.0))
-                                                        .cursor_text()
-                                                        .flex()
-                                                        .items_center()
-                                                        .text_size(px(13.0))
-                                                        .text_color(t.text_primary)
-                                                        .on_mouse_down(
-                                                            MouseButton::Left,
-                                                            cx.listener(move |_this, event: &gpui::MouseDownEvent, window, cx| {
-                                                                input_for_click.update(cx, |inp, cx| {
-                                                                    inp.focus_handle.focus(window, cx);
-                                                                    inp.start_blink(cx);
-                                                                    inp.on_mouse_down(event.position, cx);
-                                                                });
-                                                            }),
-                                                        )
-                                                        .on_key_down(cx.listener(
-                                                            move |_this, event: &gpui::KeyDownEvent, window, cx| {
-                                                                input_for_key.update(cx, |inp, cx| {
-                                                                    inp.handle_key_down(event, window, cx);
-                                                                });
-                                                            },
-                                                        ))
-                                                        .child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w(px(0.0))
-                                                                .flex()
-                                                                .items_center()
-                                                                .child(input_entity.clone()),
-                                                        )
-                                                        .into_any_element()
+                                                    Input::new(&entity).into_any_element()
                                                 }
                                             };
                                             control

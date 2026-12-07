@@ -163,8 +163,8 @@ impl SettingsView {
                                     .px(px(16.0))
                                     .py(px(7.0))
                                     .rounded(px(7.0))
-                                    .bg(t.accent)
-                                    .hover(|h| h.bg(t.accent_hover))
+                                    .bg(t.primary_action)
+                                    .hover(|h| h.bg(t.primary_action_hover))
                                     .cursor_pointer()
                                     .text_size(px(13.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -285,6 +285,7 @@ impl SettingsView {
     pub(crate) fn description_tooltip_overlay(
         &self,
         index: usize,
+        position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = &self.theme;
@@ -297,79 +298,82 @@ impl SettingsView {
             .id("description-tooltip-backdrop")
             .absolute()
             .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.showing_description_index = None;
+                    this.showing_description = None;
                     cx.notify();
                 }),
             )
             .child(
-                div()
-                    .w(px(400.0))
-                    .bg(t.card_bg)
-                    .border_1()
-                    .border_color(t.card_border)
-                    .rounded(px(12.0))
-                    .p(px(16.0))
-                    .shadow_xl()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| {
-                            cx.stop_propagation();
-                        }),
-                    )
+                gpui::anchored()
+                    .anchor(gpui::Anchor::RightCenter)
+                    .position(position)
+                    .snap_to_window_with_margin(px(8.))
                     .child(
                         div()
-                            .flex()
-                            .items_start()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(14.0))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(t.text_primary)
-                                            .child(row.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .text_color(t.text_secondary)
-                                            .child(row.detail.clone()),
-                                    ),
+                            .w(px(400.0))
+                            .bg(t.card_bg)
+                            .border_1()
+                            .border_color(t.card_border)
+                            .rounded(px(12.0))
+                            .p(px(16.0))
+                            .shadow_xl()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _, _, cx| {
+                                    cx.stop_propagation();
+                                }),
                             )
                             .child(
                                 div()
-                                    .flex_shrink_0()
-                                    .size(px(24.0))
-                                    .rounded(px(6.0))
-                                    .hover(|h| h.bg(t.hover_overlay))
-                                    .cursor_pointer()
                                     .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(14.0))
-                                    .text_color(t.text_muted)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.showing_description_index = None;
-                                            cx.notify();
-                                        }),
+                                    .items_start()
+                                    .justify_between()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.0))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(t.text_primary)
+                                                    .child(row.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.0))
+                                                    .text_color(t.text_secondary)
+                                                    .child(row.detail.clone()),
+                                            ),
                                     )
-                                    .child("✕"),
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .size(px(24.0))
+                                            .rounded(px(6.0))
+                                            .hover(|h| h.bg(t.hover_overlay))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(14.0))
+                                            .text_color(t.text_muted)
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.showing_description = None;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child("✕"),
+                                    ),
                             ),
                     ),
             )

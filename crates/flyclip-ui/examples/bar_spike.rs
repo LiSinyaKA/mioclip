@@ -101,11 +101,11 @@ fn main() {
             .with_icon(icon)
             .build()
             .unwrap();
-        muda::MenuEvent::set_event_handler(Some(|event: muda::MenuEvent| {
+        muda::MenuEvent::set_event_handler(Some(std::sync::Arc::new(|event: muda::MenuEvent| {
             if event.id.as_ref() == "quit" {
                 println!("tray quit clicked; pump is alive");
             }
-        }));
+        })));
         std::mem::forget(tray);
 
         let offscreen = Bounds {

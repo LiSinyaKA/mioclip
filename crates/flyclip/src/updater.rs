@@ -103,23 +103,24 @@ pub fn is_newer_version(current: &str, remote: &str) -> bool {
 pub fn fetch_latest_release() -> Result<ReleaseInfo> {
     let agent = format!("FlyClip-Updater/{}", env!("CARGO_PKG_VERSION"));
 
-    let resp = match ureq::get(GITHUB_RELEASES_LATEST_API)
-        .set("Accept", "application/vnd.github+json")
-        .set("User-Agent", &agent)
-        .timeout(std::time::Duration::from_secs(30))
+    let client = flyclip_exec::http::agent(std::time::Duration::from_secs(30), true);
+    let resp = match client
+        .get(GITHUB_RELEASES_LATEST_API)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", &agent)
         .call()
     {
         Ok(r) => r,
-        Err(_) => ureq::get(GITHUB_RELEASES_FALLBACK_API)
-            .set("Accept", "application/vnd.github+json")
-            .set("User-Agent", &agent)
-            .timeout(std::time::Duration::from_secs(30))
+        Err(_) => client
+            .get(GITHUB_RELEASES_FALLBACK_API)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", &agent)
             .call()
             .map_err(|e| anyhow::anyhow!("检查更新网络请求失败: {e}"))?,
     };
 
-    let release: ReleaseInfo =
-        serde_json::from_reader(resp.into_reader()).context("解析 GitHub Release 响应数据失败")?;
+    let release: ReleaseInfo = serde_json::from_reader(resp.into_body().into_reader())
+        .context("解析 GitHub Release 响应数据失败")?;
     Ok(release)
 }
 

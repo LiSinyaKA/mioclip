@@ -31,7 +31,7 @@ impl SettingsView {
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .child(div().text_size(px(16.0)).child(icon))
+                        .child(crate::assets::ui_icon(icon, 15.0, t.text_secondary))
                         .child(
                             div()
                                 .text_size(px(13.0))
@@ -40,7 +40,9 @@ impl SettingsView {
                                 .child(title),
                         ),
                 )
-                .child(div().text_size(px(12.0)).text_color(t.accent).child("↗"))
+                .child(div().text_size(px(12.0)).text_color(t.accent).child(
+                    crate::assets::ui_icon("icons/external.svg", 15.0, t.text_secondary),
+                ))
         };
 
         div()
@@ -106,8 +108,8 @@ impl SettingsView {
                             .px(px(14.0))
                             .py(px(7.0))
                             .rounded(px(7.0))
-                            .bg(t.accent)
-                            .hover(|h| h.bg(t.accent_hover))
+                            .bg(t.primary_action)
+                            .hover(|h| h.bg(t.primary_action_hover))
                             .cursor_pointer()
                             .text_size(px(12.5))
                             .font_weight(gpui::FontWeight::MEDIUM)
@@ -135,15 +137,23 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .child(link_card("🌐", i.about_website(), i.official_website_url()))
-                    .child(link_card("🧩", i.about_market(), i.extension_market_url()))
                     .child(link_card(
-                        "💻",
+                        "icons/globe.svg",
+                        i.about_website(),
+                        i.official_website_url(),
+                    ))
+                    .child(link_card(
+                        "icons/extensions.svg",
+                        i.about_market(),
+                        i.extension_market_url(),
+                    ))
+                    .child(link_card(
+                        "icons/terminal.svg",
                         i.about_repo(),
                         "https://github.com/flyclip-app/flyclip",
                     ))
                     .child(link_card(
-                        "📜",
+                        "icons/file-text.svg",
                         i.about_license(),
                         "https://github.com/flyclip-app/flyclip/blob/main/LICENSE",
                     )),

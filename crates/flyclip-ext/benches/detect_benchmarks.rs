@@ -1,8 +1,9 @@
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use flyclip_ext::detect::{
     find_urls, is_only_url, is_valid_url, normalize_url, normalize_validated_url,
 };
 use flyclip_ext::tld::{is_file_or_code_extension, is_iana_tld};
+use std::hint::black_box;
 
 fn bench_tld_binary_search(c: &mut Criterion) {
     let mut group = c.benchmark_group("tld_binary_search");

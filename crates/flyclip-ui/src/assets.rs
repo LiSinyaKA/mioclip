@@ -10,6 +10,10 @@ use gpui::{AssetSource, SharedString};
 /// Every icon this build knows about, as `(path, bytes)`.
 const ICONS: &[(&str, &[u8])] = &[
     (
+        "icons/close.svg",
+        include_bytes!("../assets/icons/close.svg"),
+    ),
+    (
         "flyclip_icon.png",
         include_bytes!("../../../assets/flyclip_icon.png"),
     ),
@@ -161,6 +165,50 @@ const ICONS: &[(&str, &[u8])] = &[
         "icons/external-link.svg",
         include_bytes!("../assets/icons/external-link.svg"),
     ),
+    (
+        "icons/monitor.svg",
+        include_bytes!("../assets/icons/monitor.svg"),
+    ),
+    ("icons/moon.svg", include_bytes!("../assets/icons/moon.svg")),
+    ("icons/sun.svg", include_bytes!("../assets/icons/sun.svg")),
+    ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
+    (
+        "icons/external.svg",
+        include_bytes!("../assets/icons/external.svg"),
+    ),
+    (
+        "icons/hourglass.svg",
+        include_bytes!("../assets/icons/hourglass.svg"),
+    ),
+    (
+        "icons/checkbox.svg",
+        include_bytes!("../assets/icons/checkbox.svg"),
+    ),
+    (
+        "icons/checkbox-on.svg",
+        include_bytes!("../assets/icons/checkbox-on.svg"),
+    ),
+    ("icons/type.svg", include_bytes!("../assets/icons/type.svg")),
+    (
+        "icons/chevron-down.svg",
+        include_bytes!("../assets/icons/chevron-down.svg"),
+    ),
+    (
+        "icons/chevron-up.svg",
+        include_bytes!("../assets/icons/chevron-up.svg"),
+    ),
+    (
+        "icons/check.svg",
+        include_bytes!("../assets/icons/check.svg"),
+    ),
+    (
+        "icons/extensions.svg",
+        include_bytes!("../assets/icons/extensions.svg"),
+    ),
+    (
+        "icons/error.svg",
+        include_bytes!("../assets/icons/error.svg"),
+    ),
 ];
 
 pub struct Assets;
@@ -180,4 +228,13 @@ impl AssetSource for Assets {
             .map(|(known, _)| SharedString::from(*known))
             .collect())
     }
+}
+
+pub(crate) fn ui_icon(path: &'static str, size: f32, color: gpui::Rgba) -> gpui::Svg {
+    use gpui::Styled;
+    gpui::svg()
+        .path(path)
+        .size(gpui::px(size))
+        .text_color(color)
+        .flex_shrink_0()
 }

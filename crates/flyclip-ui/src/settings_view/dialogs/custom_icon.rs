@@ -258,7 +258,7 @@ impl SettingsView {
                                                     } else {
                                                         t.text_primary
                                                     })
-                                                    .child(format!("🔤 {}", i.dialog_mode_text())),
+                                                    .flex().items_center().gap(px(5.)).child(crate::assets::ui_icon("icons/type.svg", 15., t.text_secondary)).child(i.dialog_mode_text()),
                                             )
                                             .child(
                                                 div()
@@ -303,7 +303,7 @@ impl SettingsView {
                                                     } else {
                                                         t.text_primary
                                                     })
-                                                    .child(format!("🎨 {}", i.dialog_mode_icon())),
+                                                    .flex().items_center().gap(px(5.)).child(crate::assets::ui_icon("icons/palette.svg", 15., t.text_secondary)).child(i.dialog_mode_icon()),
                                             )
                                             .child(
                                                 div()
@@ -513,8 +513,8 @@ impl SettingsView {
                                             .px(px(16.0))
                                             .py(px(6.0))
                                             .rounded(px(6.0))
-                                            .bg(t.accent)
-                                            .hover(|h| h.bg(t.accent_hover))
+                                            .bg(t.primary_action)
+                                            .hover(|h| h.bg(t.primary_action_hover))
                                             .cursor_pointer()
                                             .text_size(px(12.5))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)

@@ -8,12 +8,37 @@ use super::SettingsView;
 use super::types::{RulesTab, RunningAppInfo, SettingsTooltip};
 
 impl SettingsView {
+    fn submit_app_rule(
+        &mut self,
+        state: &gpui::Entity<gpui_kit::component::input::InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = state.read(cx).value().trim().to_owned();
+        if !text.is_empty() {
+            (self.on_add_excluded_app)(text, cx);
+            state.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+    }
+    fn submit_url_rule(
+        &mut self,
+        state: &gpui::Entity<gpui_kit::component::input::InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = state.read(cx).value().trim().to_owned();
+        if !text.is_empty() {
+            (self.on_add_excluded_url)(text, cx);
+            state.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+    }
     pub(crate) fn rules_page(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = self.theme.clone();
+        let (rule_ink, rule_tint) = rule_colors(t.is_dark);
         let i = self.i18n;
         let current_tab = self.rules_tab;
 
@@ -39,10 +64,10 @@ impl SettingsView {
                     .gap(px(8.0))
                     .map(|s| {
                         if active {
-                            s.bg(t.accent_subtle)
+                            s.bg(rule_tint)
                                 .border_1()
-                                .border_color(t.accent)
-                                .text_color(t.accent)
+                                .border_color(rule_ink)
+                                .text_color(rule_ink)
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                         } else {
                             s.text_color(t.text_secondary)
@@ -56,14 +81,18 @@ impl SettingsView {
                             cx.notify();
                         }),
                     )
-                    .child(div().text_size(px(13.0)).child("🪟"))
+                    .child(div().text_size(px(13.0)).child(crate::assets::ui_icon(
+                        "icons/monitor.svg",
+                        15.0,
+                        t.text_secondary,
+                    )))
                     .child(div().text_size(px(13.0)).child(i.tab_apps()))
                     .child(
                         div()
                             .px(px(6.0))
                             .py(px(1.0))
                             .rounded_full()
-                            .bg(if active { t.accent } else { t.track_off })
+                            .bg(if active { rule_ink } else { t.track_off })
                             .text_color(if active {
                                 rgba_const(0xffffffff)
                             } else {
@@ -87,10 +116,10 @@ impl SettingsView {
                     .gap(px(8.0))
                     .map(|s| {
                         if active {
-                            s.bg(t.accent_subtle)
+                            s.bg(rule_tint)
                                 .border_1()
-                                .border_color(t.accent)
-                                .text_color(t.accent)
+                                .border_color(rule_ink)
+                                .text_color(rule_ink)
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                         } else {
                             s.text_color(t.text_secondary)
@@ -104,14 +133,18 @@ impl SettingsView {
                             cx.notify();
                         }),
                     )
-                    .child(div().text_size(px(13.0)).child("🌐"))
+                    .child(div().text_size(px(13.0)).child(crate::assets::ui_icon(
+                        "icons/globe.svg",
+                        15.0,
+                        t.text_secondary,
+                    )))
                     .child(div().text_size(px(13.0)).child(i.tab_websites()))
                     .child(
                         div()
                             .px(px(6.0))
                             .py(px(1.0))
                             .rounded_full()
-                            .bg(if active { t.accent } else { t.track_off })
+                            .bg(if active { rule_ink } else { t.track_off })
                             .text_color(if active {
                                 rgba_const(0xffffffff)
                             } else {
@@ -127,8 +160,13 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(px(16.0))
-            .child(self.heading(i.rules_title(), i.rules_subtitle()))
-            .child(tab_bar)
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(t.text_secondary)
+                    .child(i.rules_subtitle()),
+            )
+            .child(div().flex().child(tab_bar))
             .child(match current_tab {
                 RulesTab::Apps => self.rules_apps_page(window, cx).into_any_element(),
                 RulesTab::Websites => self.rules_websites_page(window, cx).into_any_element(),
@@ -141,10 +179,33 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = self.theme.clone();
+        let (rule_ink, _) = rule_colors(t.is_dark);
         let i = self.i18n;
 
-        let app_input_focused = self.app_input.read(cx).focus_handle.is_focused(window);
-        let app_focus_handle = self.app_input.read(cx).focus_handle.clone();
+        use gpui_kit::component::input::{Input, InputEvent, InputState};
+        let placeholder = i.add_app_placeholder();
+        let state = if let Some(state) = &self.app_input {
+            if state.read(cx).presentation().placeholder().as_ref() != placeholder {
+                state.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx)
+                });
+            }
+            state.clone()
+        } else {
+            let state = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            cx.subscribe_in(
+                &state,
+                window,
+                |this, state, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.submit_app_rule(state, window, cx);
+                    }
+                },
+            )
+            .detach();
+            self.app_input = Some(state.clone());
+            state
+        };
 
         div()
             .p(px(18.0))
@@ -214,7 +275,7 @@ impl SettingsView {
                                 (i.mode_disabled(), t.danger, i.mode_disabled_desc())
                             }
                             flyclip_core::AppCaptureMode::PureUia => {
-                                (i.mode_pure_uia(), t.accent, i.mode_pure_uia_desc())
+                                (i.mode_pure_uia(), rule_ink, i.mode_pure_uia_desc())
                             }
                             flyclip_core::AppCaptureMode::Aggressive => {
                                 (i.mode_aggressive(), t.success, i.mode_aggressive_desc())
@@ -233,7 +294,11 @@ impl SettingsView {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(div().text_size(px(12.0)).child("🪟"))
+                                .child(div().text_size(px(12.0)).child(crate::assets::ui_icon(
+                                    "icons/monitor.svg",
+                                    15.0,
+                                    t.text_secondary,
+                                )))
                                 .child(
                                     div()
                                         .text_size(px(12.5))
@@ -248,9 +313,15 @@ impl SettingsView {
                                         .px(px(6.0))
                                         .py(px(1.5))
                                         .rounded(px(4.0))
-                                        .bg(t.track_off)
+                                        .bg(gpui::Rgba {
+                                            a: 0.10,
+                                            ..mode_color
+                                        })
                                         .border_1()
-                                        .border_color(mode_color)
+                                        .border_color(gpui::Rgba {
+                                            a: 0.35,
+                                            ..mode_color
+                                        })
                                         .text_size(px(10.5))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(mode_color)
@@ -294,7 +365,11 @@ impl SettingsView {
                                                 (this.on_remove_excluded_app)(idx, cx);
                                             }),
                                         )
-                                        .child("✕"),
+                                        .child(crate::assets::ui_icon(
+                                            "icons/close.svg",
+                                            11.,
+                                            t.text_secondary,
+                                        )),
                                 ),
                         );
                     }
@@ -308,72 +383,15 @@ impl SettingsView {
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.0))
-                    .child(
-                        // App Input
-                        div()
-                            .id("rule-app-input")
-                            .track_focus(&app_focus_handle)
-                            .flex_1()
-                            .min_w(px(200.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .px(px(10.0))
-                            .py(px(6.5))
-                            .bg(t.input_bg)
-                            .border_1()
-                            .border_color(if app_input_focused {
-                                t.accent
-                            } else {
-                                t.card_border
-                            })
-                            .rounded(px(7.0))
-                            .cursor_text()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                                    this.app_input.update(cx, |input, cx| {
-                                        input.focus_handle.focus(window, cx);
-                                        input.start_blink(cx);
-                                        input.on_mouse_down(event.position, cx);
-                                    });
-                                }),
-                            )
-                            .on_key_down(cx.listener(
-                                |this, event: &gpui::KeyDownEvent, window, cx| {
-                                    if event.keystroke.key == "enter" {
-                                        let text =
-                                            this.app_input.read(cx).text().trim().to_string();
-                                        if !text.is_empty() {
-                                            (this.on_add_excluded_app)(text, cx);
-                                            this.app_input.update(cx, |input, cx| input.clear(cx));
-                                        }
-                                    } else {
-                                        this.app_input.update(cx, |input, cx| {
-                                            input.handle_key_down(event, window, cx);
-                                        });
-                                    }
-                                },
-                            ))
-                            .child(div().text_size(px(12.0)).child("⌨️"))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .overflow_hidden()
-                                    .text_size(px(12.5))
-                                    .text_color(t.text_primary)
-                                    .child(self.app_input.clone()),
-                            ),
-                    )
+                    .child(div().flex_1().min_w(px(200.0)).child(Input::new(&state)))
                     .child(
                         // Add button
                         div()
                             .id("btn-add-app")
                             .px(px(12.0))
                             .py(px(6.5))
-                            .bg(t.accent)
-                            .hover(|h| h.bg(t.accent_hover))
+                            .bg(t.primary_action)
+                            .hover(|h| h.bg(t.primary_action_hover))
                             .rounded(px(7.0))
                             .cursor_pointer()
                             .text_size(px(12.0))
@@ -381,12 +399,8 @@ impl SettingsView {
                             .text_color(rgba_const(0xffffffff))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    let text = this.app_input.read(cx).text().trim().to_string();
-                                    if !text.is_empty() {
-                                        (this.on_add_excluded_app)(text, cx);
-                                        this.app_input.update(cx, |input, cx| input.clear(cx));
-                                    }
+                                cx.listener(move |this, _, window, cx| {
+                                    this.submit_app_rule(&state, window, cx)
                                 }),
                             )
                             .child(i.add_app_button()),
@@ -429,11 +443,21 @@ impl SettingsView {
                             .text_color(t.text_primary)
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
+                                cx.listener(|this, _, window, cx| {
+                                    use gpui_kit::component::input::{InputEvent, InputState};
+                                    let search = cx.new(|cx| {
+                                        InputState::new(window, cx)
+                                            .placeholder(this.i18n.picker_search_placeholder())
+                                    });
+                                    cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+                                        if matches!(event, InputEvent::Change) {
+                                            cx.notify();
+                                        }
+                                    })
+                                    .detach();
+                                    this.app_picker_search = Some(search);
                                     this.app_picker_open = true;
                                     this.app_picker_loading = true;
-                                    this.app_picker_search
-                                        .update(cx, |input, cx| input.clear(cx));
                                     cx.notify();
 
                                     let show_all = this.app_picker_show_all;
@@ -473,10 +497,33 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = self.theme.clone();
+        let (rule_ink, rule_tint) = rule_colors(t.is_dark);
         let i = self.i18n;
 
-        let url_input_focused = self.url_input.read(cx).focus_handle.is_focused(window);
-        let url_focus_handle = self.url_input.read(cx).focus_handle.clone();
+        use gpui_kit::component::input::{Input, InputEvent, InputState};
+        let placeholder = i.add_url_placeholder();
+        let state = if let Some(state) = &self.url_input {
+            if state.read(cx).presentation().placeholder().as_ref() != placeholder {
+                state.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx)
+                });
+            }
+            state.clone()
+        } else {
+            let state = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            cx.subscribe_in(
+                &state,
+                window,
+                |this, state, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.submit_url_rule(state, window, cx);
+                    }
+                },
+            )
+            .detach();
+            self.url_input = Some(state.clone());
+            state
+        };
 
         div()
             .p(px(18.0))
@@ -563,7 +610,7 @@ impl SettingsView {
                         let (badge_text, badge_bg, badge_color) = if rule.starts_with('!') {
                             (i.type_whitelist(), t.success_subtle, t.success)
                         } else if rule.contains('*') {
-                            (i.type_wildcard(), t.accent_subtle, t.accent)
+                            (i.type_wildcard(), rule_tint, rule_ink)
                         } else {
                             (i.type_exact(), t.track_off, t.text_secondary)
                         };
@@ -580,7 +627,11 @@ impl SettingsView {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(div().text_size(px(12.0)).child("🌐"))
+                                .child(div().text_size(px(12.0)).child(crate::assets::ui_icon(
+                                    "icons/globe.svg",
+                                    15.0,
+                                    t.text_secondary,
+                                )))
                                 .child(
                                     div()
                                         .text_size(px(12.5))
@@ -616,7 +667,11 @@ impl SettingsView {
                                                 (this.on_remove_excluded_url)(idx, cx);
                                             }),
                                         )
-                                        .child("✕"),
+                                        .child(crate::assets::ui_icon(
+                                            "icons/close.svg",
+                                            11.,
+                                            t.text_secondary,
+                                        )),
                                 ),
                         );
                     }
@@ -629,72 +684,15 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(
-                        // URL Input
-                        div()
-                            .id("rule-url-input")
-                            .track_focus(&url_focus_handle)
-                            .flex_1()
-                            .min_w(px(240.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .px(px(10.0))
-                            .py(px(6.5))
-                            .bg(t.input_bg)
-                            .border_1()
-                            .border_color(if url_input_focused {
-                                t.accent
-                            } else {
-                                t.card_border
-                            })
-                            .rounded(px(7.0))
-                            .cursor_text()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                                    this.url_input.update(cx, |input, cx| {
-                                        input.focus_handle.focus(window, cx);
-                                        input.start_blink(cx);
-                                        input.on_mouse_down(event.position, cx);
-                                    });
-                                }),
-                            )
-                            .on_key_down(cx.listener(
-                                |this, event: &gpui::KeyDownEvent, window, cx| {
-                                    if event.keystroke.key == "enter" {
-                                        let text =
-                                            this.url_input.read(cx).text().trim().to_string();
-                                        if !text.is_empty() {
-                                            (this.on_add_excluded_url)(text, cx);
-                                            this.url_input.update(cx, |input, cx| input.clear(cx));
-                                        }
-                                    } else {
-                                        this.url_input.update(cx, |input, cx| {
-                                            input.handle_key_down(event, window, cx);
-                                        });
-                                    }
-                                },
-                            ))
-                            .child(div().text_size(px(12.0)).child("🌐"))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .overflow_hidden()
-                                    .text_size(px(12.5))
-                                    .text_color(t.text_primary)
-                                    .child(self.url_input.clone()),
-                            ),
-                    )
+                    .child(div().flex_1().min_w(px(200.0)).child(Input::new(&state)))
                     .child(
                         // Add button
                         div()
                             .id("btn-add-url")
                             .px(px(12.0))
                             .py(px(6.5))
-                            .bg(t.accent)
-                            .hover(|h| h.bg(t.accent_hover))
+                            .bg(t.primary_action)
+                            .hover(|h| h.bg(t.primary_action_hover))
                             .rounded(px(7.0))
                             .cursor_pointer()
                             .text_size(px(12.0))
@@ -702,16 +700,20 @@ impl SettingsView {
                             .text_color(rgba_const(0xffffffff))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    let text = this.url_input.read(cx).text().trim().to_string();
-                                    if !text.is_empty() {
-                                        (this.on_add_excluded_url)(text, cx);
-                                        this.url_input.update(cx, |input, cx| input.clear(cx));
-                                    }
+                                cx.listener(move |this, _, window, cx| {
+                                    this.submit_url_rule(&state, window, cx)
                                 }),
                             )
                             .child(i.add_url_button()),
                     ),
             )
+    }
+}
+
+fn rule_colors(dark: bool) -> (gpui::Rgba, gpui::Rgba) {
+    if dark {
+        (rgba_const(0x9ac4ffff), rgba_const(0x76aaff28))
+    } else {
+        (rgba_const(0x205bafff), rgba_const(0x3478db15))
     }
 }

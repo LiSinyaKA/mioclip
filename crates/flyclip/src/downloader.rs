@@ -25,13 +25,15 @@ where
         status: "正在建立安全连接...".to_string(),
     });
 
-    let resp = ureq::get(url)
-        .timeout(std::time::Duration::from_secs(30))
+    let resp = flyclip_exec::http::agent(std::time::Duration::from_secs(30), true)
+        .get(url)
         .call()
         .map_err(|e| anyhow::anyhow!("网络请求失败: {e}"))?;
 
     let total_bytes = resp
-        .header("Content-Length")
+        .headers()
+        .get("Content-Length")
+        .and_then(|s| s.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok());
 
     if let Some(parent) = dest.parent() {
@@ -43,11 +45,14 @@ where
     let mut file = std::fs::File::create(&temp_dest)
         .with_context(|| format!("could not create temporary file {}", temp_dest.display()))?;
 
-    let mut reader = resp.into_reader();
+    let mut reader = resp.into_body().into_reader();
     let mut buffer = [0u8; 8192];
     let mut downloaded: u64 = 0;
 
-    while let Ok(n) = reader.read(&mut buffer) {
+    loop {
+        let n = reader
+            .read(&mut buffer)
+            .context("failed to read download")?;
         if n == 0 {
             break;
         }

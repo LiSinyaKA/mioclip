@@ -63,7 +63,11 @@ impl SettingsView {
         let t = &self.theme;
         let i = &self.i18n;
 
-        let query = self.app_picker_search.read(cx).text().trim().to_lowercase();
+        let query = self
+            .app_picker_search
+            .as_ref()
+            .map(|search| search.read(cx).value().trim().to_lowercase())
+            .unwrap_or_default();
         let filtered = self.filtered_running_apps(&query);
 
         div()
@@ -163,65 +167,19 @@ impl SettingsView {
         &self,
         t: &Theme,
         i: I18n,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let search_focused = self
-            .app_picker_search
-            .read(cx)
-            .focus_handle
-            .is_focused(window);
-        let search_focus_handle = self.app_picker_search.read(cx).focus_handle.clone();
-
         div()
             .flex()
             .items_center()
             .gap(px(10.0))
-            .child(
+            .children(self.app_picker_search.as_ref().map(|search| {
                 div()
-                    .id("app-picker-search-bar")
-                    .track_focus(&search_focus_handle)
                     .flex_1()
                     .min_w(px(0.0))
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .bg(t.input_bg)
-                    .border_1()
-                    .border_color(if search_focused {
-                        t.accent
-                    } else {
-                        t.card_border
-                    })
-                    .rounded(px(8.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .cursor_text()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                            this.app_picker_search.update(cx, |input, cx| {
-                                input.focus_handle.focus(window, cx);
-                                input.start_blink(cx);
-                                input.on_mouse_down(event.position, cx);
-                            });
-                        }),
-                    )
-                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                        this.app_picker_search.update(cx, |input, cx| {
-                            input.handle_key_down(event, window, cx);
-                        });
-                    }))
-                    .child(div().text_size(px(13.0)).child("🔍"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_size(px(12.5))
-                            .text_color(t.text_primary)
-                            .child(self.app_picker_search.clone()),
-                    ),
-            )
+                    .child(gpui_kit::component::input::Input::new(search).cleanable(true))
+            }))
             .child(
                 div()
                     .id("app-picker-toggle-show-all")
@@ -293,15 +251,19 @@ impl SettingsView {
                             } else {
                                 t.text_secondary
                             })
-                            .child(format!(
-                                "{} {}",
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(crate::assets::ui_icon(
                                 if self.app_picker_show_all {
-                                    "☑"
+                                    "icons/checkbox-on.svg"
                                 } else {
-                                    "☐"
+                                    "icons/checkbox.svg"
                                 },
-                                i.picker_show_all_toggle()
-                            )),
+                                15.,
+                                t.text_secondary,
+                            ))
+                            .child(i.picker_show_all_toggle()),
                     ),
             )
     }
@@ -332,7 +294,11 @@ impl SettingsView {
                         .gap(px(8.0))
                         .text_size(px(12.5))
                         .text_color(t.text_muted)
-                        .child(div().text_size(px(14.0)).child("⏳"))
+                        .child(div().text_size(px(14.0)).child(crate::assets::ui_icon(
+                            "icons/hourglass.svg",
+                            15.0,
+                            t.text_secondary,
+                        )))
                         .child(i.picker_loading())
                         .into_any_element()
                 } else if filtered.is_empty() {
@@ -386,7 +352,11 @@ impl SettingsView {
                     .gap(px(10.0))
                     .flex_1()
                     .min_w(px(0.0))
-                    .child(div().text_size(px(15.0)).child("🪟"))
+                    .child(div().text_size(px(15.0)).child(crate::assets::ui_icon(
+                        "icons/monitor.svg",
+                        15.0,
+                        t.text_secondary,
+                    )))
                     .child(
                         div()
                             .flex()
@@ -437,8 +407,8 @@ impl SettingsView {
                         .px(px(12.0))
                         .py(px(4.5))
                         .rounded(px(5.0))
-                        .bg(t.accent)
-                        .hover(|h| h.bg(t.accent_hover))
+                        .bg(t.primary_action)
+                        .hover(|h| h.bg(t.primary_action_hover))
                         .cursor_pointer()
                         .text_size(px(11.5))
                         .font_weight(gpui::FontWeight::MEDIUM)
@@ -493,8 +463,8 @@ impl SettingsView {
                     .id("app-picker-done-btn")
                     .px(px(16.0))
                     .py(px(6.5))
-                    .bg(t.accent)
-                    .hover(|h| h.bg(t.accent_hover))
+                    .bg(t.primary_action)
+                    .hover(|h| h.bg(t.primary_action_hover))
                     .rounded(px(7.0))
                     .cursor_pointer()
                     .text_size(px(12.5))

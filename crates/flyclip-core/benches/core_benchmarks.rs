@@ -1,7 +1,8 @@
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use flyclip_core::rules::{
     glob_match, is_browser_page_excluded, is_url_excluded, matches_excluded_app,
 };
+use std::hint::black_box;
 
 fn bench_url_rules(c: &mut Criterion) {
     let mut group = c.benchmark_group("url_rules");

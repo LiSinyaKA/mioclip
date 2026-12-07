@@ -6,7 +6,6 @@ use gpui::{
 };
 
 use crate::i18n::{I18n, Language};
-use crate::rgba_const;
 use crate::theme::{Theme, ThemeMode};
 
 pub mod about_tab;
@@ -43,16 +42,15 @@ pub struct SettingsView {
     pub banner: Option<Banner>,
     pub theme_mode: ThemeMode,
     pub language: Language,
-    pub search_input: Entity<crate::text_input::TextInput>,
-    pub option_inputs: std::collections::HashMap<String, Entity<crate::text_input::TextInput>>,
+    pub search_input: Option<Entity<gpui_kit::component::input::InputState>>,
+    pub option_inputs:
+        std::collections::HashMap<String, Entity<gpui_kit::component::input::InputState>>,
     pub open_option_dropdown: Option<String>,
-    pub theme_menu_open: bool,
-    pub lang_menu_open: bool,
     pub drag_hover_index: Option<usize>,
     pub dragging_extension: Option<usize>,
     pub options_dialog: Option<usize>,
     pub custom_icon_dialog: Option<CustomIconDialogState>,
-    pub showing_description_index: Option<usize>,
+    pub showing_description: Option<(usize, gpui::Point<gpui::Pixels>)>,
     pub update_dialog: Option<UpdateDialogState>,
     pub update_checking: bool,
     pub app_rules: Vec<flyclip_core::AppRule>,
@@ -62,9 +60,9 @@ pub struct SettingsView {
     pub app_picker_show_all: bool,
     pub app_picker_loading: bool,
     pub rules_tab: RulesTab,
-    pub app_input: Entity<crate::text_input::TextInput>,
-    pub url_input: Entity<crate::text_input::TextInput>,
-    pub app_picker_search: Entity<crate::text_input::TextInput>,
+    pub app_input: Option<Entity<gpui_kit::component::input::InputState>>,
+    pub url_input: Option<Entity<gpui_kit::component::input::InputState>>,
+    pub app_picker_search: Option<Entity<gpui_kit::component::input::InputState>>,
     pub(crate) theme: Theme,
     pub(crate) i18n: I18n,
     pub(crate) page: Page,
@@ -112,40 +110,8 @@ impl SettingsView {
         let language = Language::System;
         let theme = Theme::for_mode(theme_mode, sys_dark);
         let i18n = I18n::new(language, sys_zh);
-        let search_input =
-            cx.new(|cx| crate::text_input::TextInput::new(i18n.search_placeholder(), cx));
-        cx.subscribe(
-            &search_input,
-            |_this, search_input, event: &crate::text_input::TextInputEvent, cx| match event {
-                crate::text_input::TextInputEvent::Change(_) => cx.notify(),
-                crate::text_input::TextInputEvent::Escape => {
-                    search_input.update(cx, |input, cx| input.clear(cx));
-                    cx.notify();
-                }
-            },
-        )
-        .detach();
 
         // Helper to create and subscribe text inputs with consistent event handling
-        let create_text_input = |placeholder: &str, cx: &mut Context<Self>| {
-            let input = cx.new(|cx| crate::text_input::TextInput::new(placeholder, cx));
-            cx.subscribe(
-                &input,
-                |_this, input, event: &crate::text_input::TextInputEvent, cx| match event {
-                    crate::text_input::TextInputEvent::Change(_) => cx.notify(),
-                    crate::text_input::TextInputEvent::Escape => {
-                        input.update(cx, |input, cx| input.clear(cx));
-                        cx.notify();
-                    }
-                },
-            )
-            .detach();
-            input
-        };
-
-        let app_input = create_text_input(&i18n.add_app_placeholder(), cx);
-        let url_input = create_text_input(&i18n.add_url_placeholder(), cx);
-        let app_picker_search = create_text_input(&i18n.picker_search_placeholder(), cx);
 
         Self {
             version: version.into(),
@@ -166,10 +132,10 @@ impl SettingsView {
             banner: None,
             theme_mode,
             language,
-            search_input,
-            app_input,
-            url_input,
-            app_picker_search,
+            search_input: None,
+            app_input: None,
+            url_input: None,
+            app_picker_search: None,
             app_rules: Vec::new(),
             excluded_urls: Vec::new(),
             running_apps: Vec::new(),
@@ -179,13 +145,11 @@ impl SettingsView {
             rules_tab: RulesTab::Apps,
             option_inputs: std::collections::HashMap::new(),
             open_option_dropdown: None,
-            theme_menu_open: false,
-            lang_menu_open: false,
             drag_hover_index: None,
             dragging_extension: None,
             options_dialog: None,
             custom_icon_dialog: None,
-            showing_description_index: None,
+            showing_description: None,
             update_dialog: None,
             update_checking: false,
             theme,
@@ -231,24 +195,21 @@ impl SettingsView {
     ) {
         self.theme_mode = mode;
         self.theme = Theme::for_mode(mode, system_is_dark);
+        let kit_mode = if self.theme.is_dark {
+            gpui_kit::component::ThemeMode::Dark
+        } else {
+            gpui_kit::component::ThemeMode::Light
+        };
+        if gpui_kit::component::Theme::global(cx).mode != kit_mode {
+            gpui_kit::component::Theme::change(kit_mode, None, cx);
+        }
         cx.notify();
     }
 
     pub fn set_language(&mut self, lang: Language, system_is_zh: bool, cx: &mut Context<Self>) {
         self.language = lang;
         self.i18n = I18n::new(lang, system_is_zh);
-        self.search_input.update(cx, |input, cx| {
-            input.set_placeholder(self.i18n.search_placeholder(), cx);
-        });
-        self.app_input.update(cx, |input, cx| {
-            input.set_placeholder(self.i18n.add_app_placeholder(), cx);
-        });
-        self.url_input.update(cx, |input, cx| {
-            input.set_placeholder(self.i18n.add_url_placeholder(), cx);
-        });
-        self.app_picker_search.update(cx, |input, cx| {
-            input.set_placeholder(self.i18n.picker_search_placeholder(), cx);
-        });
+
         cx.notify();
     }
 
@@ -361,9 +322,10 @@ impl SettingsView {
         let rules_count = self.app_rules.len() + self.excluded_urls.len();
 
         let mut nav = div().flex().flex_col().gap(px(4.0));
+        let mut footer = div().flex().flex_col().gap(px(4.));
         for (page, label, icon) in tabs {
             let active = self.page == page;
-            let theme_subtle = t.accent_subtle;
+            let theme_subtle = t.hover_overlay;
             let theme_accent = t.accent;
             let theme_hover_overlay = t.hover_overlay;
             let theme_text_sec = t.text_secondary;
@@ -381,7 +343,7 @@ impl SettingsView {
                 .map(|s| {
                     if active {
                         s.bg(theme_subtle)
-                            .text_color(theme_accent)
+                            .text_color(theme_text_prim)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     } else {
                         s.text_color(theme_text_sec)
@@ -408,47 +370,25 @@ impl SettingsView {
                         .child(div().text_size(px(13.5)).child(label)),
                 );
 
-            let row = if page == Page::Extensions {
-                row.child(
-                    div()
-                        .px(px(6.5))
-                        .py(px(1.5))
-                        .rounded_full()
-                        .bg(if active { theme_accent } else { t.track_off })
-                        .text_color(if active {
-                            rgba_const(0xffffffff)
-                        } else {
-                            theme_text_sec
-                        })
-                        .text_size(px(11.0))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .child(format!("{enabled_ext_count}")),
-                )
-            } else if page == Page::Rules && rules_count > 0 {
-                row.child(
-                    div()
-                        .px(px(6.5))
-                        .py(px(1.5))
-                        .rounded_full()
-                        .bg(if active { theme_accent } else { t.track_off })
-                        .text_color(if active {
-                            rgba_const(0xffffffff)
-                        } else {
-                            theme_text_sec
-                        })
-                        .text_size(px(11.0))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .child(format!("{rules_count}")),
-                )
-            } else {
-                row
+            let count = match page {
+                Page::Extensions => Some(enabled_ext_count),
+                Page::Rules if rules_count > 0 => Some(rules_count),
+                _ => None,
             };
-
-            nav = nav.child(row);
+            let row = row.children(count.map(|n| {
+                div()
+                    .text_size(px(12.))
+                    .text_color(t.text_muted)
+                    .child(n.to_string())
+            }));
+            if matches!(page, Page::General | Page::About) {
+                footer = footer.child(row);
+            } else {
+                nav = nav.child(row);
+            }
         }
-
         div()
-            .w(px(190.0))
+            .w(px(180.))
             .flex_shrink_0()
             .h_full()
             .flex()
@@ -456,40 +396,31 @@ impl SettingsView {
             .bg(t.sidebar_bg)
             .border_r_1()
             .border_color(t.card_border)
-            .p(px(16.0))
             .child(
                 div()
+                    .h(px(48.))
+                    .flex_shrink_0()
+                    .px(px(16.))
                     .flex()
-                    .flex_col()
-                    .gap(px(20.0))
+                    .items_center()
+                    .gap(px(8.))
+                    .border_b_1()
+                    .border_color(t.card_border)
+                    .child(img("flyclip_icon.png").size(px(21.)))
                     .child(
-                        // App Brand Header
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .px(px(4.0))
-                            .child(img("flyclip_icon.png").size(px(32.0)).rounded(px(8.0)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_size(px(15.0))
-                                            .text_color(t.text_primary)
-                                            .child("FlyClip"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .text_color(t.text_muted)
-                                            .child(format!("v{}", self.version)),
-                                    ),
-                            ),
-                    )
-                    .child(nav),
+                            .text_size(px(17.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("FlyClip"),
+                    ),
+            )
+            .child(div().flex_1().p(px(10.)).child(nav))
+            .child(
+                div()
+                    .p(px(10.))
+                    .border_t_1()
+                    .border_color(t.card_border)
+                    .child(footer),
             )
     }
 
@@ -585,12 +516,7 @@ impl Render for SettingsView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.theme_menu_open
-                        || this.lang_menu_open
-                        || this.open_option_dropdown.is_some()
-                    {
-                        this.theme_menu_open = false;
-                        this.lang_menu_open = false;
+                    if this.open_option_dropdown.is_some() {
                         this.open_option_dropdown = None;
                         cx.notify();
                     }
@@ -610,16 +536,9 @@ impl Render for SettingsView {
                     }
                 }),
             );
-        let modal_open = self.install_dialog.is_some()
-            || self.delete_dialog.is_some()
-            || self.options_dialog.is_some()
-            || self.custom_icon_dialog.is_some()
-            || self.showing_description_index.is_some()
-            || self.app_picker_open
-            || self.update_dialog.is_some();
-
-        let mut scroll_pane = div()
+        let scroll_pane = div()
             .id("page-scroll")
+            .overflow_y_scroll()
             .flex_1()
             .min_w(px(0.0))
             .flex()
@@ -629,58 +548,77 @@ impl Render for SettingsView {
             .children(self.banner_element(cx))
             .child(self.content(window, cx));
 
-        if !modal_open {
-            scroll_pane = scroll_pane.overflow_y_scroll();
-        } else {
-            scroll_pane = scroll_pane.overflow_hidden();
-        }
-
-        let base = base.child(self.sidebar(cx)).child(scroll_pane);
-
-        if let Some(dialog) = self.install_dialog.clone() {
+        let title = match self.page {
+            Page::Overview => self.i18n.overview_title(),
+            Page::Extensions => self.i18n.ext_title(),
+            Page::Rules => self.i18n.rules_title(),
+            Page::General => self.i18n.gen_title(),
+            Page::About => self.i18n.about_title(),
+        };
+        let header = div()
+            .h(px(48.))
+            .flex_shrink_0()
+            .px(px(24.))
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(self.theme.card_border)
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title),
+            );
+        let base = base.child(self.sidebar(cx)).child(
             div()
-                .relative()
-                .size_full()
-                .child(base)
-                .child(self.install_dialog_overlay(&dialog, cx))
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .child(header)
+                .child(scroll_pane),
+        );
+
+        let overlay = if let Some(dialog) = self.install_dialog.clone() {
+            Some(self.install_dialog_overlay(&dialog, cx).into_any_element())
         } else if let Some(index) = self.delete_dialog {
-            div()
-                .relative()
-                .size_full()
-                .child(base)
-                .child(self.delete_dialog_overlay(index, cx))
+            Some(self.delete_dialog_overlay(index, cx).into_any_element())
         } else if let Some(index) = self.options_dialog {
-            div()
-                .relative()
-                .size_full()
-                .child(base)
-                .child(self.options_dialog_overlay(index, window, cx))
+            Some(
+                self.options_dialog_overlay(index, window, cx)
+                    .into_any_element(),
+            )
         } else if let Some(state) = self.custom_icon_dialog.clone() {
-            div()
-                .relative()
-                .size_full()
-                .child(base)
-                .child(self.custom_icon_dialog_overlay(&state, cx))
-        } else if let Some(index) = self.showing_description_index {
-            div()
-                .relative()
-                .size_full()
-                .child(base)
-                .child(self.description_tooltip_overlay(index, cx))
+            Some(
+                self.custom_icon_dialog_overlay(&state, cx)
+                    .into_any_element(),
+            )
+        } else if let Some((index, position)) = self.showing_description {
+            Some(
+                self.description_tooltip_overlay(index, position, cx)
+                    .into_any_element(),
+            )
         } else if self.app_picker_open {
-            div()
-                .relative()
-                .size_full()
-                .child(base)
-                .child(self.app_picker_dialog_overlay(window, cx))
-        } else if let Some(update) = self.update_dialog.clone() {
-            div()
-                .relative()
-                .size_full()
-                .child(base)
-                .child(self.update_dialog_overlay(&update, cx))
+            Some(
+                self.app_picker_dialog_overlay(window, cx)
+                    .into_any_element(),
+            )
         } else {
-            div().size_full().child(base)
-        }
+            self.update_dialog
+                .clone()
+                .map(|update| self.update_dialog_overlay(&update, cx).into_any_element())
+        };
+        div()
+            .relative()
+            .size_full()
+            .child(base)
+            .children(overlay.map(|content| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .child(content)
+            }))
     }
 }

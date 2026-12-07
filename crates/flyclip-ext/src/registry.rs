@@ -132,7 +132,10 @@ fn unpack(archive: &Path, target: &Path) -> anyhow::Result<()> {
     let file = std::fs::File::open(archive)?;
     let mut zip = zip::ZipArchive::new(file)?;
 
-    let mut names: Vec<String> = zip.file_names().map(str::to_string).collect();
+    let mut names = zip
+        .file_names()
+        .map(|name| name.map(|s| s.into_owned()))
+        .collect::<Result<Vec<_>, _>>()?;
     // If every entry sits under one single top-level directory, that directory
     // is the package — both conventions occur in the wild.
     let strip = common_prefix(&mut names);
@@ -147,7 +150,7 @@ fn unpack(archive: &Path, target: &Path) -> anyhow::Result<()> {
         let mut entry = zip.by_index(index)?;
         // `mangled_name` sanitises to a plain relative path; we re-check the
         // components ourselves anyway, belt and braces against zip-slip.
-        let name = entry.name().to_string();
+        let name = entry.name()?.into_owned();
         let relative = match strip.as_deref() {
             Some(prefix) => name.strip_prefix(prefix).unwrap_or(&name),
             None => &name,
@@ -262,19 +265,23 @@ pub fn inspect_package(path: &Path) -> Result<(String, Option<String>), String> 
     let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
 
     // Find Config.yaml or Config.json or Config.plist inside the zip
-    let config_entry_name = zip
-        .file_names()
-        .find(|name| {
-            let p = Path::new(name);
-            p.file_name().and_then(|f| f.to_str()).is_some_and(|f| {
-                let f_lower = f.to_ascii_lowercase();
+    let mut config_entry_name = None;
+    for name in zip.file_names() {
+        let name = name.map_err(|e| e.to_string())?;
+        if Path::new(name.as_ref())
+            .file_name()
+            .and_then(|f| f.to_str())
+            .is_some_and(|f| {
                 matches!(
-                    f_lower.as_str(),
+                    f.to_ascii_lowercase().as_str(),
                     "config.yaml" | "config.json" | "config.plist"
                 )
             })
-        })
-        .map(str::to_string);
+        {
+            config_entry_name = Some(name.into_owned());
+            break;
+        }
+    }
 
     if let Some(cfg_name) = config_entry_name {
         if cfg_name.to_lowercase().ends_with(".plist") {

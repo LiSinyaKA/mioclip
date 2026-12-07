@@ -306,54 +306,19 @@ pub(super) fn run(
                 let log_url = url.split('?').next().unwrap_or(&url);
                 tracing::info!(url = %log_url, method = %method, "executing fetch from JS");
 
-                let mut req = match method.as_str() {
-                    "POST" => ureq::post(&url),
-                    "PUT" => ureq::put(&url),
-                    "DELETE" => ureq::delete(&url),
-                    "HEAD" => ureq::head(&url),
-                    _ => ureq::get(&url),
-                };
-
-                req = req.timeout(effective_timeout);
-
-                for (k, v) in headers_vec {
-                    req = req.set(&k, &v);
-                }
-
-                let resp_result = if let Some(body) = body_str {
-                    req.send_string(&body)
-                } else {
-                    req.call()
-                };
-
-                match resp_result {
-                    Ok(resp) => {
+                let agent = crate::http::agent(effective_timeout, false);
+                let method = match method.as_str() { "POST" | "PUT" | "DELETE" | "HEAD" => method.as_str(), _ => "GET" };
+                let mut req = ureq::http::Request::builder().method(method).uri(url.as_str());
+                for (k,v) in headers_vec { req = req.header(k,v); }
+                let result = req.body(body_str.unwrap_or_default()).map_err(ureq::Error::from).and_then(|req| agent.run(req));
+                match result {
+                    Ok(mut resp) => {
                         let status = resp.status();
-                        let status_text = resp.status_text().to_string();
-                        let body = resp.into_string().unwrap_or_default();
-                        tracing::info!(url = %log_url, status = status, body_len = body.len(), "fetch response received");
-                        tracing::trace!(url = %log_url, body = %body, "fetch response body");
-                        serde_json::json!({
-                            "status": status,
-                            "statusText": status_text,
-                            "ok": (200..=299).contains(&status),
-                            "body": body
-                        })
-                        .to_string()
+                        let body = resp.body_mut().read_to_string().unwrap_or_default();
+                        tracing::info!(url = %log_url, status = status.as_u16(), body_len = body.len(), "fetch response received");
+                        serde_json::json!({ "status": status.as_u16(), "statusText": status.canonical_reason().unwrap_or_default(), "ok": status.is_success(), "body": body }).to_string()
                     }
-                    Err(ureq::Error::Status(status, resp)) => {
-                        let status_text = resp.status_text().to_string();
-                        let body = resp.into_string().unwrap_or_default();
-                        tracing::warn!(url = %log_url, status = status, "fetch HTTP error status");
-                        serde_json::json!({
-                            "status": status,
-                            "statusText": status_text,
-                            "ok": false,
-                            "body": body
-                        })
-                        .to_string()
-                    }
-                    Err(ureq::Error::Transport(e)) => {
+                    Err(e) => {
                         tracing::warn!(url = %log_url, error = %e, "fetch transport error");
                         serde_json::json!({
                             "status": 500,

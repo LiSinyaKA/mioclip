@@ -150,296 +150,99 @@ impl SettingsView {
             )
     }
 
-    pub(crate) fn theme_dropdown(&self, cx: &Context<Self>) -> gpui::AnyElement {
+    fn segmented_choice<T: Copy + PartialEq + 'static>(
+        &self,
+        id: &'static str,
+        choices: [(T, Option<&'static str>, String); 3],
+        selected: T,
+        cx: &Context<Self>,
+        select: fn(&mut Self, T, &mut gpui::App),
+    ) -> gpui::AnyElement {
         let t = &self.theme;
-        let i = &self.i18n;
-
-        let options = [
-            (ThemeMode::System, i.theme_system(), "🖥️"),
-            (ThemeMode::Dark, i.theme_dark(), "🌙"),
-            (ThemeMode::Light, i.theme_light(), "☀️"),
-        ];
-
-        let (_cur_mode, cur_label, cur_icon) = options
-            .iter()
-            .find(|(m, _, _)| *m == self.theme_mode)
-            .cloned()
-            .unwrap_or((ThemeMode::System, i.theme_system(), "🖥️"));
-
-        let is_open = self.theme_menu_open;
-
-        let mut dropdown = div().id("theme-dropdown-container").relative().w(px(180.0));
-
-        let trigger = div()
-            .id("theme-dropdown-trigger")
-            .px(px(12.0))
-            .py(px(7.0))
-            .rounded(px(8.0))
-            .bg(t.input_bg)
-            .border_1()
-            .border_color(if is_open { t.accent } else { t.card_border })
-            .hover(|h| h.border_color(t.card_border_hover))
-            .cursor_pointer()
+        let mut bar = div()
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.theme_menu_open = !this.theme_menu_open;
-                    this.lang_menu_open = false;
-                    cx.notify();
-                }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(div().text_size(px(13.0)).child(cur_icon))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(t.text_primary)
-                            .child(cur_label),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(10.0))
-                    .text_color(t.text_muted)
-                    .child(if is_open { "▲" } else { "▼" }),
-            );
-
-        dropdown = dropdown.child(trigger);
-
-        if is_open {
-            let mut menu = div()
-                .id("theme-dropdown-menu")
-                .p(px(4.0))
-                .rounded(px(8.0))
-                .bg(t.card_bg)
-                .border_1()
-                .border_color(t.card_border)
-                .shadow_lg()
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded(px(9.))
+            .bg(t.hover_overlay);
+        for (index, (value, icon, label)) in choices.into_iter().enumerate() {
+            let active = selected == value;
+            let hover = t.hover_overlay;
+            let segment = div()
+                .id((id, index))
+                .h(px(28.))
+                .px(px(10.))
+                .rounded(px(7.))
                 .flex()
-                .flex_col()
-                .gap(px(2.0));
-
-            for (mode, label, icon) in options {
-                let active = self.theme_mode == mode;
-                menu = menu.child(
-                    div()
-                        .id(gpui::SharedString::from(format!(
-                            "theme-opt-{}",
-                            mode.as_str()
-                        )))
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(6.0))
-                        .hover(|h| h.bg(t.hover_overlay))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.theme_menu_open = false;
-                                (this.on_set_theme)(mode, cx);
-                            }),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(div().text_size(px(13.0)).child(icon))
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .font_weight(if active {
-                                            gpui::FontWeight::BOLD
-                                        } else {
-                                            gpui::FontWeight::NORMAL
-                                        })
-                                        .text_color(if active { t.accent } else { t.text_primary })
-                                        .child(label),
-                                ),
-                        )
-                        .children(if active {
-                            Some(div().text_size(px(12.0)).text_color(t.accent).child("✓"))
+                .items_center()
+                .justify_center()
+                .gap(px(5.))
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(if active {
+                    t.text_primary
+                } else {
+                    t.text_secondary
+                })
+                .when(active, |s| {
+                    s.bg(t.card_bg)
+                        .shadow_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                })
+                .when(!active, |s| s.hover(move |s| s.bg(hover)))
+                .children(icon.map(|path| {
+                    crate::assets::ui_icon(
+                        path,
+                        13.,
+                        if active {
+                            t.text_primary
                         } else {
-                            None
-                        }),
-                );
-            }
-
-            dropdown = dropdown.child(
-                gpui::deferred(
-                    div()
-                        .absolute()
-                        .top_full()
-                        .right_0()
-                        .mt(px(4.0))
-                        .w(px(180.0))
-                        .child(menu),
-                )
-                .with_priority(1),
-            );
+                            t.text_secondary
+                        },
+                    )
+                }))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !active {
+                        select(this, value, cx);
+                    }
+                }));
+            bar = bar.child(segment);
         }
-
-        dropdown.into_any_element()
+        bar.into_any_element()
     }
 
-    pub(crate) fn lang_dropdown(&self, cx: &Context<Self>) -> gpui::AnyElement {
-        let t = &self.theme;
+    pub(crate) fn theme_selector(&self, cx: &Context<Self>) -> gpui::AnyElement {
         let i = &self.i18n;
-
-        let options = [
-            (Language::System, i.lang_system(), "🌐", "Auto"),
-            (Language::Zh, i.lang_zh(), "🇨🇳", "zh-CN"),
-            (Language::En, i.lang_en(), "🇺🇸", "en-US"),
-        ];
-
-        let (_cur_lang, cur_label, cur_icon, _) = options
-            .iter()
-            .find(|(l, _, _, _)| *l == self.language)
-            .cloned()
-            .unwrap_or((Language::System, i.lang_system(), "🌐", "Auto"));
-
-        let is_open = self.lang_menu_open;
-
-        let mut dropdown = div().id("lang-dropdown-container").relative().w(px(180.0));
-
-        let trigger = div()
-            .id("lang-dropdown-trigger")
-            .px(px(12.0))
-            .py(px(7.0))
-            .rounded(px(8.0))
-            .bg(t.input_bg)
-            .border_1()
-            .border_color(if is_open { t.accent } else { t.card_border })
-            .hover(|h| h.border_color(t.card_border_hover))
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.lang_menu_open = !this.lang_menu_open;
-                    this.theme_menu_open = false;
-                    cx.notify();
-                }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(div().text_size(px(13.0)).child(cur_icon))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(t.text_primary)
-                            .child(cur_label),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(10.0))
-                    .text_color(t.text_muted)
-                    .child(if is_open { "▲" } else { "▼" }),
-            );
-
-        dropdown = dropdown.child(trigger);
-
-        if is_open {
-            let mut menu = div()
-                .id("lang-dropdown-menu")
-                .p(px(4.0))
-                .rounded(px(8.0))
-                .bg(t.card_bg)
-                .border_1()
-                .border_color(t.card_border)
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .gap(px(2.0));
-
-            for (lang, label, icon, code) in options {
-                let active = self.language == lang;
-                menu = menu.child(
-                    div()
-                        .id(gpui::SharedString::from(format!(
-                            "lang-opt-{}",
-                            lang.as_str()
-                        )))
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(6.0))
-                        .hover(|h| h.bg(t.hover_overlay))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.lang_menu_open = false;
-                                (this.on_set_language)(lang, cx);
-                            }),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(div().text_size(px(13.0)).child(icon))
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .font_weight(if active {
-                                            gpui::FontWeight::BOLD
-                                        } else {
-                                            gpui::FontWeight::NORMAL
-                                        })
-                                        .text_color(if active { t.accent } else { t.text_primary })
-                                        .child(label),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(if active { t.accent } else { t.text_muted })
-                                .child(if active { "✓" } else { code }),
-                        ),
-                );
-            }
-
-            dropdown = dropdown.child(
-                gpui::deferred(
-                    div()
-                        .absolute()
-                        .top_full()
-                        .right_0()
-                        .mt(px(4.0))
-                        .w(px(180.0))
-                        .child(menu),
-                )
-                .with_priority(1),
-            );
-        }
-
-        dropdown.into_any_element()
+        self.segmented_choice(
+            "appearance-mode",
+            [
+                (
+                    ThemeMode::System,
+                    Some("icons/monitor.svg"),
+                    i.theme_system(),
+                ),
+                (ThemeMode::Dark, Some("icons/moon.svg"), i.theme_dark()),
+                (ThemeMode::Light, Some("icons/sun.svg"), i.theme_light()),
+            ],
+            self.theme_mode,
+            cx,
+            |this, value, cx| (this.on_set_theme)(value, cx),
+        )
+    }
+    pub(crate) fn language_selector(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        let i = &self.i18n;
+        self.segmented_choice(
+            "language-choice",
+            [
+                (Language::System, Some("icons/globe.svg"), i.lang_system()),
+                (Language::Zh, None, i.lang_zh()),
+                (Language::En, None, i.lang_en()),
+            ],
+            self.language,
+            cx,
+            |this, value, cx| (this.on_set_language)(value, cx),
+        )
     }
 }

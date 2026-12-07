@@ -16,7 +16,27 @@ impl SettingsView {
         let t = self.theme.clone();
         let i = self.i18n;
 
-        let query = self.search_input.read(cx).text().trim().to_lowercase();
+        use gpui_kit::component::input::{Input, InputEvent, InputState};
+        let placeholder = i.search_placeholder();
+        let search = if let Some(state) = self.search_input.as_ref() {
+            if state.read(cx).presentation().placeholder().as_ref() != placeholder {
+                state.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx)
+                });
+            }
+            state.clone()
+        } else {
+            let state = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            cx.subscribe(&state, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            })
+            .detach();
+            self.search_input = Some(state.clone());
+            state
+        };
+        let query = search.read(cx).value().trim().to_lowercase();
 
         let mut matching_indices = Vec::new();
         for (index, row) in self.extensions.iter().enumerate() {
@@ -60,7 +80,6 @@ impl SettingsView {
                     .items_center()
                     .justify_between()
                     .gap(px(16.0))
-                    .child(self.page_title(i.ext_title()))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -89,7 +108,11 @@ impl SettingsView {
                                             (this.on_add_separator)(cx);
                                         }),
                                     )
-                                    .child("➕")
+                                    .child(crate::assets::ui_icon(
+                                        "icons/plus.svg",
+                                        15.0,
+                                        t.text_secondary,
+                                    ))
                                     .child(i.add_separator()),
                             )
                             .child(
@@ -114,7 +137,11 @@ impl SettingsView {
                                             (this.on_open_extensions)(cx);
                                         }),
                                     )
-                                    .child("📂")
+                                    .child(crate::assets::ui_icon(
+                                        "icons/folder.svg",
+                                        15.0,
+                                        t.text_secondary,
+                                    ))
                                     .child(i.open_ext_folder()),
                             )
                             .child({
@@ -124,8 +151,8 @@ impl SettingsView {
                                     .px(px(12.0))
                                     .py(px(6.0))
                                     .rounded(px(7.0))
-                                    .bg(t.accent)
-                                    .hover(|h| h.bg(t.accent_hover))
+                                    .bg(t.primary_action)
+                                    .hover(|h| h.bg(t.primary_action_hover))
                                     .cursor_pointer()
                                     .text_size(px(12.0))
                                     .font_weight(gpui::FontWeight::MEDIUM)
@@ -139,90 +166,28 @@ impl SettingsView {
                                             let _ = flyclip_exec::open_url(market_url);
                                         }),
                                     )
-                                    .child("🚀")
+                                    .child(crate::assets::ui_icon(
+                                        "icons/rocket.svg",
+                                        15.0,
+                                        crate::rgba_const(0xffffffff),
+                                    ))
                                     .child(i.visit_ext_market())
                             }),
                     ),
             )
-            .child({
-                let is_search_focused = self.search_input.read(cx).focus_handle.is_focused(window);
-                let has_query = !self.search_input.read(cx).text().is_empty();
-                let search_focus_handle = self.search_input.read(cx).focus_handle.clone();
-
+            .child(
                 div()
-                    .id("ext-search-input")
-                    .track_focus(&search_focus_handle)
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .bg(t.card_bg)
-                    .border_1()
-                    .border_color(if is_search_focused {
-                        t.accent
-                    } else {
-                        t.card_border
-                    })
-                    .rounded(px(9.0))
-                    .cursor_text()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                            this.search_input.update(cx, |input, cx| {
-                                input.focus_handle.focus(window, cx);
-                                input.start_blink(cx);
-                                input.on_mouse_down(event.position, cx);
-                            });
-                        }),
-                    )
-                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                        this.search_input.update(cx, |input, cx| {
-                            input.handle_key_down(event, window, cx);
-                        });
+                    .on_key_down(cx.listener({
+                        let search = search.clone();
+                        move |_, event: &gpui::KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "escape" {
+                                search.update(cx, |state, cx| state.set_value("", window, cx));
+                                cx.notify();
+                            }
+                        }
                     }))
-                    .child(svg().path("icons/search.svg").size(px(15.0)).text_color(
-                        if is_search_focused {
-                            t.accent
-                        } else {
-                            t.text_muted
-                        },
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .items_center()
-                            .text_size(px(12.5))
-                            .text_color(t.text_primary)
-                            .child(self.search_input.clone()),
-                    )
-                    .children(if has_query {
-                        Some(
-                            div()
-                                .id("btn-clear-search")
-                                .px(px(4.0))
-                                .py(px(2.0))
-                                .rounded(px(4.0))
-                                .hover(|h| h.bg(t.hover_overlay))
-                                .cursor_pointer()
-                                .text_size(px(11.0))
-                                .text_color(t.text_muted)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.search_input.update(cx, |input, cx| {
-                                            input.clear(cx);
-                                        });
-                                    }),
-                                )
-                                .child("✕"),
-                        )
-                    } else {
-                        None
-                    })
-            })
+                    .child(Input::new(&search).cleanable(true)),
+            )
             .child(list)
     }
 
@@ -524,34 +489,50 @@ impl SettingsView {
                         })
                         .child(
                             // Info button (shows description tooltip)
-                            div()
-                                .id(gpui::SharedString::from(format!("info-btn-{index}")))
-                                .tooltip(move |_window, cx| {
-                                    let label = i.view_details();
-                                    cx.new(|_| SettingsTooltip::new(label)).into()
-                                })
-                                .size(px(30.0))
-                                .flex_shrink_0()
-                                .rounded(px(6.0))
-                                .hover(|h| h.bg(t.hover_overlay))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.showing_description_index = Some(index);
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(
-                                    svg()
-                                        .path("icons/info.svg")
-                                        .size(px(18.0))
-                                        .text_color(t.text_muted),
-                                ),
+                            {
+                                let anchor = std::rc::Rc::new(std::cell::Cell::new(None));
+                                let measured = anchor.clone();
+                                div()
+                                    .on_children_prepainted(move |bounds, _, _| {
+                                        measured.set(bounds.first().map(|b| {
+                                            gpui::point(b.origin.x - px(6.), b.center().y)
+                                        }));
+                                    })
+                                    .child(
+                                        div()
+                                            .id(gpui::SharedString::from(format!(
+                                                "info-btn-{index}"
+                                            )))
+                                            .tooltip(move |_window, cx| {
+                                                let label = i.view_details();
+                                                cx.new(|_| SettingsTooltip::new(label)).into()
+                                            })
+                                            .size(px(30.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(6.0))
+                                            .hover(|h| h.bg(t.hover_overlay))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.showing_description = anchor
+                                                        .get()
+                                                        .map(|position| (index, position));
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(
+                                                svg()
+                                                    .path("icons/info.svg")
+                                                    .size(px(18.0))
+                                                    .text_color(t.text_muted),
+                                            ),
+                                    )
+                            },
                         )
                         .child(
                             // Toggle switch - moved to rightmost position

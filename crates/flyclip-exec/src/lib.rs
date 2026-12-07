@@ -14,6 +14,7 @@
 //! event loop.
 
 pub mod builtin;
+pub mod http;
 pub mod javascript;
 pub mod shell;
 pub mod steps;

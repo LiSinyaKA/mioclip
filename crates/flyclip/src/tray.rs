@@ -94,7 +94,7 @@ impl Tray {
             .with_icon(image)
             .build()?;
 
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
             let Some(command) = Command::from_id(event.id.as_ref()) else {
                 return;
             };
@@ -102,7 +102,7 @@ impl Tray {
             // procedure, where re-entering the UI would deadlock. `post` is a
             // non-blocking try_send.
             app::post(app::Event::Command(command));
-        }));
+        })));
 
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
             // Left double-click is the convention for "show me the window".

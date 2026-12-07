@@ -31,9 +31,9 @@ rfd.workspace = true
 
 # Default features pull in gtk and libxdo, which are Linux-only and would only
 # slow the build down here.
-tray-icon = { version = "0.24", default-features = false }
-muda = { version = "0.19", default-features = false }
-global-hotkey = "0.8"
+tray-icon = { version = "0.28", default-features = false }
+muda = { version = "0.22", default-features = false }
+global-hotkey = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
