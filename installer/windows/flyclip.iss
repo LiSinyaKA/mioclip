@@ -38,7 +38,8 @@ WizardStyle=modern
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=commandline dialog
 ArchitecturesInstallIn64BitMode=x64compatible
-CloseApplications=force
+; Use Restart Manager for the destination files only.
+CloseApplications=yes
 CloseApplicationsFilter=*.exe
 RestartApplications=no
 
@@ -95,16 +96,6 @@ Type: files; Name: "{app}\flyclip.log"
 [Code]
 var
   CleanUserData: Boolean;
-
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  ResultCode: Integer;
-begin
-  Result := '';
-  // Force close any running instance of flyclip before installing or updating files
-  Exec('taskkill.exe', '/F /IM {#AppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(250);
-end;
 
 function InitializeUninstall(): Boolean;
 var

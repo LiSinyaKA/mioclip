@@ -1765,12 +1765,15 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
  "tray-icon",
  "ureq",
  "windows 0.62.2",
  "winresource",
+ "zip",
 ]
 
 [[package]]

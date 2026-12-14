@@ -34,6 +34,7 @@ pub(crate) mod updater;
 use settings::Settings;
 
 fn main() -> anyhow::Result<()> {
+    updater::wait_for_parent()?;
     let log_path = init_tracing();
     if let Some(path) = &log_path {
         tracing::info!("log: {}", path.display());
@@ -88,9 +89,6 @@ fn main() -> anyhow::Result<()> {
         }
         return Ok(());
     };
-
-    // Clean up stale update temporary downloads
-    updater::cleanup_stale_updates();
 
     // Auto-register flyclip:// protocol and .flyclipextz file association in Windows registry
     if let Err(e) = protocol::register() {

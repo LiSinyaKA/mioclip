@@ -32,6 +32,7 @@ use types::{EVENTS, LiveButton};
 
 /// Everything the UI thread owns, as one GPUI entity.
 pub struct AppFrame {
+    update: updater_controller::State,
     pub(crate) bar: Bar,
     pub(crate) tooltip: Option<Tooltip>,
     pub(crate) settings_window: Option<gpui::WindowHandle<SettingsView>>,
@@ -126,6 +127,7 @@ pub fn build(cx: &mut App, settings: Settings, shared: Arc<Shared>) -> anyhow::R
     let frame = cx.new(|_| AppFrame {
         bar,
         tooltip: None,
+        update: Default::default(),
         settings_window: None,
         settings_id: None,
         tray,

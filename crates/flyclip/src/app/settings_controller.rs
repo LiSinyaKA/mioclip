@@ -170,22 +170,8 @@ impl AppFrame {
                     check_update: Box::new(reenter(weak.clone(), |frame, cx| {
                         frame.check_update(cx);
                     })),
-                    download_update: Box::new({
-                        let weak = weak.clone();
-                        move |url, ver, cx: &mut App| {
-                            let _ = weak.update(cx, |frame, cx| {
-                                frame.download_update(url, ver, cx);
-                            });
-                        }
-                    }),
-                    install_update: Box::new({
-                        let weak = weak.clone();
-                        move |path, cx: &mut App| {
-                            let _ = weak.update(cx, |frame, cx| {
-                                frame.install_update(path, cx);
-                            });
-                        }
-                    }),
+                    download_update: Box::new(reenter(weak.clone(), AppFrame::download_update)),
+                    install_update: Box::new(reenter(weak.clone(), AppFrame::install_update)),
                     open_release_url: Box::new({
                         let weak = weak.clone();
                         move |url, cx: &mut App| {

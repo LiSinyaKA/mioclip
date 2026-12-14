@@ -33,11 +33,13 @@ jobs:
           if ("${{ github.event_name }}" -eq "workflow_dispatch") {
             $tag = "${{ inputs.tag }}"
           }
-          if ($tag -notmatch '^v\d+\.\d+\.\d+') {
+          if ($tag -cnotmatch '^v\d+\.\d+\.\d+$') {
             Write-Error "Invalid version tag: $tag"
             exit 1
           }
           $version = $tag.TrimStart('v')
+          $app = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages | Where-Object name -eq 'flyclip'
+          if ($app.version -ne $version) { throw "Tag and binary version differ: $tag / $($app.version)" }
           echo "TAG=$tag" >> $env:GITHUB_OUTPUT
           echo "VERSION=$version" >> $env:GITHUB_OUTPUT
           Write-Host "Building release for tag: $tag, version: $version"
@@ -85,6 +87,10 @@ jobs:
           Write-Host "Generated SHA256SUMS.txt:"
           Get-Content "SHA256SUMS.txt"
 
+      - name: Generate update manifest
+        shell: pwsh
+        run: ./scripts/update-manifest.ps1 -Version '${{ steps.get_version.outputs.VERSION }}'
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -97,3 +103,4 @@ jobs:
             flyclip-v*-windows-x86_64-setup.exe
             flyclip-v*-windows-x86_64-portable.zip
             SHA256SUMS.txt
+            latest.json

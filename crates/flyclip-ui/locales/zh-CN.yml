@@ -199,10 +199,10 @@ update:
   later: "稍后再说"
   failed: "检查更新失败"
   portable_mode_badge: "便携模式"
-  portable_mode_desc: "当前运行在便携模式。请下载最新便携包并覆盖主程序（保持本地 data/ 目录不变即可）："
+  portable_mode_desc: "便携版更新只替换主程序，保留原目录下的设置和扩展。"
   download_portable_zip: "下载便携包 (.zip)"
   no_release_notes: "暂无版本说明"
-  ready_to_install_desc: "安装包已准备就绪，点击下方按钮将立即启动安装程序。"
+  ready_to_install_desc: "更新包已校验。继续后 FlyClip 将退出并应用更新。"
 
 startup_hud:
   title: "FlyClip"

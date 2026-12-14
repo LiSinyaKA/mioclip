@@ -14,10 +14,19 @@ pub struct DownloadProgress {
 }
 
 /// Download a remote file with chunked streaming and progress callback.
-pub fn download_file_streaming<F>(url: &str, dest: &Path, mut on_progress: F) -> Result<()>
+pub fn download_file_streaming<F>(url: &str, dest: &Path, on_progress: F) -> Result<()>
 where
     F: FnMut(DownloadProgress) + Send + 'static,
 {
+    download_limited(url, dest, u64::MAX, on_progress)
+}
+
+pub fn download_limited(
+    url: &str,
+    dest: &Path,
+    max_size: u64,
+    mut on_progress: impl FnMut(DownloadProgress),
+) -> Result<()> {
     on_progress(DownloadProgress {
         downloaded_bytes: 0,
         total_bytes: None,
@@ -36,6 +45,10 @@ where
         .and_then(|s| s.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok());
 
+    anyhow::ensure!(
+        total_bytes.is_none_or(|n| n <= max_size),
+        "下载文件超出大小限制"
+    );
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("could not create directory {}", parent.display()))?;
@@ -56,6 +69,7 @@ where
         if n == 0 {
             break;
         }
+        anyhow::ensure!(downloaded + n as u64 <= max_size, "下载文件超出大小限制");
         file.write_all(&buffer[..n])
             .with_context(|| "failed writing chunk to disk")?;
         downloaded += n as u64;
@@ -79,6 +93,10 @@ where
         });
     }
 
+    anyhow::ensure!(
+        total_bytes.is_none_or(|n| n == downloaded),
+        "下载文件不完整"
+    );
     file.flush()?;
     drop(file);
 

@@ -22,14 +22,9 @@ impl SettingsView {
                 latest_version,
                 release_notes,
                 html_url,
-                installer_url,
-                portable_url,
                 is_portable,
             } => {
                 let html_url_clone = html_url.clone();
-                let inst_url_clone = installer_url.clone();
-                let port_url_clone = portable_url.clone();
-                let latest_ver_clone = latest_version.clone();
                 let is_port = *is_portable;
 
                 div()
@@ -195,56 +190,25 @@ impl SettingsView {
                                     )
                                     .child(i.update_open_release_page()),
                             )
-                            .children(if is_port {
-                                let download_target =
-                                    port_url_clone.unwrap_or_else(|| html_url.clone());
-                                Some(
-                                    div()
-                                        .px(px(14.0))
-                                        .py(px(6.0))
-                                        .rounded(px(6.0))
-                                        .bg(t.primary_action)
-                                        .hover(|h| h.bg(t.primary_action_hover))
-                                        .cursor_pointer()
-                                        .text_size(px(12.5))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(rgba_const(0xffffffff))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                (this.on_open_release_url)(
-                                                    download_target.clone(),
-                                                    cx,
-                                                );
-                                            }),
-                                        )
-                                        .child(i.update_download_portable_zip()),
-                                )
-                            } else {
-                                inst_url_clone.map(|inst_url| {
-                                    div()
-                                        .px(px(14.0))
-                                        .py(px(6.0))
-                                        .rounded(px(6.0))
-                                        .bg(t.primary_action)
-                                        .hover(|h| h.bg(t.primary_action_hover))
-                                        .cursor_pointer()
-                                        .text_size(px(12.5))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(rgba_const(0xffffffff))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                (this.on_download_update)(
-                                                    inst_url.clone(),
-                                                    latest_ver_clone.clone(),
-                                                    cx,
-                                                );
-                                            }),
-                                        )
-                                        .child(i.update_update_now())
-                                })
-                            }),
+                            .child(
+                                div()
+                                    .px(px(14.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(t.primary_action)
+                                    .hover(|h| h.bg(t.primary_action_hover))
+                                    .cursor_pointer()
+                                    .text_size(px(12.5))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgba_const(0xffffffff))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            (this.on_download_update)(cx);
+                                        }),
+                                    )
+                                    .child(i.update_update_now()),
+                            ),
                     )
             }
             UpdateDialogState::Downloading {
@@ -302,58 +266,55 @@ impl SettingsView {
                             .child(status.clone()),
                     )
             }
-            UpdateDialogState::ReadyToInstall { installer_path } => {
-                let path_clone = installer_path.clone();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                svg()
-                                    .path("icons/check.svg")
-                                    .size(px(24.0))
-                                    .text_color(t.success),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(16.0))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(t.text_primary)
-                                    .child(i.update_install_and_restart()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(t.text_secondary)
-                            .child(i.update_ready_to_install_desc()),
-                    )
-                    .child(
-                        div().flex().justify_end().gap(px(10.0)).child(
+            UpdateDialogState::ReadyToInstall => div()
+                .flex()
+                .flex_col()
+                .gap(px(16.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            svg()
+                                .path("icons/check.svg")
+                                .size(px(24.0))
+                                .text_color(t.success),
+                        )
+                        .child(
                             div()
-                                .px(px(14.0))
-                                .py(px(6.0))
-                                .rounded(px(6.0))
-                                .bg(t.success)
-                                .cursor_pointer()
-                                .text_size(px(12.5))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(rgba_const(0xffffffff))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        (this.on_install_update)(path_clone.clone(), cx);
-                                    }),
-                                )
+                                .text_size(px(16.0))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(t.text_primary)
                                 .child(i.update_install_and_restart()),
                         ),
-                    )
-            }
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(t.text_secondary)
+                        .child(i.update_ready_to_install_desc()),
+                )
+                .child(
+                    div().flex().justify_end().gap(px(10.0)).child(
+                        div()
+                            .px(px(14.0))
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .bg(t.success)
+                            .cursor_pointer()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgba_const(0xffffffff))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    (this.on_install_update)(cx);
+                                }),
+                            )
+                            .child(i.update_install_and_restart()),
+                    ),
+                ),
             UpdateDialogState::UpToDate { version } => div()
                 .flex()
                 .flex_col()

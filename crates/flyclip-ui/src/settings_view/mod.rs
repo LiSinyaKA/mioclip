@@ -92,8 +92,8 @@ pub struct SettingsView {
     pub(crate) on_set_bar_offset: Box<dyn Fn(i32, &mut App) + 'static>,
     pub(crate) on_set_hotkey: Box<dyn Fn(String, &mut App) + 'static>,
     pub(crate) on_check_update: Callback,
-    pub(crate) on_download_update: Box<dyn Fn(String, String, &mut App) + 'static>,
-    pub(crate) on_install_update: Box<dyn Fn(String, &mut App) + 'static>,
+    pub(crate) on_download_update: types::Callback,
+    pub(crate) on_install_update: types::Callback,
     pub(crate) on_open_release_url: Box<dyn Fn(String, &mut App) + 'static>,
     pub(crate) drop_extension: Box<dyn Fn(Vec<std::path::PathBuf>, &mut App) + 'static>,
 }

@@ -23,6 +23,9 @@ tracing-subscriber.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 semver.workspace = true
+sha2 = "0.10"
+tempfile = "3"
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 gpui.workspace = true
 gpui-kit.workspace = true
 async-channel.workspace = true

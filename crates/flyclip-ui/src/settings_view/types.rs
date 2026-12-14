@@ -167,8 +167,6 @@ pub enum UpdateDialogState {
         latest_version: String,
         release_notes: String,
         html_url: String,
-        installer_url: Option<String>,
-        portable_url: Option<String>,
         is_portable: bool,
     },
     Downloading {
@@ -176,9 +174,7 @@ pub enum UpdateDialogState {
         percent: Option<f32>,
         status: String,
     },
-    ReadyToInstall {
-        installer_path: String,
-    },
+    ReadyToInstall,
     UpToDate {
         version: String,
     },
@@ -211,8 +207,8 @@ pub struct SettingsCallbacks {
     pub set_bar_offset: Box<dyn Fn(i32, &mut App) + 'static>,
     pub set_hotkey: Box<dyn Fn(String, &mut App) + 'static>,
     pub check_update: Callback,
-    pub download_update: Box<dyn Fn(String, String, &mut App) + 'static>,
-    pub install_update: Box<dyn Fn(String, &mut App) + 'static>,
+    pub download_update: Callback,
+    pub install_update: Callback,
     pub open_release_url: Box<dyn Fn(String, &mut App) + 'static>,
     pub drop_extension: Box<dyn Fn(Vec<std::path::PathBuf>, &mut App) + 'static>,
 }

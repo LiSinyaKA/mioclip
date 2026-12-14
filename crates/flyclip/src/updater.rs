@@ -1,258 +1,213 @@
-//! In-app update checker and installer launcher.
-//!
-//! Queries the GitHub Releases API for the latest release, compares semantic
-//! versions, and extracts download URLs for portable zip and installer packages.
-
-use anyhow::{Context, Result};
+//! Updates are anchored to the official repository. A manifest selects a version and
+//! hashes, never an arbitrary executable URL or local destination.
+use crate::downloader::DownloadProgress;
+use anyhow::{Context, Result, ensure};
 use semver::Version;
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::{self, Read},
+    path::Path,
+    process::Command,
+    time::Duration,
+};
 
-pub const GITHUB_RELEASES_LATEST_API: &str =
-    "https://api.github.com/repos/flyclip-app/flyclip/releases/latest";
-pub const GITHUB_RELEASES_FALLBACK_API: &str =
-    "https://api.github.com/repos/flyclip/flyclip/releases/latest";
-pub const GITHUB_RELEASES_WEB_URL: &str = "https://github.com/flyclip-app/flyclip/releases/latest";
+const RELEASES: &str = "https://github.com/flyclip-app/flyclip/releases";
+const MAX_PACKAGE: u64 = 512 * 1024 * 1024;
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct ReleaseAsset {
-    pub name: String,
-    pub browser_download_url: String,
-    #[allow(dead_code)]
+#[derive(Deserialize)]
+struct Manifest {
+    version: String,
     #[serde(default)]
-    pub size: u64,
+    notes: String,
+    installer: Asset,
+    portable: Asset,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct ReleaseInfo {
-    pub tag_name: String,
-    #[serde(default)]
-    pub html_url: String,
-    #[serde(default)]
-    pub body: Option<String>,
-    #[serde(default)]
-    pub assets: Vec<ReleaseAsset>,
+#[derive(Deserialize)]
+struct Asset {
+    sha256: String,
+    size: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UpdateInfo {
-    pub current_version: String,
-    pub latest_version: String,
-    pub release_notes: String,
-    pub html_url: String,
-    pub installer_url: Option<String>,
-    pub installer_name: Option<String>,
-    pub portable_url: Option<String>,
-    pub portable_name: Option<String>,
+pub struct Update {
+    pub version: String,
+    pub notes: String,
+    pub portable: bool,
+    asset: Asset,
 }
 
-/// Cleans up any stale `.part` or installer binaries in the Temp `flyclip-update` directory.
-pub fn cleanup_stale_updates() {
-    let update_dir = std::env::temp_dir().join("flyclip-update");
-    if update_dir.is_dir() {
-        let _ = std::fs::remove_dir_all(&update_dir);
-    }
+pub struct Ready {
+    update: Update,
+    dir: tempfile::TempDir,
 }
 
-/// Parses a version string into a `semver::Version`, stripping any leading 'v'.
-fn parse_version(s: &str) -> Option<Version> {
-    let clean = s.trim().trim_start_matches('v');
-    Version::parse(clean).ok()
-}
-
-/// Compares two semver strings (with or without 'v' prefix) and returns true if `remote` is strictly newer than `current`.
-pub fn is_newer_version(current: &str, remote: &str) -> bool {
-    if let (Some(c_ver), Some(r_ver)) = (parse_version(current), parse_version(remote)) {
-        return r_ver > c_ver;
-    }
-
-    let current_clean = current.trim().trim_start_matches('v');
-    let remote_clean = remote.trim().trim_start_matches('v');
-
-    let parse_parts = |s: &str| -> Vec<u32> {
-        s.split(['.', '-', '+'])
-            .filter_map(|p| p.parse::<u32>().ok())
-            .collect()
-    };
-
-    let c_parts = parse_parts(current_clean);
-    let r_parts = parse_parts(remote_clean);
-
-    let max_len = c_parts.len().max(r_parts.len());
-    for i in 0..max_len {
-        let c = c_parts.get(i).copied().unwrap_or(0);
-        let r = r_parts.get(i).copied().unwrap_or(0);
-        if r > c {
-            return true;
-        } else if r < c {
-            return false;
-        }
-    }
-
-    // When numeric components are equal, a release without prerelease suffix is newer than a prerelease version.
-    let c_has_prerelease = current_clean.contains('-');
-    let r_has_prerelease = remote_clean.contains('-');
-    if c_has_prerelease && !r_has_prerelease {
-        return true;
-    }
-
-    false
-}
-
-/// Fetch latest release metadata from GitHub API with 30s timeout and automatic fallback.
-pub fn fetch_latest_release() -> Result<ReleaseInfo> {
-    let agent = format!("FlyClip-Updater/{}", env!("CARGO_PKG_VERSION"));
-
-    let client = flyclip_exec::http::agent(std::time::Duration::from_secs(30), true);
-    let resp = match client
-        .get(GITHUB_RELEASES_LATEST_API)
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", &agent)
+pub fn check_update(current: &str) -> Result<Option<Update>> {
+    let mut response = flyclip_exec::http::agent(Duration::from_secs(30), true)
+        .get(format!("{RELEASES}/latest/download/latest.json"))
+        .header("Cache-Control", "no-cache")
         .call()
-    {
-        Ok(r) => r,
-        Err(_) => client
-            .get(GITHUB_RELEASES_FALLBACK_API)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", &agent)
-            .call()
-            .map_err(|e| anyhow::anyhow!("检查更新网络请求失败: {e}"))?,
-    };
-
-    let release: ReleaseInfo = serde_json::from_reader(resp.into_body().into_reader())
-        .context("解析 GitHub Release 响应数据失败")?;
-    Ok(release)
+        .context("无法获取版本清单 latest.json")?;
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(256 * 1024)
+        .read_to_vec()?;
+    select(&bytes, current, crate::settings::is_portable())
 }
 
-/// Inspects release metadata and builds `UpdateInfo` if an update is available.
-pub fn check_update(current_version: &str) -> Result<Option<UpdateInfo>> {
-    let release = fetch_latest_release()?;
-
-    if !is_newer_version(current_version, &release.tag_name) {
+fn select(json: &[u8], current: &str, portable: bool) -> Result<Option<Update>> {
+    let m: Manifest = serde_json::from_slice(json).context("无法解析版本清单")?;
+    let version = Version::parse(&m.version)?;
+    ensure!(
+        version.pre.is_empty() && version.build.is_empty(),
+        "需要正式发布版本"
+    );
+    if version.cmp_precedence(&Version::parse(current)?).is_le() {
         return Ok(None);
     }
-
-    let mut installer_url = None;
-    let mut installer_name = None;
-    let mut portable_url = None;
-    let mut portable_name = None;
-
-    for asset in &release.assets {
-        let name_lower = asset.name.to_ascii_lowercase();
-        if name_lower.ends_with(".exe")
-            && (name_lower.contains("setup") || name_lower.contains("installer"))
-        {
-            installer_url = Some(asset.browser_download_url.clone());
-            installer_name = Some(asset.name.clone());
-        } else if name_lower.ends_with(".zip") && name_lower.contains("portable") {
-            portable_url = Some(asset.browser_download_url.clone());
-            portable_name = Some(asset.name.clone());
-        }
-    }
-
-    // Fallback: any .exe or .zip asset if specific setup/portable names not matched
-    if installer_url.is_none() {
-        for asset in &release.assets {
-            let name_lower = asset.name.to_ascii_lowercase();
-            if name_lower.ends_with(".exe") {
-                installer_url = Some(asset.browser_download_url.clone());
-                installer_name = Some(asset.name.clone());
-                break;
-            }
-        }
-    }
-
-    let html_url = if release.html_url.is_empty() {
-        GITHUB_RELEASES_WEB_URL.to_string()
-    } else {
-        release.html_url
-    };
-
-    Ok(Some(UpdateInfo {
-        current_version: current_version.to_string(),
-        latest_version: release.tag_name,
-        release_notes: release.body.unwrap_or_default(),
-        html_url,
-        installer_url,
-        installer_name,
-        portable_url,
-        portable_name,
+    let asset = if portable { m.portable } else { m.installer };
+    ensure!(
+        (1..=MAX_PACKAGE).contains(&asset.size)
+            && asset.sha256.len() == 64
+            && asset.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+        "更新包校验信息不完整"
+    );
+    Ok(Some(Update {
+        version: version.to_string(),
+        notes: m.notes,
+        portable,
+        asset,
     }))
 }
 
-/// Returns the destination file path for downloading an update installer in system Temp directory.
-pub fn update_download_dest(filename: &str) -> PathBuf {
-    std::env::temp_dir().join("flyclip-update").join(filename)
+impl Update {
+    pub fn release_url(&self) -> String {
+        format!("{RELEASES}/tag/v{}", self.version)
+    }
+    fn package_name(&self) -> String {
+        let suffix = if self.portable {
+            "portable.zip"
+        } else {
+            "setup.exe"
+        };
+        format!("flyclip-v{}-windows-x86_64-{suffix}", self.version)
+    }
+    pub fn download(self, progress: impl FnMut(DownloadProgress)) -> Result<Ready> {
+        let dir = tempfile::Builder::new()
+            .prefix("flyclip-update-")
+            .tempdir()?;
+        let path = dir.path().join(self.package_name());
+        let url = format!(
+            "{RELEASES}/download/v{}/{}",
+            self.version,
+            self.package_name()
+        );
+        crate::downloader::download_limited(&url, &path, self.asset.size, progress)?;
+        self.verify(&path)?;
+        Ok(Ready { update: self, dir })
+    }
+    fn verify(&self, path: &Path) -> Result<()> {
+        let mut file = File::open(path)?;
+        ensure!(
+            file.metadata()?.len() == self.asset.size,
+            "更新包大小不匹配"
+        );
+        let mut hash = Sha256::new();
+        io::copy(&mut file, &mut hash)?;
+        ensure!(
+            format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&self.asset.sha256),
+            "更新包 SHA-256 校验失败"
+        );
+        Ok(())
+    }
 }
 
-/// Launches the downloaded installer executable in a separate process.
-pub fn launch_installer(installer_path: &Path) -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x00000008;
+impl Ready {
+    pub fn apply(self) -> Result<()> {
+        let path = self.dir.path().join(self.update.package_name());
+        self.update.verify(&path)?;
+        if self.update.portable {
+            let exe = std::env::current_exe()?;
+            replace_portable(&path, &exe, |target| {
+                Command::new(target)
+                    .arg("--portable")
+                    .arg(format!("--wait-update-parent={}", std::process::id()))
+                    .spawn()?;
+                Ok(())
+            })
+        } else {
+            // Inno Setup uses the existing AppId, install location and user preferences.
+            Command::new(&path)
+                .arg("/NORESTART")
+                .spawn()
+                .context("启动安装程序失败")?;
+            // Inno Setup still needs its source after we exit.
+            let _installer_dir = self.dir.keep();
+            Ok(())
+        }
+    }
+}
 
-        std::process::Command::new(installer_path)
-            .creation_flags(DETACHED_PROCESS)
-            .spawn()
-            .with_context(|| format!("启动安装程序失败: {}", installer_path.display()))?;
-        Ok(())
-    }
-    #[cfg(not(target_os = "windows"))]
+fn replace_portable(
+    package: &Path,
+    exe: &Path,
+    launch: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let parent = exe.parent().context("无法定位便携目录")?;
+    let mut archive = zip::ZipArchive::new(File::open(package)?)?;
+    let member = archive
+        .by_name("flyclip.exe")
+        .context("便携包缺少 flyclip.exe")?;
+    let size = member.size();
+    ensure!(
+        member.is_file() && (1..=MAX_PACKAGE).contains(&size),
+        "便携包主程序大小无效"
+    );
+    // Stage on the same volume. Never extract settings, extensions or user data.
+    let mut stage = tempfile::NamedTempFile::new_in(parent)?;
+    let written = io::copy(&mut member.take(size + 1), stage.as_file_mut())?;
+    ensure!(written == size, "便携包主程序不完整");
+    stage.as_file().sync_all()?;
+    let stage = stage.into_temp_path();
+    let backup = exe.with_extension("exe.previous");
+    fs::rename(exe, &backup).context("无法备份便携版，请检查目录写入权限")?;
+    if let Err(e) = fs::rename(&stage, exe)
+        .map_err(anyhow::Error::from)
+        .and_then(|_| launch(exe))
     {
-        std::process::Command::new(installer_path)
-            .spawn()
-            .with_context(|| format!("启动安装程序失败: {}", installer_path.display()))?;
-        Ok(())
+        fs::rename(&backup, exe)
+            .with_context(|| format!("无法还原程序，原文件保留在 {}", backup.display()))?;
+        return Err(e.context("便携版更新失败，已恢复原程序"));
     }
+    Ok(())
+}
+
+/// Wait before taking the single-instance mutex so the new copy doesn't quit immediately.
+pub fn wait_for_parent() -> Result<()> {
+    use windows::Win32::{
+        Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+    let Some(pid) =
+        std::env::args().find_map(|a| a.strip_prefix("--wait-update-parent=")?.parse::<u32>().ok())
+    else {
+        return Ok(());
+    };
+    // SAFETY: the process handle is used only for waiting and closed exactly once.
+    unsafe {
+        let handle = match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            Ok(h) => h,
+            Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let status = WaitForSingleObject(handle, 30000);
+        CloseHandle(handle)?;
+        ensure!(status == WAIT_OBJECT_0, "等待旧版 FlyClip 退出超时");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_version_comparison() {
-        assert!(is_newer_version("0.1.0", "0.1.1"));
-        assert!(is_newer_version("0.1.0", "v0.1.1"));
-        assert!(is_newer_version("v0.1.0", "v0.2.0"));
-        assert!(is_newer_version("v0.1.0", "v1.0.0"));
-        assert!(is_newer_version("0.1.0-alpha", "0.1.0"));
-        assert!(is_newer_version("0.1.0-beta.1", "0.1.0-beta.2"));
-        assert!(is_newer_version("0.1.0-beta.2", "0.1.0"));
-
-        assert!(!is_newer_version("0.1.1", "0.1.0"));
-        assert!(!is_newer_version("v0.1.0", "v0.1.0"));
-        assert!(!is_newer_version("1.0.0", "0.9.9"));
-        assert!(!is_newer_version("v1.2.3", "1.2.3"));
-        assert!(!is_newer_version("0.1.0-beta.2", "0.1.0-beta.1"));
-    }
-
-    #[test]
-    fn test_asset_matching() {
-        let release = ReleaseInfo {
-            tag_name: "v0.2.0".to_string(),
-            html_url: "https://github.com/flyclip-app/flyclip/releases/tag/v0.2.0".to_string(),
-            body: Some("## New Features\n- In-app updates".to_string()),
-            assets: vec![
-                ReleaseAsset {
-                    name: "flyclip-v0.2.0-windows-x86_64-setup.exe".to_string(),
-                    browser_download_url: "https://example.com/setup.exe".to_string(),
-                    size: 1024000,
-                },
-                ReleaseAsset {
-                    name: "flyclip-v0.2.0-windows-x86_64-portable.zip".to_string(),
-                    browser_download_url: "https://example.com/portable.zip".to_string(),
-                    size: 819200,
-                },
-                ReleaseAsset {
-                    name: "SHA256SUMS.txt".to_string(),
-                    browser_download_url: "https://example.com/sha256.txt".to_string(),
-                    size: 128,
-                },
-            ],
-        };
-
-        assert!(is_newer_version("0.1.0", &release.tag_name));
-    }
-}
+mod tests;
