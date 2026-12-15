@@ -1,66 +1,10 @@
-//! Core types, events, and utility functions for the application frame.
-
-use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
-
 use flyclip_core::Selection;
-use flyclip_ext::CompiledAction;
-use flyclip_ext::registry::ExtensionEntry;
+pub use flyclip_runtime::types::*;
 use gpui::App;
+use std::sync::OnceLock;
 
 use crate::capture::Message;
 use crate::tray::Command;
-
-/// The identity an extension is known by in settings: identifier when it has
-/// one, display name otherwise.
-pub fn entry_id(entry: &ExtensionEntry) -> String {
-    entry
-        .identifier
-        .clone()
-        .unwrap_or_else(|| entry.name.clone())
-}
-
-pub const SEPARATOR_ID_PREFIX: &str = "flyclip.separator.";
-
-pub fn is_separator(entry: &ExtensionEntry) -> bool {
-    entry_id(entry).starts_with("flyclip.separator")
-}
-
-/// Whether an entry is one of flyclip's own: built-ins carry no path, having
-/// come from the embedded configs rather than a package on disk.
-pub fn is_builtin(entry: &ExtensionEntry) -> bool {
-    entry.path.as_os_str().is_empty() && !is_separator(entry)
-}
-
-/// One action on offer, plus where it came from.
-pub struct Offer {
-    pub action: CompiledAction,
-    pub builtin: bool,
-    pub is_separator: bool,
-    pub custom_icon: Option<String>,
-}
-
-/// One button currently on the bar.
-pub struct LiveButton {
-    /// Index into `AppFrame::actions`. Stored explicitly because the visible
-    /// buttons are a filtered view — using a button's own position to index
-    /// the action list would fire the wrong one as soon as any action failed
-    /// to match.
-    pub action: usize,
-    /// What this button acts on: narrowed by requirements, then by regex.
-    pub text: String,
-    pub full_text: String,
-    /// The source process, for scripts that branch on the app.
-    pub process: String,
-    /// The text is not read yet; this button must fetch it before running.
-    ///
-    /// Carries the process because that is the only thing the fetch needs and
-    /// the foreground window may well have changed by the time it happens.
-    pub deferred: Option<String>,
-    pub can_paste: bool,
-    pub can_cut: bool,
-}
-
 /// What every other thread hands to this one.
 pub enum Event {
     Show(Box<Selection>, bool),
@@ -147,17 +91,4 @@ pub fn reenter<T: 'static>(
     move |cx: &mut App| {
         let _ = weak.update(cx, |frame, cx| method(frame, cx));
     }
-}
-
-pub struct Job {
-    pub actions: Arc<Vec<Offer>>,
-    pub options: Arc<HashMap<String, String>>,
-    pub index: usize,
-    pub text: String,
-    pub full_text: String,
-    pub deferred: Option<String>,
-    /// The source process, when known — passed through to scripts.
-    pub process: String,
-    pub can_paste: bool,
-    pub can_cut: bool,
 }

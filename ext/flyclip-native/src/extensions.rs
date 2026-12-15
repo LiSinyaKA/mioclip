@@ -1,0 +1,92 @@
+use flyclip_ext::{model::OptionType, registry::ExtensionEntry};
+use flyclip_runtime::{
+    catalog,
+    settings::Settings,
+    types::{entry_id, is_builtin, is_separator},
+};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+#[cfg(test)]
+mod tests;
+
+pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
+    let id = entry_id(entry);
+    let stored = settings.extension_options.get(&id);
+    let ext = entry.extension.as_ref();
+    let fields:Vec<_>=ext.into_iter().flat_map(|e| &e.options).map(|def|{
+        let mut item=json!({"id":def.identifier,"label":def.label.as_ref().unwrap_or(&def.identifier),"hint":def.description});
+        let kind=match &def.kind {
+            OptionType::String{multiline}=> if *multiline {"multiline"}else{"text"},
+            OptionType::Boolean=>"toggle",
+            OptionType::Multiple{values,labels}=>{
+                item["choices"]=Value::Array(values.iter().enumerate().map(|(i,v)|json!({"value":v,"label":labels.get(i).unwrap_or(v)})).collect());
+                "choice"
+            },
+            OptionType::Secret=>"secret", OptionType::Heading=>"heading",
+        };
+        item["kind"]=json!(kind);
+        if !matches!(def.kind,OptionType::Secret|OptionType::Heading){item["value"]=json!(catalog::option_value(def,stored));}
+        item
+    }).collect();
+    json!({"version":ext.and_then(|e|e.version.as_ref()),"online":settings.extension_sources.contains_key(&id),"id":id,"name":entry.name,"enabled":entry.is_enabled(),"builtin":is_builtin(entry),"error":entry.error,
+        "separator":is_separator(entry),"description":ext.and_then(|e|e.description.as_ref()),"fields":fields})
+}
+
+pub fn move_to(
+    entries: &[ExtensionEntry],
+    prefs: &mut Settings,
+    id: &str,
+    target: usize,
+) -> Result<(), String> {
+    let mut ids: Vec<_> = entries.iter().map(entry_id).collect();
+    let from = ids.iter().position(|v| v == id).ok_or("找不到扩展")?;
+    if target >= ids.len() {
+        return Err("无效的目标位置".into());
+    }
+    let item = ids.remove(from);
+    ids.insert(target, item);
+    // Keep the saved positions of packages that are temporarily unavailable.
+    let mut remaining = ids.iter();
+    for slot in &mut prefs.extension_order {
+        if ids.contains(slot) {
+            if let Some(next) = remaining.next() {
+                *slot = next.clone();
+            }
+        }
+    }
+    prefs.extension_order.extend(remaining.cloned());
+    Ok(())
+}
+
+pub fn edit(entries: &[ExtensionEntry], prefs: &mut Settings, payload: &str) -> Result<(), String> {
+    let (id, changes): (String, HashMap<String, String>) =
+        serde_json::from_str(payload).map_err(|_| "选项格式无效")?;
+    let ext = entries
+        .iter()
+        .find(|e| entry_id(e) == id)
+        .and_then(|e| e.extension.as_ref())
+        .ok_or("找不到扩展")?;
+    for (key, value) in &changes {
+        let def = ext
+            .options
+            .iter()
+            .find(|o| o.identifier == *key)
+            .ok_or("未知选项")?;
+        let valid = match &def.kind {
+            OptionType::String { .. } => true,
+            OptionType::Boolean => matches!(value.as_str(), "0" | "1"),
+            OptionType::Multiple { values, .. } => values.contains(value),
+            OptionType::Secret | OptionType::Heading => false,
+        };
+        if !valid {
+            return Err(format!("选项无效：{key}"));
+        }
+    }
+    prefs
+        .extension_options
+        .entry(id)
+        .or_default()
+        .extend(changes);
+    Ok(())
+}

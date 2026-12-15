@@ -6,7 +6,7 @@
 //! spawned inside the GPUI run loop. Nothing outside this thread ever touches
 //! app state directly.
 
-pub mod action_runner;
+pub use flyclip_runtime::action_runner;
 pub mod bar_controller;
 pub mod extensions_loader;
 pub mod settings_controller;

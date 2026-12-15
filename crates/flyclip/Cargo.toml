@@ -12,6 +12,7 @@ name = "flyclip"
 path = "src/main.rs"
 
 [dependencies]
+flyclip-runtime = { path = "../flyclip-runtime" }
 flyclip-core.workspace = true
 flyclip-exec.workspace = true
 flyclip-ext.workspace = true

@@ -1,4 +1,10 @@
-# flyclip
+# FlyClip
+
+本分支的默认入口为根目录 `App.tsx`，使用 NSH 0.9.0 和 Rust。安装 NSH 与 Rust 后，在仓库根目录运行 `nsh run` 启动热重载。运行 `nsh check` 检查工程，`nsh package --target windows` 生成 Windows 发行包，输出目录为 `.nsh/out/`。
+
+界面位于 `src/ui/`，原生桥接模块位于 `ext/flyclip-native/`，共享 Rust 逻辑位于 `crates/flyclip-runtime/`。应用配置、测试和已知限制见 [NSH 说明](docs/NSH.md)。
+
+## 原 GPUI 版本与共享核心
 
 Windows 上的 PopClip：在任意程序里选中文本，光标附近浮出一条动作栏，点击执行动作。
 动作由扩展提供，扩展应当几分钟就能手写一个。
@@ -14,7 +20,7 @@ Rust + [Slint](https://slint.dev)，单文件 9 MB，常驻托盘。
 2. **绝不打扰。** 没选中文本时不出现；全屏游戏、演示模式下彻底静默；用户自己在复制粘贴时让路。
 3. **绝不破坏。** 剪贴板兜底必须完整还原用户原有内容——包括图片、RTF、自定义格式。
 
-## 构建与运行
+## GPUI 版构建与运行
 
 需要 Rust 1.92+。
 

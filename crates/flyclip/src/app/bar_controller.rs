@@ -3,13 +3,13 @@
 use std::sync::Arc;
 
 use flyclip_core::{Anchor, Place, Selection, win as core_win};
-use flyclip_ext::requirement::Context;
+
 use flyclip_ui::BarEntry;
 
 use super::AppFrame;
 use super::action_runner::run_job;
 use super::extensions_loader::{compose, entry_for, flatten_options};
-use super::types::{Job, LiveButton};
+use super::types::LiveButton;
 
 /// Collapse adjacent, leading, and trailing separators from a sequence of raw entries.
 ///
@@ -57,60 +57,9 @@ impl AppFrame {
             tooltip.hide();
         }
 
-        if !is_hotkey {
-            // 1. Check Application Rules (Disabled mode)
-            // Primary exclusion happens in Engine::capture() on the capture thread.
-            // This UI-side check serves as defense-in-depth against settings sync latency.
-            if !self.settings.app_rules.is_empty()
-                && flyclip_core::match_app_rule(&selection.process, &self.settings.app_rules)
-                    == Some(flyclip_core::AppCaptureMode::Disabled)
-            {
-                tracing::info!(
-                    process = %selection.process,
-                    "selection suppressed by disabled app rule"
-                );
-                return;
-            }
-
-            // 2. Check Excluded Websites / URLs rules (only if user configured excluded urls)
-            if !self.settings.excluded_urls.is_empty() {
-                let hwnd = windows::Win32::Foundation::HWND(selection.hwnd as *mut _);
-
-                // 2a. Browser Page Exclusion (via active tab URL & window title)
-                if flyclip_core::win::is_browser_window(hwnd, &selection.process) {
-                    let window_title = flyclip_core::win::window_title(hwnd);
-
-                    // Fast check: see if window title alone matches
-                    if flyclip_core::is_browser_page_excluded(
-                        None,
-                        &window_title,
-                        &self.settings.excluded_urls,
-                    ) {
-                        tracing::info!(
-                            title = %window_title,
-                            "selection suppressed by excluded browser website rule (matched window title)"
-                        );
-                        return;
-                    }
-
-                    // Otherwise query active browser address bar URL
-                    let url = flyclip_core::win::active_browser_url(hwnd, &selection.process);
-                    if flyclip_core::is_browser_page_excluded(
-                        url.as_deref(),
-                        &window_title,
-                        &self.settings.excluded_urls,
-                    ) {
-                        tracing::info!(
-                            url = ?url,
-                            title = %window_title,
-                            "selection suppressed by excluded browser website rule"
-                        );
-                        return;
-                    }
-                }
-            }
+        if !flyclip_runtime::catalog::allowed(&self.settings, selection, is_hotkey) {
+            return;
         }
-
         if selection.deferred {
             tracing::debug!(
                 process = %selection.process,
@@ -134,68 +83,20 @@ impl AppFrame {
                 "selection arrived (UIA text captured immediately)"
             );
         }
-        let context = Context {
-            can_cut: selection.can_cut(),
-            can_paste: selection.can_paste(),
-            options: &self.options,
-            ..Context::default()
-        };
-
-        let mut raw_entries: Vec<(BarEntry, Option<LiveButton>)> = Vec::new();
-
-        if selection.deferred {
-            // When text capture is deferred (non-UIA apps like WeChat/Notepad++),
-            // only offer general text actions (Copy, Search, Translate, etc.).
-            // Do not show specialized actions like "Open Link", "Email", "Path",
-            // or regex-matched tools on arbitrary non-URL text.
-            for (index, offer) in self.actions.iter().enumerate() {
-                if offer.is_separator {
-                    raw_entries.push((BarEntry::separator(), None));
-                } else if offer.action.matcher.is_unconditional_text()
-                    && offer.action.matcher.app_allows(&selection.process)
-                {
-                    raw_entries.push((
-                        entry_for(&offer.action, offer.builtin, offer.custom_icon.as_deref()),
-                        Some(LiveButton {
-                            action: index,
-                            text: String::new(),
-                            full_text: String::new(),
-                            process: selection.process.clone(),
-                            deferred: Some(selection.process.clone()),
-                            can_paste: selection.can_paste(),
-                            can_cut: selection.can_cut(),
-                        }),
-                    ));
-                }
-            }
-        } else {
-            for (index, offer) in self.actions.iter().enumerate() {
-                if offer.is_separator {
-                    raw_entries.push((BarEntry::separator(), None));
-                } else {
-                    let Some(hit) = offer.action.matcher.evaluate(
-                        &selection.text,
-                        &selection.process,
-                        &context,
-                    ) else {
-                        continue;
+        let raw_entries =
+            flyclip_runtime::catalog::match_actions(selection, &self.actions, &self.options)
+                .into_iter()
+                .map(|item| {
+                    let entry = match &item {
+                        None => BarEntry::separator(),
+                        Some(btn) => {
+                            let offer = &self.actions[btn.action];
+                            entry_for(&offer.action, offer.builtin, offer.custom_icon.as_deref())
+                        }
                     };
-                    raw_entries.push((
-                        entry_for(&offer.action, offer.builtin, offer.custom_icon.as_deref()),
-                        Some(LiveButton {
-                            action: index,
-                            text: hit.matched,
-                            full_text: selection.text.clone(),
-                            process: selection.process.clone(),
-                            deferred: None,
-                            can_paste: selection.can_paste(),
-                            can_cut: selection.can_cut(),
-                        }),
-                    ));
-                }
-            }
-        }
-
+                    (entry, item)
+                })
+                .collect();
         // Collapse adjacent, leading, and trailing separators
         let (entries, live) = collapse_separators(raw_entries);
         self.live = live;
@@ -270,17 +171,7 @@ impl AppFrame {
                 }
                 self.bar.hide();
             }
-            Job {
-                actions: Arc::clone(&self.actions),
-                options: Arc::clone(&self.options),
-                index: button.action,
-                text: button.text.clone(),
-                full_text: button.full_text.clone(),
-                deferred: button.deferred.clone(),
-                process: button.process.clone(),
-                can_paste: button.can_paste,
-                can_cut: button.can_cut,
-            }
+            button.job(&self.actions, &self.options)
         };
 
         tracing::debug!(

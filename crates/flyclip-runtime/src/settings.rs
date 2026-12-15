@@ -91,13 +91,8 @@ impl Default for Settings {
                 "flyclip.paste".into(),
                 "flyclip.upper".into(),
                 "flyclip.lower".into(),
-                "flyclip.mail".into(),
             ],
-            disabled_extensions: vec![
-                "flyclip.mail".into(),
-                "flyclip.upper".into(),
-                "flyclip.lower".into(),
-            ],
+            disabled_extensions: vec!["flyclip.upper".into(), "flyclip.lower".into()],
             extension_options: std::collections::HashMap::new(),
             extension_sources: std::collections::HashMap::new(),
             extension_icons: std::collections::HashMap::new(),
@@ -133,7 +128,6 @@ const KNOWN: &[&str] = &[
     "extension sources",
     "extension icons",
     "app rules",
-    "excluded apps",
     "excluded urls",
     "theme",
     "language",
@@ -221,22 +215,12 @@ impl Settings {
         string_list("extension order", &mut settings.extension_order);
         string_list("disabled extensions", &mut settings.disabled_extensions);
 
-        let mut loaded_app_rules = false;
         if let Some(rules_val) = map.get("app rules") {
             if let Ok(rules) =
                 serde_json::from_value::<Vec<flyclip_core::AppRule>>(rules_val.clone())
             {
                 settings.app_rules = rules;
-                loaded_app_rules = true;
             }
-        }
-        let mut legacy_excluded_apps = Vec::new();
-        string_list("excluded apps", &mut legacy_excluded_apps);
-        if !loaded_app_rules && !legacy_excluded_apps.is_empty() {
-            settings.app_rules = legacy_excluded_apps
-                .into_iter()
-                .map(flyclip_core::AppRule::disabled)
-                .collect();
         }
         string_list("excluded urls", &mut settings.excluded_urls);
 
@@ -361,19 +345,8 @@ impl Settings {
                     settings.theme
                 )),
             },
-            Some(Value::String(s)) => {
-                match s.trim().to_ascii_lowercase().as_str() {
-                    "system" | "0" => settings.theme = flyclip_ui::ThemeMode::System.as_u8(),
-                    "dark" | "1" => settings.theme = flyclip_ui::ThemeMode::Dark.as_u8(),
-                    "light" | "2" => settings.theme = flyclip_ui::ThemeMode::Light.as_u8(),
-                    other => warnings.push(format!(
-                        "\"theme\" should be \"system\", \"dark\", or \"light\", found \"{other}\"; using {}",
-                        settings.theme
-                    )),
-                }
-            }
             Some(other) => warnings.push(format!(
-                "\"theme\" should be an integer or string, found {other}; using {}",
+                "\"theme\" should be an integer, found {other}; using {}",
                 settings.theme
             )),
         }
@@ -387,23 +360,8 @@ impl Settings {
                     settings.language
                 )),
             },
-            Some(Value::String(s)) => {
-                match s.trim().to_ascii_lowercase().as_str() {
-                    "system" | "0" => settings.language = flyclip_ui::Language::System.as_u8(),
-                    "zh" | "zh-cn" | "zh-hans" | "chinese" | "1" => {
-                        settings.language = flyclip_ui::Language::Zh.as_u8()
-                    }
-                    "en" | "en-us" | "english" | "2" => {
-                        settings.language = flyclip_ui::Language::En.as_u8()
-                    }
-                    other => warnings.push(format!(
-                        "\"language\" should be \"system\", \"zh\", or \"en\", found \"{other}\"; using {}",
-                        settings.language
-                    )),
-                }
-            }
             Some(other) => warnings.push(format!(
-                "\"language\" should be an integer or string, found {other}; using {}",
+                "\"language\" should be an integer, found {other}; using {}",
                 settings.language
             )),
         }
@@ -448,21 +406,78 @@ impl Settings {
         Value::Object(map)
     }
 
-    /// Load from disk. Missing is not an error — it is a first run.
+    /// Only these keys may cross devices. Unclassified fields stay local.
+    fn shared(key: &str) -> bool {
+        matches!(
+            key,
+            "version"
+                | "auto trigger"
+                | "hold trigger"
+                | "hold trigger ms"
+                | "bar offset"
+                | "extension order"
+                | "disabled extensions"
+                | "extension icons"
+                | "theme"
+                | "language"
+                | "accent"
+                | "window material"
+        )
+    }
+
+    /// The only export intended for synchronization.
+    pub fn sync_value(&self) -> Value {
+        let mut value = self.to_value();
+        value
+            .as_object_mut()
+            .unwrap()
+            .retain(|key, _| Self::shared(key));
+        value
+    }
+
+    fn local_value(&self) -> Value {
+        let mut value = self.to_value();
+        value
+            .as_object_mut()
+            .unwrap()
+            .retain(|key, _| !Self::shared(key));
+        value
+    }
+
+    fn combine(mut shared: Value, local: Value) -> Value {
+        let map = shared.as_object_mut().unwrap();
+        map.retain(|key, _| Self::shared(key));
+        if let Value::Object(local) = local {
+            map.extend(local.into_iter().filter(|(key, _)| !Self::shared(key)));
+        }
+        shared
+    }
+
     pub fn load(path: &Path) -> (Self, Vec<String>) {
+        let mut warnings = Vec::new();
+        let shared = Self::read_file(path, &mut warnings);
+        let local = Self::read_file(&path.with_file_name("locals.json"), &mut warnings);
+        let (settings, validation) = Self::from_value(&Self::combine(shared, local));
+        warnings.extend(validation);
+        (settings, warnings)
+    }
+
+    fn read_file(path: &Path, warnings: &mut Vec<String>) -> Value {
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), vec![]),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return json!({}),
             Err(e) => {
-                return (
-                    Self::default(),
-                    vec![format!("could not read {}: {e}", path.display())],
-                );
+                warnings.push(format!("could not read {}: {e}", path.display()));
+                return json!({});
             }
         };
 
         match serde_json::from_str::<Value>(&text) {
-            Ok(value) => Self::from_value(&value),
+            Ok(value @ Value::Object(_)) => value,
+            Ok(_) => {
+                warnings.push(format!("{} must contain a JSON object", path.display()));
+                json!({})
+            }
             Err(e) => {
                 // Keep the bad file. It is the user's configuration, and the
                 // only copy of whatever they typed that we failed to parse.
@@ -472,17 +487,30 @@ impl Settings {
                 if moved {
                     warning.push_str(&format!("; moved to {}", backup.display()));
                 }
-                (Self::default(), vec![warning])
+                warnings.push(warning);
+                json!({})
             }
         }
     }
 
-    /// Write to disk, atomically.
+    /// Each file is replaced atomically. Device-only changes leave the sync file untouched.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let text = serde_json::to_string_pretty(&self.to_value())?;
+        Self::write_file(&path.with_file_name("locals.json"), &self.local_value())?;
+        Self::write_file(path, &self.sync_value())
+    }
+
+    fn write_file(path: &Path, value: &Value) -> std::io::Result<()> {
+        match std::fs::read(path) {
+            Ok(old) if serde_json::from_slice::<Value>(&old).as_ref().ok() == Some(value) => {
+                return Ok(());
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let text = serde_json::to_string_pretty(value)?;
 
         // Same directory as the target, so the rename stays within one volume
         // and therefore stays atomic.
@@ -520,15 +548,8 @@ pub fn is_portable() -> bool {
     false
 }
 
-/// `%APPDATA%\flyclip` or adjacent `data/` if `flyclip.portable` exists next to exe.
+/// Keep user data outside the application directory replaced by NSH updates.
 pub fn config_dir() -> Option<PathBuf> {
-    if is_portable() {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(exe_dir) = exe.parent() {
-                return Some(exe_dir.join("data"));
-            }
-        }
-    }
     std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("flyclip"))
 }
 
@@ -660,7 +681,7 @@ mod tests {
 
         let (settings_valid, warnings_valid) = Settings::from_value(&json!({
             "theme": 1,
-            "language": "zh"
+            "language": 1
         }));
         assert_eq!(settings_valid.theme, 1);
         assert_eq!(settings_valid.language, 1);
@@ -682,6 +703,39 @@ mod tests {
         let (settings, warnings) = Settings::from_value(&json!([1, 2, 3]));
         assert_eq!(settings, Settings::default());
         assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn sync_cannot_read_or_override_local_fields() {
+        let (settings, _) = Settings::from_value(&json!({
+            "hotkey":"Ctrl+Alt+T", "update priority":"official", "future field":true,
+            "extension options":{"demo":{"token":"private"}}, "theme":1, "accent":"purple"
+        }));
+        let shared = settings.sync_value();
+        for key in [
+            "extension options",
+            "extension sources",
+            "hotkey",
+            "update priority",
+            "app rules",
+            "excluded urls",
+            "future field",
+        ] {
+            assert!(shared.get(key).is_none());
+        }
+        assert_eq!(shared["accent"], "purple");
+        let mut local = settings.local_value();
+        assert!(local.get("theme").is_none());
+        assert_eq!(local["future field"], true);
+        local["theme"] = json!(1);
+        let merged = Settings::combine(
+            json!({"theme":2,"hotkey":"bad","extension options":{},"injected":1}),
+            local,
+        );
+        assert_eq!(merged["theme"], 2);
+        assert_eq!(merged["hotkey"], "Ctrl+Alt+T");
+        assert_eq!(merged["extension options"]["demo"]["token"], "private");
+        assert!(merged.get("injected").is_none());
     }
 
     #[test]

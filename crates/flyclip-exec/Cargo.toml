@@ -13,7 +13,7 @@ flyclip-ext.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-rquickjs = "0.15"
+rquickjs = { package = "quickjs-jit", version = "=0.14.2", default-features = false, features = ["std"] }
 ureq.workspace = true
 serde_json.workspace = true
 

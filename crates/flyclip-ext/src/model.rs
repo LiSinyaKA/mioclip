@@ -204,6 +204,7 @@ impl Platform {
 
 #[derive(Debug, Clone)]
 pub struct Extension {
+    pub version: Option<String>,
     pub name: String,
     pub identifier: Option<String>,
     pub icon: Option<String>,
@@ -274,6 +275,7 @@ impl Extension {
         Ok(Built {
             extension: Extension {
                 name,
+                version: root.get("version").and_then(as_string),
                 identifier: root.get("identifier").and_then(as_string),
                 icon: root.get("icon").and_then(as_string),
                 description: localized(root.get("description")),

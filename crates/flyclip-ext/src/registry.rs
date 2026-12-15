@@ -184,13 +184,15 @@ fn unpack(archive: &Path, target: &Path) -> anyhow::Result<()> {
             std::fs::create_dir_all(parent)?;
         }
 
-        total += entry.size();
+        total = total.checked_add(entry.size()).context("archive size overflow")?;
         if total > MAX_UNPACKED_BYTES {
             anyhow::bail!("archive unpacks past {MAX_UNPACKED_BYTES} bytes");
         }
 
         let mut out = std::fs::File::create(&destination)?;
-        std::io::copy(&mut entry, &mut out)?;
+        let expected = entry.size();
+        let copied = std::io::copy(&mut std::io::Read::take(&mut entry, expected + 1), &mut out)?;
+        anyhow::ensure!(copied == expected, "incorrect uncompressed size for {name}");
     }
     Ok(())
 }

@@ -1,0 +1,351 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use crate::{
+    settings::{self, Settings},
+    types::*,
+};
+use flyclip_core::Selection;
+use flyclip_ext::registry::{self, ExtensionEntry};
+use flyclip_ext::requirement::Context;
+use flyclip_ext::{CompiledAction, Extension, compile_extension_in};
+/// Everything the bar can offer, assembled from the built-ins plus whatever
+/// is installed, in the user's saved order.
+///
+/// A broken extension becomes a failed entry in the list and nothing more.
+/// Refusing to start because one config on disk is malformed would be the
+/// worst possible failure mode for a program that lives in the tray.
+pub fn load_all(settings: &Settings) -> (Vec<ExtensionEntry>, Vec<Offer>) {
+    // The built-ins come first the way PopClip's do: one entry per action,
+    // each switchable and movable on its own, not one bundled pseudo-entry.
+    let mut entries = builtin_entries();
+
+    if let Some(dir) = settings::extensions_dir()
+        && dir.is_dir()
+    {
+        match registry::scan_directory(&dir) {
+            Ok(scanned) => entries.extend(scanned),
+            Err(e) => tracing::warn!("could not scan {}: {e}", dir.display()),
+        }
+    }
+
+    // Restore user-saved separators from settings.extension_order
+    for id in &settings.extension_order {
+        if id.starts_with(SEPARATOR_ID_PREFIX) {
+            entries.push(ExtensionEntry {
+                path: std::path::PathBuf::new(),
+                name: "Separator".into(),
+                identifier: Some(id.clone()),
+                state: flyclip_ext::registry::ExtensionState::Enabled,
+                action_count: 0,
+                warnings: Vec::new(),
+                error: None,
+                extension: None,
+            });
+        }
+    }
+
+    // Apply the user's off-switches…
+    for entry in &mut entries {
+        if !matches!(entry.state, flyclip_ext::registry::ExtensionState::Failed)
+            && settings.disabled_extensions.contains(&entry_id(entry))
+        {
+            entry.disable();
+        }
+    }
+    // …and their order. Anything explicitly ordered comes first in that order;
+    // unlisted extensions follow at the end, sorted alphabetically by name.
+    let position = |entry: &ExtensionEntry| {
+        (
+            settings
+                .extension_order
+                .iter()
+                .position(|id| id == &entry_id(entry))
+                .unwrap_or(usize::MAX),
+            entry.name.to_lowercase(),
+        )
+    };
+    entries.sort_by_key(|entry| position(entry));
+    entries.shrink_to_fit();
+
+    let actions = compose(&entries, &settings.extension_icons);
+    (entries, actions)
+}
+
+/// Compile the enabled entries, in order, into the bar's action list.
+pub fn compose(
+    entries: &[ExtensionEntry],
+    custom_icons: &std::collections::HashMap<String, String>,
+) -> Vec<Offer> {
+    let mut actions = Vec::new();
+    for entry in entries {
+        if is_separator(entry) {
+            actions.push(Offer {
+                action: CompiledAction::separator(),
+                builtin: false,
+                is_separator: true,
+                custom_icon: None,
+            });
+            continue;
+        }
+        if !entry.is_enabled() {
+            continue;
+        }
+        let Some(extension) = &entry.extension else {
+            continue;
+        };
+        let id = entry_id(entry);
+        let custom_icon = custom_icons.get(&id).cloned();
+        // Built-ins have no package directory; `script file` references in
+        // them would be a flyclip bug, not a user's package.
+        let base = (!is_builtin(entry)).then_some(entry.path.as_path());
+        match compile_extension_in(extension, base) {
+            Ok(compiled) => {
+                for warning in &compiled.warnings {
+                    tracing::warn!("{}: {warning}", entry.name);
+                }
+                let builtin = is_builtin(entry);
+                actions.extend(compiled.actions.into_iter().map(|action| Offer {
+                    action,
+                    builtin,
+                    is_separator: false,
+                    custom_icon: custom_icon.clone(),
+                }));
+            }
+            Err(e) => tracing::warn!("{}: {e}", entry.name),
+        }
+    }
+    actions.shrink_to_fit();
+    actions
+}
+
+/// The built-in actions, one entry each — the way PopClip ships Copy, Paste
+/// and Search as individually managed extensions.
+///
+/// Each goes through the same JSON → model → compile pipeline a package
+/// extension goes through, so the built-ins double as a check that the model
+/// can express what we ask users to express.
+///
+/// Paste leads: the long-press gesture exists to make it one hold away.
+pub fn builtin_entries() -> Vec<ExtensionEntry> {
+    const CONFIGS: &[(&str, &str)] = &[
+        (
+            "flyclip.open-link",
+            r#"{ "name": { "en": "Open Link", "zh": "打开链接" }, "description": { "en": "Open URL in default browser", "zh": "在默认浏览器中打开网址" }, "actions": [{ "title": { "en": "Open Link", "zh": "打开链接" }, "icon": "link", "command": "open", "requirements": ["url"] }] }"#,
+        ),
+        (
+            "flyclip.search",
+            r#"{ "name": { "en": "Search", "zh": "搜索" }, "description": { "en": "Search selected text with chosen search engine", "zh": "使用自选搜索引擎搜索所选文本" }, "options": [{ "identifier": "engine", "label": { "en": "Search Engine", "zh": "搜索引擎" }, "type": "multiple", "values": ["https://www.bing.com/search?q=", "https://www.google.com/search?q=", "https://www.baidu.com/s?wd=", "https://duckduckgo.com/?q="], "value labels": ["Bing", "Google", "Baidu (百度)", "DuckDuckGo"], "default value": "https://www.bing.com/search?q=" }], "actions": [{ "title": { "en": "Search", "zh": "搜索" }, "icon": "search", "url": "{flyclip option engine}{flyclip text}", "clean query": true }] }"#,
+        ),
+        (
+            "flyclip.copy",
+            r#"{ "name": { "en": "Copy", "zh": "复制" }, "description": { "en": "Copy selected text to clipboard", "zh": "复制所选文本到剪贴板" }, "actions": [{ "title": { "en": "Copy", "zh": "复制" }, "icon": "copy", "command": "copy" }] }"#,
+        ),
+        (
+            "flyclip.paste",
+            r#"{ "name": { "en": "Paste", "zh": "粘贴" }, "description": { "en": "Paste text from clipboard", "zh": "粘贴剪贴板文本" }, "actions": [{ "title": { "en": "Paste", "zh": "粘贴" }, "icon": "paste", "command": "paste", "requirements": ["paste"] }] }"#,
+        ),
+        (
+            "flyclip.upper",
+            r#"{ "name": { "en": "Uppercase", "zh": "大写" }, "description": { "en": "Convert text to uppercase", "zh": "将选中文本转换为大写" }, "actions": [{ "title": { "en": "Uppercase", "zh": "大写" }, "icon": "upper", "command": "upper", "after": "paste-result" }] }"#,
+        ),
+        (
+            "flyclip.lower",
+            r#"{ "name": { "en": "Lowercase", "zh": "小写" }, "description": { "en": "Convert text to lowercase", "zh": "将选中文本转换为小写" }, "actions": [{ "title": { "en": "Lowercase", "zh": "小写" }, "icon": "lower", "command": "lower", "after": "paste-result" }] }"#,
+        ),
+    ];
+
+    CONFIGS
+        .iter()
+        .filter_map(|(identifier, config)| {
+            let value: serde_json::Value = match serde_json::from_str(config) {
+                Ok(value) => value,
+                Err(e) => {
+                    tracing::error!("built-in {identifier} does not parse: {e}");
+                    return None;
+                }
+            };
+            match Extension::from_value(&value) {
+                Ok(built) => Some(ExtensionEntry {
+                    path: PathBuf::new(),
+                    identifier: Some((*identifier).into()),
+                    state: flyclip_ext::registry::ExtensionState::Enabled,
+                    warnings: built.warnings,
+                    error: None,
+                    name: built.extension.name.clone(),
+                    action_count: built.extension.actions.len(),
+                    extension: Some(built.extension),
+                }),
+                Err(e) => {
+                    tracing::error!("built-in {identifier} does not build: {e}");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+pub fn allowed(settings: &Settings, selection: &Selection, is_hotkey: bool) -> bool {
+    if !is_hotkey {
+        // 1. Check Application Rules (Disabled mode)
+        // Primary exclusion happens in Engine::capture() on the capture thread.
+        // This UI-side check serves as defense-in-depth against settings sync latency.
+        if !settings.app_rules.is_empty()
+            && flyclip_core::match_app_rule(&selection.process, &settings.app_rules)
+                == Some(flyclip_core::AppCaptureMode::Disabled)
+        {
+            tracing::info!(
+                process = %selection.process,
+                "selection suppressed by disabled app rule"
+            );
+            return false;
+        }
+
+        // 2. Check Excluded Websites / URLs rules (only if user configured excluded urls)
+        if !settings.excluded_urls.is_empty() {
+            let hwnd = windows::Win32::Foundation::HWND(selection.hwnd as *mut _);
+
+            // 2a. Browser Page Exclusion (via active tab URL & window title)
+            if flyclip_core::win::is_browser_window(hwnd, &selection.process) {
+                let window_title = flyclip_core::win::window_title(hwnd);
+
+                // Fast check: see if window title alone matches
+                if flyclip_core::is_browser_page_excluded(
+                    None,
+                    &window_title,
+                    &settings.excluded_urls,
+                ) {
+                    tracing::info!(
+                        title = %window_title,
+                        "selection suppressed by excluded browser website rule (matched window title)"
+                    );
+                    return false;
+                }
+
+                // Otherwise query active browser address bar URL
+                let url = flyclip_core::win::active_browser_url(hwnd, &selection.process);
+                if flyclip_core::is_browser_page_excluded(
+                    url.as_deref(),
+                    &window_title,
+                    &settings.excluded_urls,
+                ) {
+                    tracing::info!(
+                        url = ?url,
+                        title = %window_title,
+                        "selection suppressed by excluded browser website rule"
+                    );
+                    return false;
+                }
+            }
+        }
+    }
+
+    true
+}
+
+pub fn match_actions(
+    selection: &Selection,
+    actions: &[Offer],
+    options: &HashMap<String, String>,
+) -> Vec<Option<LiveButton>> {
+    let context = Context {
+        can_cut: selection.can_cut(),
+        can_paste: selection.can_paste(),
+        options,
+        ..Context::default()
+    };
+
+    let mut raw_entries: Vec<Option<LiveButton>> = Vec::new();
+
+    if selection.deferred {
+        // When text capture is deferred (non-UIA apps like WeChat/Notepad++),
+        // only offer general text actions (Copy, Search, Translate, etc.).
+        // Do not show specialized actions like "Open Link", "Email", "Path",
+        // or regex-matched tools on arbitrary non-URL text.
+        for (index, offer) in actions.iter().enumerate() {
+            if offer.is_separator {
+                raw_entries.push(None);
+            } else if offer.action.matcher.is_unconditional_text()
+                && offer.action.matcher.app_allows(&selection.process)
+            {
+                raw_entries.push(Some(LiveButton {
+                    action: index,
+                    text: String::new(),
+                    full_text: String::new(),
+                    process: selection.process.clone(),
+                    deferred: Some(selection.process.clone()),
+                    can_paste: selection.can_paste(),
+                    can_cut: selection.can_cut(),
+                }));
+            }
+        }
+    } else {
+        for (index, offer) in actions.iter().enumerate() {
+            if offer.is_separator {
+                raw_entries.push(None);
+            } else {
+                let Some(hit) =
+                    offer
+                        .action
+                        .matcher
+                        .evaluate(&selection.text, &selection.process, &context)
+                else {
+                    continue;
+                };
+                raw_entries.push(Some(LiveButton {
+                    action: index,
+                    text: hit.matched,
+                    full_text: selection.text.clone(),
+                    process: selection.process.clone(),
+                    deferred: None,
+                    can_paste: selection.can_paste(),
+                    can_cut: selection.can_cut(),
+                }));
+            }
+        }
+    }
+
+    raw_entries
+}
+
+pub fn option_value(
+    def: &flyclip_ext::model::OptionDef,
+    stored: Option<&HashMap<String, String>>,
+) -> String {
+    use flyclip_ext::model::OptionType;
+    let current = stored
+        .and_then(|m| m.get(&def.identifier))
+        .cloned()
+        .or_else(|| def.default_value.clone())
+        .or_else(|| match &def.kind {
+            OptionType::Multiple { values, .. } => values.first().cloned(),
+            OptionType::Boolean => Some("0".to_string()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    current
+}
+/// The flat options map the matcher and the URL tier see: every option of
+/// every enabled extension, stored value or declared default.
+pub fn flatten_options(
+    entries: &[ExtensionEntry],
+    stored: &std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+) -> HashMap<String, String> {
+    let mut flat = HashMap::new();
+    for entry in entries {
+        if !entry.is_enabled() {
+            continue;
+        }
+        let per = stored.get(&entry_id(entry));
+        let Some(extension) = &entry.extension else {
+            continue;
+        };
+        for def in &extension.options {
+            if !matches!(def.kind, flyclip_ext::model::OptionType::Heading) {
+                flat.insert(def.identifier.clone(), option_value(def, per));
+            }
+        }
+    }
+    flat.shrink_to_fit();
+    flat
+}

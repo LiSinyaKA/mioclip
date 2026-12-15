@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "flyclip-native",
+      "version": "0.1.0",
+      "path": "ext/flyclip-native",
+      "module": "flyclip-native"
+    }
+  ]
+}

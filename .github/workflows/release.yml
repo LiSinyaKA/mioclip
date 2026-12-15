@@ -1,106 +1,62 @@
-name: Release
-
+name: Release FlyClip
 on:
   push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Release tag (e.g. v0.1.0)'
-        required: true
-        default: 'v0.1.0'
-
+    tags: ['v*']
 permissions:
   contents: write
-
 jobs:
-  build-and-release:
-    name: Build & Release (Windows x86_64)
+  windows:
     runs-on: windows-latest
-
+    defaults:
+      run:
+        shell: pwsh
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check tag and install NSH
+        run: |
+          $config = Get-Content -Raw nsh.json | ConvertFrom-Json
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -cne "v$($config.version)") { throw 'Tag must match nsh.json' }
+          $env:NSH_VERSION = 'v0.9.0'
+          $env:NSH_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'nsh'
+          $installer = Join-Path $env:RUNNER_TEMP 'install-nsh.ps1'
+          Invoke-WebRequest 'https://github.com/longbridge/nsh/releases/download/v0.9.0/install.ps1' -OutFile $installer
+          & $installer
+          Add-Content $env:GITHUB_PATH "$env:NSH_INSTALL_DIR\bin"
+          choco install innosetup -y --no-progress
+      - run: nsh check
+      - run: nsh test Updater.test.tsx
+      - run: nsh package --target windows -o dist
+      - name: Assemble installer and portable update archive
+        run: |
+          New-Item -ItemType Directory release
+          $config = Get-Content -Raw nsh.json | ConvertFrom-Json
+          $embedded = Get-Content -Raw dist/FlyClip/nsh/assets/nsh-updater.json | ConvertFrom-Json
+          if ($embedded.id -cne $config.id -or $embedded.version -cne $config.version -or $embedded.publicKey -cne $config.updater.publicKey) { throw 'Unexpected updater identity' }
+          Copy-Item dist/FlyClip-setup.exe "release/flyclip-$env:GITHUB_REF_NAME-windows-x86_64-setup.exe"
+          Copy-Item dist/FlyClip.zip "release/flyclip-$env:GITHUB_REF_NAME-windows-x86_64-portable.zip"
+      - name: Sign release manifest
+        env:
+          SIGNING_KEY: ${{ secrets.NSH_UPDATER_PRIVATE_KEY }}
+        run: |
+          if (!$env:SIGNING_KEY) { throw 'Missing NSH_UPDATER_PRIVATE_KEY' }
+          $key = Join-Path $env:RUNNER_TEMP 'flyclip.secret'
+          $archive = "flyclip-$env:GITHUB_REF_NAME-windows-x86_64-portable.zip"
+          try {
+            Set-Content -LiteralPath $key -Value $env:SIGNING_KEY.Trim() -Encoding ascii -NoNewline
+            nsh update-manifest "release/$archive" --entry . --key $key -o release
+            if ($LASTEXITCODE) { throw 'Signing failed' }
+          } finally { Remove-Item -LiteralPath $key -Force -ErrorAction SilentlyContinue }
+          $manifest = Get-Content -Raw release/latest.json | ConvertFrom-Json
+          if ($manifest.platforms.'windows-x86_64'.url -cne $archive) { throw 'Expected a relative archive URL' }
+          Get-FileHash release/*.zip,release/*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } | Set-Content release/SHA256SUMS.txt -Encoding ascii
+      - uses: softprops/action-gh-release@v2
         with:
-          fetch-depth: 0
-
-      - name: Extract version tag
-        id: get_version
-        shell: pwsh
-        run: |
-          $tag = "${{ github.ref_name }}"
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $tag = "${{ inputs.tag }}"
-          }
-          if ($tag -cnotmatch '^v\d+\.\d+\.\d+$') {
-            Write-Error "Invalid version tag: $tag"
-            exit 1
-          }
-          $version = $tag.TrimStart('v')
-          $app = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages | Where-Object name -eq 'flyclip'
-          if ($app.version -ne $version) { throw "Tag and binary version differ: $tag / $($app.version)" }
-          echo "TAG=$tag" >> $env:GITHUB_OUTPUT
-          echo "VERSION=$version" >> $env:GITHUB_OUTPUT
-          Write-Host "Building release for tag: $tag, version: $version"
-
-      - name: Setup Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v1
-
-      - name: Build Release Binary
-        run: cargo build --release --bin flyclip
-
-      - name: Package Portable Zip
-        shell: pwsh
-        run: |
-          $ver = "${{ steps.get_version.outputs.VERSION }}"
-          $portableDir = "flyclip-portable"
-          New-Item -ItemType Directory -Force $portableDir | Out-Null
-          Copy-Item "target/release/flyclip.exe" "$portableDir/flyclip.exe"
-          Copy-Item "assets/flyclip_icon.ico" "$portableDir/flyclip_icon.ico"
-          if (Test-Path "README.md") { Copy-Item "README.md" "$portableDir/README.md" }
-          if (Test-Path "LICENSE") { Copy-Item "LICENSE" "$portableDir/LICENSE" }
-          Set-Content -Path "$portableDir/flyclip.portable" -Value "" -NoNewline
-          Compress-Archive -Path "$portableDir/*" -DestinationPath "flyclip-v${ver}-windows-x86_64-portable.zip"
-          Write-Host "Created portable archive: flyclip-v${ver}-windows-x86_64-portable.zip"
-
-      - name: Install Inno Setup
-        run: choco install innosetup --no-progress
-
-      - name: Build Inno Setup Installer
-        shell: pwsh
-        run: |
-          $ver = "${{ steps.get_version.outputs.VERSION }}"
-          $workspace = (Get-Location).Path
-          & "C:\Program Files (x86)\Inno Setup 6\iscc.exe" /DAppVersion="$ver" /DSourceDir="$workspace\target\release" /O"$workspace" /F"flyclip-v${ver}-windows-x86_64-setup" "installer/windows/flyclip.iss"
-          Write-Host "Created installer: flyclip-v${ver}-windows-x86_64-setup.exe"
-
-      - name: Generate SHA256 Checksums
-        shell: pwsh
-        run: |
-          $files = Get-ChildItem -Path . | Where-Object { $_.Name -match '^flyclip-v.*\.(zip|exe)$' }
-          $hashes = foreach ($f in $files) {
-            $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
-            "$hash  $($f.Name)"
-          }
-          $hashes | Out-File -FilePath "SHA256SUMS.txt" -Encoding ascii
-          Write-Host "Generated SHA256SUMS.txt:"
-          Get-Content "SHA256SUMS.txt"
-
-      - name: Generate update manifest
-        shell: pwsh
-        run: ./scripts/update-manifest.ps1 -Version '${{ steps.get_version.outputs.VERSION }}'
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ steps.get_version.outputs.TAG }}
-          name: FlyClip ${{ steps.get_version.outputs.TAG }}
-          draft: false
-          prerelease: false
+          fail_on_unmatched_files: true
           generate_release_notes: true
           files: |
-            flyclip-v*-windows-x86_64-setup.exe
-            flyclip-v*-windows-x86_64-portable.zip
-            SHA256SUMS.txt
-            latest.json
+            release/*.exe
+            release/*.zip
+            release/latest.json
+            release/latest.json.sig
+            release/SHA256SUMS.txt

@@ -56,10 +56,6 @@ fn main() {
             "flyclip.lower",
             r#"{ "name": "Lowercase", "actions": [{ "title": "Lowercase", "icon": "lower", "command": "lower", "after": "paste-result" }] }"#,
         ),
-        (
-            "flyclip.mail",
-            r#"{ "name": "Send Email", "actions": [{ "title": "Send Email", "icon": "mail", "command": "mail", "requirements": ["email"] }] }"#,
-        ),
     ];
 
     let mut parsed_extensions = Vec::new();

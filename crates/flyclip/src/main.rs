@@ -22,11 +22,11 @@
 
 mod app;
 mod autostart;
-mod capture;
+use flyclip_runtime::capture;
 mod downloader;
 mod icon;
 mod protocol;
-mod settings;
+use flyclip_runtime::settings;
 mod single;
 mod tray;
 pub(crate) mod updater;

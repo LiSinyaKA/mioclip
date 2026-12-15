@@ -1,0 +1,270 @@
+//! Installation is staged outside the extension scan directory until explicit approval.
+use super::MODEL;
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use flyclip_ext::registry;
+use flyclip_runtime::{
+    settings,
+    types::{entry_id, is_builtin, is_separator},
+};
+use semver::Version;
+use serde_json::json;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
+use tempfile::TempDir;
+use url::Url;
+
+const LIMIT: usize = 8 * 1024 * 1024;
+static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
+struct Pending {
+    temp: TempDir,
+    target: PathBuf,
+    id: String,
+    source: Option<String>,
+    old: Option<Option<String>>,
+}
+fn ticket(temp: &TempDir) -> String {
+    temp.path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+fn parse(v: &str) -> Option<Version> {
+    Version::parse(v.trim().trim_start_matches('v')).ok()
+}
+fn compare(old: Option<&str>, new: Option<&str>) -> Result<()> {
+    if let (Some(a), Some(b)) = (old.and_then(parse), new.and_then(parse)) {
+        match b.cmp_precedence(&a) {
+            std::cmp::Ordering::Less => anyhow::bail!("目标版本低于已安装版本 / Older version"),
+            std::cmp::Ordering::Equal => anyhow::bail!("已是当前版本 / Already installed"),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+fn download(source: &str) -> Result<Vec<u8>> {
+    let u = Url::parse(source)?;
+    ensure!(
+        u.scheme() == "https"
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.fragment().is_none(),
+        "请使用 HTTPS 扩展包直链 / HTTPS package URL required"
+    );
+    let mut response = flyclip_exec::http::agent(Duration::from_secs(30), true)
+        .get(u.as_str())
+        .call()
+        .map_err(|_| anyhow::anyhow!("下载失败，请检查链接 / Download failed"))?;
+    Ok(response
+        .body_mut()
+        .with_config()
+        .limit(LIMIT as u64)
+        .read_to_vec()?)
+}
+fn stage(bytes: &[u8], dir: &Path) -> Result<(TempDir, registry::ExtensionEntry)> {
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= LIMIT,
+        "Invalid package size"
+    );
+    let temp = tempfile::Builder::new()
+        .prefix("install-")
+        .tempdir_in(dir)?;
+    let input = temp.path().join("incoming.flyclipextz");
+    fs::write(&input, bytes)?;
+    registry::install_package(&input, temp.path())?;
+    let entry = registry::load_entry(temp.path().join("incoming.flyclipext"));
+    let ext = entry
+        .extension
+        .as_ref()
+        .context("扩展配置无效 / Invalid extension config")?;
+    ensure!(
+        ext.is_supported_on_current_os(),
+        "不支持当前系统 / Unsupported platform"
+    );
+    let compiled = flyclip_ext::compile_extension_in(ext, Some(&entry.path))?;
+    ensure!(
+        !compiled.actions.is_empty(),
+        "没有可用动作 / Empty extension"
+    );
+    Ok((temp, entry))
+}
+pub fn prepare(kind: &str, value: String) -> Result<String> {
+    let source = match kind {
+        "file" | "drop" => None,
+        "url" => Some(value.trim().to_owned()),
+        "update" => Some(
+            MODEL
+                .lock()
+                .unwrap()
+                .prefs
+                .extension_sources
+                .get(&value)
+                .context("Missing source")?
+                .clone(),
+        ),
+        _ => anyhow::bail!("Invalid request"),
+    };
+    let bytes = if let Some(url) = &source {
+        download(url)?
+    } else if kind == "drop" {
+        use std::io::Read;
+        let uri = Url::parse(&value)?;
+        ensure!(
+            uri.scheme() == "file" && uri.host().is_none(),
+            "Choose a local file"
+        );
+        let path = uri
+            .to_file_path()
+            .map_err(|_| anyhow::anyhow!("Invalid file path"))?;
+        let suffix = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        ensure!(
+            matches!(suffix.as_str(), "flyclipextz" | "popclipextz" | "zip") && path.is_file(),
+            "请选择扩展压缩包 / Choose an extension archive"
+        );
+        let mut bytes = Vec::new();
+        fs::File::open(path)?
+            .take(LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        bytes
+    } else {
+        ensure!(value.len() <= LIMIT.div_ceil(3) * 4, "Package too large");
+        STANDARD.decode(&value)?
+    };
+    let root = settings::extensions_dir().context("Missing extension directory")?;
+    fs::create_dir_all(&root)?;
+    let (temp, entry) = stage(&bytes, &root)?;
+    let id = entry_id(&entry);
+    ensure!(!id.trim().is_empty() && !is_separator(&entry), "Invalid ID");
+    ensure!(
+        kind != "update" || id == value,
+        "扩展身份不匹配 / Extension ID mismatch"
+    );
+    let model = MODEL.lock().unwrap();
+    let existing = model.entries.iter().find(|e| entry_id(e) == id);
+    ensure!(
+        !existing.is_some_and(is_builtin),
+        "不能覆盖内置动作 / Reserved ID"
+    );
+    let old = existing.map(|e| e.extension.as_ref().and_then(|x| x.version.clone()));
+    let version = entry.extension.as_ref().and_then(|e| e.version.as_deref());
+    compare(old.as_ref().and_then(|v| v.as_deref()), version)?;
+    let target = existing.map(|e| e.path.clone()).unwrap_or_else(|| {
+        let slug: String = id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || "-_.".contains(c) {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(120)
+            .collect();
+        root.join(format!("pkg-{slug}.flyclipext"))
+    });
+    ensure!(
+        target.parent() == Some(root.as_path()) && (existing.is_some() || !target.exists()),
+        "Package path conflict"
+    );
+    let result=json!({"ticket":ticket(&temp),"id":id,"name":entry.name,"source":source,"version":version,"existing":existing.is_some(),"previous":old,"actions":entry.action_count}).to_string();
+    drop(model);
+    *PENDING.lock().unwrap() = Some(Pending {
+        temp,
+        target,
+        id,
+        source,
+        old,
+    });
+    Ok(result)
+}
+
+pub fn finish(key: &str, confirm: bool) -> Result<()> {
+    let mut pending = PENDING.lock().unwrap();
+    ensure!(
+        pending.as_ref().is_some_and(|p| ticket(&p.temp) == key),
+        "安装请求已失效 / Expired request"
+    );
+    let Pending {
+        temp,
+        target,
+        id,
+        source,
+        old,
+    } = pending.take().unwrap();
+    drop(pending);
+    if !confirm {
+        return Ok(());
+    }
+    let mut model = MODEL.lock().unwrap();
+    let backup = temp.path().join("previous");
+    if old.is_some() {
+        let current = registry::load_entry(target.clone());
+        ensure!(
+            entry_id(&current) == id && current.extension.map(|x| x.version) == old,
+            "Extension changed during confirmation"
+        );
+        fs::rename(&target, &backup)?;
+    } else {
+        ensure!(!target.exists(), "Target already exists");
+    }
+    let new = temp.path().join("incoming.flyclipext");
+    let before = model.prefs.extension_sources.clone();
+    let result = (|| -> Result<()> {
+        fs::rename(&new, &target)?;
+        if let Some(url) = source {
+            model.prefs.extension_sources.insert(id, url);
+        } else {
+            model.prefs.extension_sources.remove(&id);
+        }
+        model
+            .change("refresh", "", true)
+            .map_err(anyhow::Error::msg)
+    })();
+    if let Err(error) = result {
+        model.prefs.extension_sources = before;
+        let rollback = (|| -> Result<()> {
+            if !new.exists() {
+                fs::rename(&target, &new)?;
+            }
+            if backup.exists() {
+                fs::rename(&backup, &target)?;
+            }
+            Ok(())
+        })();
+        if rollback.is_err() {
+            anyhow::bail!("Recovery files: {}", temp.keep().display());
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn version_is_optional_and_comparisons_are_numeric() {
+        assert!(compare(None, None).is_ok());
+        assert!(compare(Some("1.0.0"), None).is_ok());
+        assert!(compare(Some("1.9.0"), Some("v1.10.0")).is_ok());
+        assert!(compare(Some("1.0.0"), Some("1.0.0")).is_err());
+        assert!(compare(Some("2.0.0"), Some("1.0.0")).is_err());
+    }
+    #[test]
+    fn invalid_package_and_insecure_links_fail_before_install() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(stage(b"broken", dir.path()).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert!(download("http://example.org/file.zip").is_err());
+        assert!(download("file:///C:/example.zip").is_err());
+    }
+}

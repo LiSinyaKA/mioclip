@@ -1,0 +1,33 @@
+{
+  "name": "FlyClip",
+  "id": "app.flyclip",
+  "version": "0.1.0",
+  "build": 1,
+  "theme": "theme.json",
+  "icon": "icon.png",
+  "appearance": "system",
+  "singleInstance": true,
+  "dependencies": {
+    "flyclip-native": {
+      "path": "ext/flyclip-native"
+    }
+  },
+  "capabilities": {
+    "windows": {
+      "max": 2,
+      "overlay": true
+    },
+    "application": true,
+    "openUrl": {
+      "schemes": [
+        "https"
+      ]
+    },
+    "picker": true
+  },
+  "updater": {
+    "source": "runtime",
+    "url": "https://github.com/flyclip-app/flyclip/releases/latest/download/latest.json",
+    "publicKey": "uvG/J/Ak1NRs7+kBudwTJ/HI2RAMJ6EQlaJULNgfIBs="
+  }
+}
