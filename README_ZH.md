@@ -1,8 +1,8 @@
 <div align="center">
   <p><img src="icon.png" width="96" alt="MioClip Logo" /></p>
   <h1>MioClip</h1>
-  <p><strong>基于 Rust + NSH 的高性能 Windows 原生划词工具条与效率动作中心</strong></p>
-  <p>原生 Direct2D 渲染 · 后台 0% 空闲 CPU · 极低常驻内存 · 零 Electron 与 WebView 开销</p>
+  <p><strong>对标 macOS PopClip 的 Windows 原生高性能划词工具条与效率动作中心</strong></p>
+  <p>Rust + NSH 原生 Direct2D 渲染 · 兼容 PopClip 扩展生态 · 后台 0% 空闲 CPU · 极低常驻内存</p>
 
   <p>
     <a href="https://github.com/mioclip/mioclip/releases/latest"><img src="https://img.shields.io/github/v/release/mioclip/mioclip?style=flat-square&logo=github&logoColor=white&label=Release&labelColor=18181b&color=007AFF" alt="Latest Release" /></a>
@@ -30,7 +30,7 @@
   </p>
 </div>
 
-`MioClip` 是专为 Windows 打造的高性能原生划词效率工具条（灵感源自 PopClip）：在任意应用程序中选中文本，光标旁即刻浮出轻量工具条，一键完成搜索、翻译、复制、打开链接、格式化或自定义 QuickJS / Shell 工作流。
+`MioClip` 是专为 Windows 打造的高性能原生划词效率工具条（对标 macOS PopClip 并兼容其扩展生态）：在任意应用程序中选中文本，光标旁即刻浮出轻量工具条，一键完成搜索、翻译、复制、打开链接、格式化或自定义 QuickJS / Shell 工作流。
 
 底层全部采用 **纯 Rust** 与 **NSH (`nsh` 0.9.0)** Direct2D 原生渲染打造，彻底摒弃 Electron 与 WebView 运行时。后台托盘静默常驻时可达 **每秒 0 次唤醒**、**0% 空闲 CPU 占用** 与 **极低常驻内存**。
 

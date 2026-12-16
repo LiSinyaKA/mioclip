@@ -1,8 +1,8 @@
 <div align="center">
   <p><img src="icon.png" width="96" alt="MioClip Logo" /></p>
   <h1>MioClip</h1>
-  <p><strong>A High-Performance Native Text Selection Toolbar &amp; Action Bar for Windows</strong></p>
-  <p>Powered by Rust + <a href="https://github.com/longbridge/nsh"><code>NSH</code></a> Direct2D · 0% Idle CPU · Tray Memory · Zero Electron or WebView Overhead</p>
+  <p><strong>The PopClip Experience, Built Natively for Windows — High-Performance Selection Toolbar</strong></p>
+  <p>Powered by Rust + <a href="https://github.com/longbridge/nsh"><code>NSH</code></a> Direct2D · PopClip-Compatible Extensions · 0% Idle CPU · Ultra-Low Tray Memory</p>
 
   <p>
     <a href="https://github.com/mioclip/mioclip/releases/latest"><img src="https://img.shields.io/github/v/release/mioclip/mioclip?style=flat-square&logo=github&logoColor=white&label=Release&labelColor=18181b&color=007AFF" alt="Latest Release" /></a>
@@ -32,7 +32,7 @@
 
 `MioClip` brings the PopClip workflow natively to Windows: select text in any application and a lightweight action bar appears beside your cursor—ready to search, translate, copy, open links, format code, or trigger your own QuickJS / shell scripts.
 
-Built with **pure Rust** and the **NSH (`nsh` 0.9.0)** Direct2D native UI runtime, MioClip eliminates Electron/WebView bloat completely, achieving **0 idle wakeups/sec**, **0% idle CPU**, and **working set** in the background tray.
+Built with **pure Rust** and the **NSH (`nsh` 0.9.0)** Direct2D native UI runtime, MioClip eliminates Electron/WebView bloat completely, achieving **0 idle wakeups/sec**, **0% idle CPU**, and **ultra-low memory footprint** in the background tray.
 
 ---
 
