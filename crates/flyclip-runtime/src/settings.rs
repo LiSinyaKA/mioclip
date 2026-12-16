@@ -96,14 +96,7 @@ impl Default for Settings {
             extension_options: std::collections::HashMap::new(),
             extension_sources: std::collections::HashMap::new(),
             extension_icons: std::collections::HashMap::new(),
-            app_rules: vec![
-                flyclip_core::AppRule::pure_uia("excel.exe"),
-                flyclip_core::AppRule::pure_uia("winword.exe"),
-                flyclip_core::AppRule::pure_uia("powerpnt.exe"),
-                flyclip_core::AppRule::pure_uia("wps.exe"),
-                flyclip_core::AppRule::pure_uia("et.exe"),
-                flyclip_core::AppRule::pure_uia("wpp.exe"),
-            ],
+            app_rules: Vec::new(),
             excluded_urls: Vec::new(),
             theme: 0,
             language: 0,
@@ -593,6 +586,7 @@ mod tests {
     fn absent_keys_keep_their_defaults() {
         let (settings, warnings) = Settings::from_value(&json!({ "version": 1 }));
         assert_eq!(settings, Settings::default());
+        assert!(settings.app_rules.is_empty());
         assert!(warnings.is_empty());
     }
 

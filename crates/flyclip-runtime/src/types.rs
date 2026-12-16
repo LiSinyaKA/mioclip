@@ -26,6 +26,7 @@ pub fn is_builtin(entry: &ExtensionEntry) -> bool {
 
 /// One action on offer, plus where it came from.
 pub struct Offer {
+    pub extension_id: String,
     pub action: CompiledAction,
     pub builtin: bool,
     pub is_separator: bool,
@@ -64,10 +65,43 @@ pub struct Job {
     pub process: String,
     pub can_paste: bool,
     pub can_cut: bool,
+    pub policy: flyclip_core::manifest::ProcessActionPolicy,
 }
 
 impl LiveButton {
     pub fn job(&self, actions: &Arc<Vec<Offer>>, options: &Arc<HashMap<String, String>>) -> Job {
+        self.job_with_action_policy(actions, options, Default::default())
+    }
+
+    pub fn job_with_policy(
+        &self,
+        actions: &Arc<Vec<Offer>>,
+        options: &Arc<HashMap<String, String>>,
+        staged_write_ms: Option<u32>,
+        allow_ctrl_c: bool,
+    ) -> Job {
+        self.job_with_action_policy(
+            actions,
+            options,
+            flyclip_core::manifest::ProcessActionPolicy {
+                staged_write_ms,
+                allow_ctrl_c,
+                copy_shortcut: if allow_ctrl_c {
+                    flyclip_core::manifest::CopyShortcut::CtrlC
+                } else {
+                    flyclip_core::manifest::CopyShortcut::None
+                },
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn job_with_action_policy(
+        &self,
+        actions: &Arc<Vec<Offer>>,
+        options: &Arc<HashMap<String, String>>,
+        policy: flyclip_core::manifest::ProcessActionPolicy,
+    ) -> Job {
         Job {
             actions: Arc::clone(actions),
             options: Arc::clone(options),
@@ -78,6 +112,7 @@ impl LiveButton {
             process: self.process.clone(),
             can_paste: self.can_paste,
             can_cut: self.can_cut,
+            policy,
         }
     }
 }

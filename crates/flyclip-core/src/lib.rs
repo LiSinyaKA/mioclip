@@ -1,3 +1,4 @@
+pub mod manifest;
 pub mod rules;
 pub mod tld;
 pub mod types;
@@ -16,7 +17,9 @@ pub use rules::{
 pub use types::{Anchor, CaptureMethod, Place, Point, PosLevel, Rect, Selection};
 
 #[cfg(windows)]
-pub use capture::{Engine, fetch_deferred_text};
+pub use capture::{
+    Engine, fetch_deferred_text, fetch_deferred_text_with, fetch_deferred_text_with_shortcut,
+};
 #[cfg(windows)]
 pub use hook::MouseHook;
 #[cfg(windows)]

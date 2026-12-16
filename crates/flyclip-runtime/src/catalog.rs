@@ -81,6 +81,7 @@ pub fn compose(
     for entry in entries {
         if is_separator(entry) {
             actions.push(Offer {
+                extension_id: String::new(),
                 action: CompiledAction::separator(),
                 builtin: false,
                 is_separator: true,
@@ -106,6 +107,7 @@ pub fn compose(
                 }
                 let builtin = is_builtin(entry);
                 actions.extend(compiled.actions.into_iter().map(|action| Offer {
+                    extension_id: id.clone(),
                     action,
                     builtin,
                     is_separator: false,
@@ -186,14 +188,21 @@ pub fn builtin_entries() -> Vec<ExtensionEntry> {
 }
 
 pub fn allowed(settings: &Settings, selection: &Selection, is_hotkey: bool) -> bool {
+    let compiled = flyclip_core::manifest::CompiledRules::from_local(
+        &settings.app_rules,
+        &settings.excluded_urls,
+    );
+    allowed_with_rules(&compiled, selection, is_hotkey)
+}
+
+/// Checks selection eligibility against the unified compiled ruleset (manual overrides + subscriptions).
+pub fn allowed_with_rules(
+    rules: &flyclip_core::manifest::CompiledRules,
+    selection: &Selection,
+    is_hotkey: bool,
+) -> bool {
     if !is_hotkey {
-        // 1. Check Application Rules (Disabled mode)
-        // Primary exclusion happens in Engine::capture() on the capture thread.
-        // This UI-side check serves as defense-in-depth against settings sync latency.
-        if !settings.app_rules.is_empty()
-            && flyclip_core::match_app_rule(&selection.process, &settings.app_rules)
-                == Some(flyclip_core::AppCaptureMode::Disabled)
-        {
+        if rules.is_process_disabled(&selection.process) {
             tracing::info!(
                 process = %selection.process,
                 "selection suppressed by disabled app rule"
@@ -201,19 +210,26 @@ pub fn allowed(settings: &Settings, selection: &Selection, is_hotkey: bool) -> b
             return false;
         }
 
-        // 2. Check Excluded Websites / URLs rules (only if user configured excluded urls)
-        if !settings.excluded_urls.is_empty() {
+        let website_patterns = rules.website_patterns();
+        if !website_patterns.is_empty() {
             let hwnd = windows::Win32::Foundation::HWND(selection.hwnd as *mut _);
+            let snap = flyclip_core::win::window_snapshot(hwnd, Some(&selection.process));
+            let adapter_info = rules.browser_adapter_for(&snap);
+            let is_adapter_browser = adapter_info.is_some();
+            let is_browser = is_adapter_browser
+                || flyclip_core::win::is_browser_window(hwnd, &selection.process);
 
-            // 2a. Browser Page Exclusion (via active tab URL & window title)
-            if flyclip_core::win::is_browser_window(hwnd, &selection.process) {
-                let window_title = flyclip_core::win::window_title(hwnd);
+            if is_browser {
+                let (address_bar_ids, title_suffixes) = adapter_info.unwrap_or_default();
+                let window_title = snap
+                    .title
+                    .unwrap_or_else(|| flyclip_core::win::window_title(hwnd));
 
-                // Fast check: see if window title alone matches
-                if flyclip_core::is_browser_page_excluded(
+                if flyclip_core::rules::is_browser_page_excluded_with(
                     None,
                     &window_title,
-                    &settings.excluded_urls,
+                    website_patterns,
+                    &title_suffixes,
                 ) {
                     tracing::info!(
                         title = %window_title,
@@ -222,12 +238,17 @@ pub fn allowed(settings: &Settings, selection: &Selection, is_hotkey: bool) -> b
                     return false;
                 }
 
-                // Otherwise query active browser address bar URL
-                let url = flyclip_core::win::active_browser_url(hwnd, &selection.process);
-                if flyclip_core::is_browser_page_excluded(
+                let url = flyclip_core::win::active_browser_url_with(
+                    hwnd,
+                    &selection.process,
+                    &address_bar_ids,
+                    is_adapter_browser,
+                );
+                if flyclip_core::rules::is_browser_page_excluded_with(
                     url.as_deref(),
                     &window_title,
-                    &settings.excluded_urls,
+                    website_patterns,
+                    &title_suffixes,
                 ) {
                     tracing::info!(
                         url = ?url,

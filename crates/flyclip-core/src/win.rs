@@ -151,88 +151,53 @@ pub fn window_title(hwnd: HWND) -> String {
     }
 }
 
-/// Checks if a window or control is likely editable (supports Paste / Cut).
-pub fn is_window_editable(hwnd: HWND, process: &str) -> bool {
-    let proc_lower = process.to_ascii_lowercase();
-    let stem = proc_lower.strip_suffix(".exe").unwrap_or(&proc_lower);
-
-    // 1. Pure text editors, IDEs and programmer tools where the entire client area is an editable document
-    let is_editor = matches!(
-        stem,
-        // Windows & Classic / Lightweight Text Editors
-        "notepad"
-            | "notepad++"
-            | "notepad--"
-            | "notepad2"
-            | "notepad3"
-            | "notepad4"
-            | "notepadnext"
-            | "emeditor"
-            | "emed64"
-            | "emed32"
-            | "editplus"
-            | "ultraedit"
-            | "uex"
-            | "uex64"
-            | "sublime_text"
-            | "textpad"
-            | "geany"
-            | "kate"
-            | "scite"
-            | "cudatext"
-            | "bowpad"
-            | "hbuilderx"
-            | "hx"
-            // Modern Code Editors & Terminals
-            | "code"
-            | "vscodium"
-            | "cursor"
-            | "windsurf"
-            | "zed"
-            | "neovide"
-            | "gvim"
-            | "nvim"
-            | "emacs"
-            | "windowsterminal"
-            // IDEs (Visual Studio & JetBrains)
-            | "devenv"
-            | "clion"
-            | "clion64"
-            | "idea"
-            | "idea64"
-            | "pycharm"
-            | "pycharm64"
-            | "webstorm"
-            | "webstorm64"
-            | "goland"
-            | "goland64"
-            | "rider"
-            | "rider64"
-            | "rustrover"
-            | "rustrover64"
-            | "datagrip"
-            | "datagrip64"
-            | "rubymine"
-            | "rubymine64"
-            | "studio64"
-            | "fleet"
-    );
-    if is_editor {
-        return true;
+/// Checks if a Win32 control's window class itself represents a non-readonly edit/editor surface.
+pub fn is_win32_edit_class(hwnd: HWND) -> bool {
+    let Some(class_lower) = window_class_name(hwnd) else {
+        return false;
+    };
+    let is_edit_class = match class_lower.as_str() {
+        "edit" => true,
+        s if s.starts_with("richedit") || s.contains("scintilla") || s.contains("editor") => true,
+        _ => false,
+    };
+    if !is_edit_class {
+        return false;
     }
+    let style = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+        )
+    } as u32;
+    const ES_READONLY: u32 = 0x0800;
+    (style & ES_READONLY) == 0
+}
 
-    // Web browsers default to read-only at the top-level window level; fine-grained
-    // in-page input box editability must be determined via UIA element inspection.
-    if is_browser_process(process) {
+/// Checks if a Win32 control is strictly an explicit `Edit` / `RichEdit` input field.
+pub fn is_win32_edit_only(hwnd: HWND) -> bool {
+    let Some(class_lower) = window_class_name(hwnd) else {
+        return false;
+    };
+    if !(class_lower == "edit" || class_lower.starts_with("richedit")) {
+        return false;
+    }
+    let style = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+        )
+    } as u32;
+    const ES_READONLY: u32 = 0x0800;
+    (style & ES_READONLY) == 0
+}
+
+/// Checks if a window or its focused Win32 control is editable via generic Win32 class detection.
+pub fn is_window_editable(hwnd: HWND, _process: &str) -> bool {
+    if hwnd.is_invalid() || hwnd.0.is_null() || is_desktop_or_taskbar_window(hwnd) {
         return false;
     }
 
-    // Desktop, Taskbar and File Managers are shell containers and never editable as a whole window
-    if is_desktop_or_taskbar_window(hwnd) || is_file_manager_process(process) {
-        return false;
-    }
-
-    // Check Win32 focus window class within the window's own GUI thread
     let thread_id =
         unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, None) };
     let mut thread_info = windows::Win32::UI::WindowsAndMessaging::GUITHREADINFO {
@@ -252,34 +217,11 @@ pub fn is_window_editable(hwnd: HWND, process: &str) -> bool {
         hwnd
     };
 
-    if is_desktop_or_taskbar_window(target_hwnd) || is_image_viewer_window(target_hwnd) {
+    if is_desktop_or_taskbar_window(target_hwnd) {
         return false;
     }
 
-    if let Some(class_lower) = get_hwnd_class_name(target_hwnd) {
-        if class_lower == "_wwg" {
-            return true;
-        }
-        let is_edit_class = match class_lower.as_str() {
-            "edit" => true,
-            s if s.starts_with("richedit") || s.contains("scintilla") || s.contains("editor") => {
-                true
-            }
-            _ => false,
-        };
-        if is_edit_class {
-            let style = unsafe {
-                windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(
-                    target_hwnd,
-                    windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
-                )
-            } as u32;
-            const ES_READONLY: u32 = 0x0800;
-            return (style & ES_READONLY) == 0;
-        }
-    }
-
-    false
+    is_win32_edit_class(target_hwnd)
 }
 
 /// Returns the Win32 window handle under a screen point.
@@ -311,7 +253,7 @@ pub fn wake_chromium_uia(hwnd: HWND) {
         return;
     }
 
-    let is_chromium = get_hwnd_class_name(hwnd).is_some_and(|c| c.starts_with("chrome_"));
+    let is_chromium = window_class_name(hwnd).is_some_and(|c| c.starts_with("chrome_"));
     if !is_chromium {
         return;
     }
@@ -329,99 +271,33 @@ pub fn wake_chromium_uia(hwnd: HWND) {
     };
 }
 
-fn is_image_viewer_class_name(class_lower: &str) -> bool {
-    matches!(
-        class_lower,
-        "imagepreviewwnd"
-            | "wechatimagepreviewwnd"
-            | "mmui::imagepreviewwindow"
-            | "photo_lightweight_viewer"
-            | "photos_photoviewer"
-            | "qimageview"
-            | "imagepreview"
-    )
-}
-
-fn is_image_viewer_title(title: &str) -> bool {
-    let t = title.trim();
-    if t.is_empty() {
-        return false;
-    }
-    let lower = t.to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "图片查看器"
-            | "图片预览"
-            | "查看图片"
-            | "图片查看"
-            | "媒体查看器"
-            | "image viewer"
-            | "image preview"
-            | "media viewer"
-            | "photo viewer"
-    )
-}
-
-/// Checks whether the process is a dedicated standalone image viewer application.
-pub fn is_image_viewer_process(process: &str) -> bool {
-    let p = process.to_ascii_lowercase();
-    let stem = p.strip_suffix(".exe").unwrap_or(&p);
-    matches!(
-        stem,
-        "microsoft.photos"
-            | "photos"
-            | "honeyview"
-            | "imageglass"
-            | "irfanview"
-            | "i_view64"
-            | "i_view32"
-            | "xnview"
-            | "xnviewmp"
-            | "fsviewer"
-            | "nomacs"
-            | "jpegview"
-            | "qview"
-            | "massigra"
-    )
-}
-
-/// Checks if an HWND belongs to a dedicated image/media preview window
-/// (e.g. Feishu's "图片查看器", WeChat's `ImagePreviewWnd`, Windows Photo Viewer).
-pub fn is_image_viewer_window(hwnd: HWND) -> bool {
-    if hwnd.is_invalid() || hwnd.0.is_null() {
-        return false;
-    }
-    if let Some(c) = get_hwnd_class_name(hwnd)
-        && is_image_viewer_class_name(&c)
-    {
-        return true;
-    }
-    let root = unsafe {
-        windows::Win32::UI::WindowsAndMessaging::GetAncestor(
-            hwnd,
-            windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
-        )
-    };
-    if !root.is_invalid()
-        && !root.0.is_null()
-        && root != hwnd
-        && let Some(root_class) = get_hwnd_class_name(root)
-        && is_image_viewer_class_name(&root_class)
-    {
-        return true;
-    }
-    if let Some(proc) = process_name(hwnd)
-        && is_image_viewer_process(&proc)
-    {
-        return true;
-    }
-    let title = window_title(hwnd);
-    is_image_viewer_title(&title)
-}
-
 /// Converts a raw isize pointer handle to a Win32 HWND.
 pub fn to_hwnd(raw: isize) -> HWND {
     windows::Win32::Foundation::HWND(raw as *mut _)
+}
+
+/// Checks whether two HWNDs are equal or share the same `GA_ROOT` top-level window.
+pub fn same_root_window(a: HWND, b: HWND) -> bool {
+    if a.is_invalid() || b.is_invalid() || a.0.is_null() || b.0.is_null() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    let root_of = |h: HWND| {
+        let r = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+                h,
+                windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
+            )
+        };
+        if r.is_invalid() || r.0.is_null() {
+            h
+        } else {
+            r
+        }
+    };
+    root_of(a) == root_of(b)
 }
 
 static IBEAM_CURSOR: std::sync::LazyLock<isize> = std::sync::LazyLock::new(|| unsafe {
@@ -433,45 +309,150 @@ static IBEAM_CURSOR: std::sync::LazyLock<isize> = std::sync::LazyLock::new(|| un
     .unwrap_or(0)
 });
 
+static ARROW_CURSOR: std::sync::LazyLock<isize> = std::sync::LazyLock::new(|| unsafe {
+    windows::Win32::UI::WindowsAndMessaging::LoadCursorW(
+        None,
+        windows::Win32::UI::WindowsAndMessaging::IDC_ARROW,
+    )
+    .map(|c| c.0 as isize)
+    .unwrap_or(0)
+});
+
+static STANDARD_NON_TEXT_CURSORS: std::sync::LazyLock<[isize; 10]> =
+    std::sync::LazyLock::new(|| {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let load = |id| {
+            unsafe { LoadCursorW(None, id) }
+                .map(|c| c.0 as isize)
+                .unwrap_or(0)
+        };
+        [
+            load(IDC_ARROW),
+            load(IDC_HAND),
+            load(IDC_WAIT),
+            load(IDC_APPSTARTING),
+            load(IDC_NO),
+            load(IDC_SIZEALL),
+            load(IDC_SIZENS),
+            load(IDC_SIZEWE),
+            load(IDC_SIZENWSE),
+            load(IDC_SIZENESW),
+        ]
+    });
+
 /// Checks if the cursor handle matches the Windows standard I-beam (text edit) cursor.
 pub fn is_cursor_ibeam(cursor: isize) -> bool {
     cursor != 0 && cursor == *IBEAM_CURSOR
 }
 
+/// Checks if the cursor handle matches the Windows standard arrow cursor.
+pub fn is_cursor_arrow(cursor: isize) -> bool {
+    cursor != 0 && cursor == *ARROW_CURSOR
+}
+
+/// Returns true for standard non-text system cursors (`0`, arrow, hand, wait, resize).
+pub fn is_standard_non_text_cursor(cursor: isize) -> bool {
+    cursor == 0 || STANDARD_NON_TEXT_CURSORS.contains(&cursor)
+}
+
+/// Checks whether a cursor handle matches any cursor kind declared in an `adapter` rule.
+pub fn cursor_matches(cursor: isize, allowed: &[crate::manifest::CursorKind]) -> bool {
+    use crate::manifest::CursorKind;
+    allowed.iter().any(|kind| match kind {
+        CursorKind::Hidden => cursor == 0,
+        CursorKind::Ibeam => is_cursor_ibeam(cursor),
+        CursorKind::Arrow => is_cursor_arrow(cursor),
+        CursorKind::Custom => !is_standard_non_text_cursor(cursor) && !is_cursor_ibeam(cursor),
+        CursorKind::Unknown => false,
+    })
+}
+
+/// Checks via `WM_NCHITTEST` whether `point` lies inside `hwnd`'s `HTCLIENT` area.
+pub fn is_client_point(hwnd: HWND, point: crate::types::Point) -> bool {
+    if hwnd.is_invalid() || hwnd.0.is_null() {
+        return false;
+    }
+    let lparam =
+        (((point.y as i16 as u16 as usize) << 16) | (point.x as i16 as u16 as usize)) as isize;
+    let mut hit = 0usize;
+    let ok = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::SendMessageTimeoutW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::WM_NCHITTEST,
+            windows::Win32::Foundation::WPARAM(0),
+            windows::Win32::Foundation::LPARAM(lparam),
+            windows::Win32::UI::WindowsAndMessaging::SMTO_ABORTIFHUNG,
+            30,
+            Some(&mut hit),
+        )
+    };
+    ok.0 != 0 && hit == windows::Win32::UI::WindowsAndMessaging::HTCLIENT as usize
+}
+
+/// Checks whether screen `point` falls inside `hwnd`'s root client area after applying logical 96-DPI `insets`.
+pub fn is_point_inside_client_insets(
+    hwnd: HWND,
+    point: crate::types::Point,
+    insets: crate::manifest::WindowInsets,
+) -> bool {
+    if insets.is_zero() || hwnd.is_invalid() || hwnd.0.is_null() {
+        return true;
+    }
+    let root = unsafe {
+        let r = windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
+        );
+        if r.is_invalid() || r.0.is_null() {
+            hwnd
+        } else {
+            r
+        }
+    };
+    let mut client = windows::Win32::Foundation::RECT::default();
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetClientRect(root, &mut client) }.is_err()
+    {
+        return true;
+    }
+    let mut origin = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+    if !unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(root, &mut origin) }.as_bool() {
+        return true;
+    }
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(root) };
+    let dpi = if dpi == 0 { 96 } else { dpi as i32 };
+    let scale = |logical: i32| -> i32 {
+        if logical <= 0 {
+            0
+        } else {
+            (logical.saturating_mul(dpi) + 48) / 96
+        }
+    };
+    let left = origin.x + client.left + scale(insets.left);
+    let top = origin.y + client.top + scale(insets.top);
+    let right = origin.x + client.right - scale(insets.right);
+    let bottom = origin.y + client.bottom - scale(insets.bottom);
+    if left >= right || top >= bottom {
+        return true;
+    }
+    point.x >= left && point.x < right && point.y >= top && point.y < bottom
+}
+
 /// Checks if the Win32 window at a specific screen point is an editable control.
-pub fn is_point_window_editable(point: crate::types::Point, process: &str) -> bool {
+pub fn is_point_window_editable(point: crate::types::Point, _process: &str) -> bool {
     let pt = windows::Win32::Foundation::POINT {
         x: point.x,
         y: point.y,
     };
     let child_hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(pt) };
-    if child_hwnd.is_invalid() || child_hwnd.0.is_null() {
+    if child_hwnd.is_invalid() || child_hwnd.0.is_null() || is_desktop_or_taskbar_window(child_hwnd)
+    {
         return false;
     }
-    if is_desktop_or_taskbar_window(child_hwnd) {
-        return false;
-    }
-    let child_process = process_name(child_hwnd).unwrap_or_else(|| process.to_string());
-    if is_file_manager_process(&child_process) {
-        // In file managers, only explicit Edit controls (e.g. rename box or address bar) are editable
-        if let Some(class_lower) = get_hwnd_class_name(child_hwnd)
-            && (class_lower == "edit" || class_lower.starts_with("richedit"))
-        {
-            let style = unsafe {
-                windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(
-                    child_hwnd,
-                    windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
-                )
-            } as u32;
-            const ES_READONLY: u32 = 0x0800;
-            return (style & ES_READONLY) == 0;
-        }
-        return false;
-    }
-    is_window_editable(child_hwnd, &child_process)
+    is_win32_edit_class(child_hwnd) || is_window_editable(child_hwnd, "")
 }
 
-fn get_hwnd_class_name(hwnd: HWND) -> Option<String> {
+/// Returns the lowercased Win32 class name of `hwnd`, if available.
+pub fn window_class_name(hwnd: HWND) -> Option<String> {
     if hwnd.is_invalid() || hwnd.0.is_null() {
         return None;
     }
@@ -482,6 +463,49 @@ fn get_hwnd_class_name(hwnd: HWND) -> Option<String> {
         Some(String::from_utf16_lossy(&class_buf[..len as usize]).to_ascii_lowercase())
     } else {
         None
+    }
+}
+
+/// Returns the lowercased Win32 class name of `hwnd`'s `GA_ROOT` ancestor.
+pub fn root_window_class_name(hwnd: HWND) -> Option<String> {
+    if hwnd.is_invalid() || hwnd.0.is_null() {
+        return None;
+    }
+    let root = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
+        )
+    };
+    if root.is_invalid() || root.0.is_null() {
+        return None;
+    }
+    window_class_name(root)
+}
+
+/// Builds a [`crate::manifest::WindowSnapshot`] for matching declarative rules against `hwnd`.
+pub fn window_snapshot(hwnd: HWND, known_process: Option<&str>) -> crate::manifest::WindowSnapshot {
+    if hwnd.is_invalid() || hwnd.0.is_null() {
+        return crate::manifest::WindowSnapshot {
+            process: known_process.unwrap_or_default().to_string(),
+            ..Default::default()
+        };
+    }
+    let process = known_process
+        .map(ToString::to_string)
+        .or_else(|| process_name(hwnd))
+        .unwrap_or_default();
+    let class_name = window_class_name(hwnd);
+    let root_class_name = root_window_class_name(hwnd);
+    let title = {
+        let t = window_title(hwnd);
+        (!t.is_empty()).then_some(t)
+    };
+    crate::manifest::WindowSnapshot {
+        process,
+        class_name,
+        root_class_name,
+        title,
     }
 }
 
@@ -497,50 +521,15 @@ pub fn is_desktop_or_taskbar_window(hwnd: HWND) -> bool {
     if hwnd.is_invalid() || hwnd.0.is_null() {
         return false;
     }
-    if let Some(c) = get_hwnd_class_name(hwnd)
+    if let Some(c) = window_class_name(hwnd)
         && is_desktop_or_taskbar_root_class(&c)
     {
         return true;
     }
-    let root = unsafe {
-        windows::Win32::UI::WindowsAndMessaging::GetAncestor(
-            hwnd,
-            windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
-        )
-    };
-    if !root.is_invalid()
-        && !root.0.is_null()
-        && root != hwnd
-        && let Some(root_class) = get_hwnd_class_name(root)
+    if let Some(root_class) = root_window_class_name(hwnd)
         && is_desktop_or_taskbar_root_class(&root_class)
     {
         return true;
-    }
-    false
-}
-
-/// Checks if an HWND belongs to a recognized file manager (Explorer, Total Commander, etc.).
-pub fn is_file_manager_window(hwnd: HWND) -> bool {
-    if hwnd.is_invalid() || hwnd.0.is_null() {
-        return false;
-    }
-    if let Some(proc) = process_name(hwnd)
-        && is_file_manager_process(&proc)
-    {
-        return true;
-    }
-    let root = unsafe {
-        windows::Win32::UI::WindowsAndMessaging::GetAncestor(
-            hwnd,
-            windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
-        )
-    };
-    if !root.is_invalid()
-        && !root.0.is_null()
-        && root != hwnd
-        && let Some(proc) = process_name(root)
-    {
-        return is_file_manager_process(&proc);
     }
     false
 }
@@ -719,83 +708,16 @@ pub fn enumerate_running_gui_apps(include_all: bool) -> Vec<RunningApp> {
     list
 }
 
-/// Whether the process is a recognized web browser.
-pub fn is_browser_process(process: &str) -> bool {
-    let p = process.to_ascii_lowercase();
+/// Checks whether `hwnd` / `process_name` looks like a web browser via generic engine classes or suffix.
+pub fn is_browser_window(hwnd: HWND, process_name: &str) -> bool {
+    let p = process_name.to_ascii_lowercase();
     let stem = p.strip_suffix(".exe").unwrap_or(&p);
-    matches!(
-        stem,
-        "chrome"
-            | "msedge"
-            | "brave"
-            | "firefox"
-            | "arc"
-            | "vivaldi"
-            | "opera"
-            | "operagx"
-            | "zen"
-            | "waterfox"
-            | "librewolf"
-            | "floorp"
-            | "tor"
-            | "icecat"
-            | "palemoon"
-            | "mullvadbrowser"
-            | "chromium"
-            | "thorium"
-            | "360se"
-            | "360chrome"
-            | "360chrome_x64"
-            | "qqbrowser"
-            | "sogouexplorer"
-            | "2345explorer"
-            | "maxthon"
-            | "centbrowser"
-            | "yandex"
-            | "whale"
-            | "coccoc"
-            | "catsxp"
-            | "slimjet"
-            | "quark"
-            | "ucbrowser"
-            | "duckduckgo"
-            | "sidekick"
-            | "googlechrome"
-            | "google-chrome"
-            | "iexplore"
-    ) || stem.ends_with("browser")
-}
-
-/// Checks if a window belongs to a web browser by process name.
-pub fn is_browser_window(_hwnd: HWND, process_name: &str) -> bool {
-    is_browser_process(process_name)
-}
-
-/// Whether the process is a recognized file manager / shell process where dragging items represents file operations rather than text selection.
-pub fn is_file_manager_process(process: &str) -> bool {
-    let p = process.to_ascii_lowercase();
-    let stem = p.strip_suffix(".exe").unwrap_or(&p);
-    matches!(
-        stem,
-        "explorer"
-            | "totalcmd"
-            | "totalcmd64"
-            | "dopus"
-            | "directoryopus"
-            | "onecommander"
-            | "files"
-            | "xyplorer"
-            | "q-dir"
-            | "tablacus"
-            | "freecommander"
-            | "clover"
-            | "xplorer2"
-            | "xplorer2_64"
-            | "xplorer2_uc"
-            | "doublecmd"
-            | "speedcommander"
-            | "altap"
-    )
+    if stem.ends_with("browser") {
+        return true;
+    }
+    let check_class = |c: &str| c.starts_with("chrome_widgetwin_") || c == "mozillawindowclass";
+    window_class_name(hwnd).is_some_and(|c| check_class(&c))
+        || root_window_class_name(hwnd).is_some_and(|c| check_class(&c))
 }
 
 const BROWSER_URL_CACHE_MAX_SIZE: usize = 16;
@@ -810,9 +732,19 @@ struct BrowserUrlCacheEntry {
 static BROWSER_URL_CACHE: LazyLock<Mutex<HashMap<isize, BrowserUrlCacheEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Tries to read the active address bar URL from a browser window via UI Automation (with smart title + TTL caching).
-#[allow(clippy::collapsible_if)]
+/// Tries to read the active address bar URL from a browser window via UI Automation.
 pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
+    active_browser_url_with(hwnd, process_name, &[], false)
+}
+
+/// Queries the active browser URL, using optional rule-supplied `address_bar_ids`.
+#[allow(clippy::collapsible_if)]
+pub fn active_browser_url_with(
+    hwnd: HWND,
+    process_name: &str,
+    address_bar_ids: &[String],
+    skip_browser_gate: bool,
+) -> Option<String> {
     let root_hwnd = unsafe {
         let ancestor = windows::Win32::UI::WindowsAndMessaging::GetAncestor(
             hwnd,
@@ -821,7 +753,7 @@ pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
         if ancestor.0.is_null() { hwnd } else { ancestor }
     };
 
-    if !is_browser_window(root_hwnd, process_name) {
+    if !skip_browser_gate && !is_browser_window(root_hwnd, process_name) {
         return None;
     }
 
@@ -842,7 +774,7 @@ pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
     }
 
     // 2. Query via UIA
-    let url = active_browser_url_uncached(root_hwnd, process_name);
+    let url = active_browser_url_uncached(root_hwnd, address_bar_ids);
 
     // 3. Store in cache (guarded against concurrent older writes) & keep bounded to MAX_SIZE
     {
@@ -883,7 +815,7 @@ pub fn active_browser_url(hwnd: HWND, process_name: &str) -> Option<String> {
 /// 3. FastPath 1: Uses targeted browser AutomationIds (`addressEditBox`, `urlbar-input`, `view_1020`).
 /// 4. FastPath 2: Uses standard localized name lookups (e.g. "Address and search bar", "地址和搜索栏").
 /// 5. Path 3: Checks the currently focused element.
-fn active_browser_url_uncached(root_hwnd: HWND, process_name: &str) -> Option<String> {
+fn active_browser_url_uncached(root_hwnd: HWND, address_bar_ids: &[String]) -> Option<String> {
     // Wake up Chromium accessibility provider if dormant
     use windows::core::Interface;
     let mut _acc: Option<windows::Win32::UI::Accessibility::IAccessible> = None;
@@ -1043,9 +975,6 @@ fn active_browser_url_uncached(root_hwnd: HWND, process_name: &str) -> Option<St
         None
     }
 
-    let p = process_name.to_ascii_lowercase();
-    let stem = p.strip_suffix(".exe").unwrap_or(&p);
-
     // Fast path 0: Search within Top-Level ToolBar / Controls (Bypasses the entire Web Document DOM in < 1ms!)
     if let Ok(tb_cond) = uia.create_property_condition(
         uiautomation::types::UIProperty::ControlType,
@@ -1091,16 +1020,15 @@ fn active_browser_url_uncached(root_hwnd: HWND, process_name: &str) -> Option<St
         }
     }
 
-    // Fast path 1: Process-specific targeted Address Bar AutomationIds
-    let targeted_ids: &[&str] = match stem {
-        "msedge" => &["addressEditBox"],
-        s if s.contains("firefox") || matches!(s, "zen" | "waterfox" | "librewolf" | "floorp") => {
-            &["urlbar-input"]
-        }
-        _ => &["view_1020", "addressEditBox", "urlbar-input"],
+    // Fast path 1: Rule-supplied or generic Address Bar AutomationIds
+    const DEFAULT_ADDRESS_BAR_IDS: &[&str] = &["view_1020", "addressEditBox", "urlbar-input"];
+    let targeted_ids: Vec<&str> = if address_bar_ids.is_empty() {
+        DEFAULT_ADDRESS_BAR_IDS.to_vec()
+    } else {
+        address_bar_ids.iter().map(String::as_str).collect()
     };
 
-    for &auto_id in targeted_ids {
+    for auto_id in targeted_ids {
         if let Ok(cond) = uia.create_property_condition(
             uiautomation::types::UIProperty::AutomationId,
             auto_id.into(),
@@ -1160,11 +1088,13 @@ mod tests {
     fn test_desktop_invalid_window_check() {
         let invalid = HWND::default();
         assert!(!is_desktop_or_taskbar_window(invalid));
-        assert!(!is_file_manager_window(invalid));
-        assert!(!is_window_editable(invalid, "explorer.exe"));
+        assert!(!is_win32_edit_only(invalid));
+        assert!(!is_win32_edit_class(invalid));
+        assert!(!same_root_window(invalid, invalid));
+        assert!(!is_window_editable(invalid, ""));
         assert!(!is_point_window_editable(
             crate::types::Point::new(-99999, -99999),
-            "explorer.exe"
+            ""
         ));
     }
 
@@ -1180,40 +1110,30 @@ mod tests {
     }
 
     #[test]
-    fn test_file_manager_and_desktop_not_editable() {
-        let invalid = HWND::default();
-        assert!(!is_window_editable(invalid, "explorer.exe"));
-        assert!(!is_window_editable(invalid, "totalcmd64.exe"));
-        assert!(!is_window_editable(invalid, "dopus.exe"));
-    }
+    fn test_cursor_matches_and_client_point() {
+        use crate::manifest::CursorKind;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEWE, LoadCursorW,
+        };
+        let load = |id| unsafe { LoadCursorW(None, id) }.unwrap().0 as isize;
+        let ibeam = load(IDC_IBEAM);
+        let arrow = load(IDC_ARROW);
+        let hand = load(IDC_HAND);
+        let sizewe = load(IDC_SIZEWE);
+        let allowed = [CursorKind::Ibeam, CursorKind::Arrow, CursorKind::Hidden];
 
-    #[test]
-    fn test_file_manager_process_check() {
-        assert!(is_file_manager_process("explorer.exe"));
-        assert!(is_file_manager_process("EXPLORER.EXE"));
-        assert!(is_file_manager_process("totalcmd64.exe"));
-        assert!(is_file_manager_process("dopus.exe"));
-        assert!(is_file_manager_process("clover.exe"));
-        assert!(is_file_manager_process("xplorer2_64.exe"));
-        assert!(is_file_manager_process("doublecmd.exe"));
-        assert!(!is_file_manager_process("notepad.exe"));
-        assert!(!is_file_manager_process("chrome.exe"));
-    }
-
-    #[test]
-    fn test_image_viewer_detection() {
-        let invalid = HWND::default();
-        assert!(!is_image_viewer_window(invalid));
-        assert!(is_image_viewer_class_name("imagepreviewwnd"));
-        assert!(is_image_viewer_class_name("photo_lightweight_viewer"));
-        assert!(!is_image_viewer_class_name("chrome_widgetwin_1"));
-        assert!(is_image_viewer_title("图片查看器"));
-        assert!(is_image_viewer_title("Image Viewer"));
-        assert!(is_image_viewer_title("查看图片"));
-        assert!(!is_image_viewer_title("飞书"));
-        assert!(!is_image_viewer_title("图片查看器.md - Visual Studio Code"));
-        assert!(is_image_viewer_process("Honeyview.exe"));
-        assert!(is_image_viewer_process("ImageGlass.exe"));
-        assert!(!is_image_viewer_process("feishu.exe"));
+        assert!(cursor_matches(0, &allowed));
+        assert!(cursor_matches(ibeam, &allowed));
+        assert!(cursor_matches(arrow, &allowed));
+        assert!(!cursor_matches(hand, &allowed));
+        assert!(!cursor_matches(sizewe, &allowed));
+        assert!(!cursor_matches(0, &[CursorKind::Ibeam]));
+        assert!(cursor_matches(999999, &[CursorKind::Custom]));
+        assert!(!cursor_matches(ibeam, &[CursorKind::Custom]));
+        assert!(!cursor_matches(arrow, &[CursorKind::Custom]));
+        assert!(!is_client_point(
+            HWND::default(),
+            crate::types::Point::new(0, 0)
+        ));
     }
 }

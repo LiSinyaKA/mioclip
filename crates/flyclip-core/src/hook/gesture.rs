@@ -53,7 +53,7 @@ pub struct RawMouseEvent {
     /// `CURSORINFO.hCursor`. Only sampled on left button down/up; the clipboard
     /// tier uses it to tell an I-beam (text) from an arrow (not text).
     pub cursor: isize,
-    /// `GetClipboardSequenceNumber()`, only sampled on left button down.
+    /// `GetClipboardSequenceNumber()`, sampled before the target receives left button up.
     pub clipboard_sequence: u32,
 }
 
@@ -92,8 +92,8 @@ pub struct Trigger {
     /// Cursor shape at press and release, for the clipboard tier's gating.
     pub down_cursor: isize,
     pub up_cursor: isize,
-    /// Clipboard sequence at press, to detect the user copying something
-    /// themselves mid-gesture.
+    /// Release timestamp and clipboard sequence before the application handles it.
+    pub release_ms: u32,
     pub clipboard_sequence: u32,
 }
 
@@ -122,7 +122,6 @@ pub struct GestureDetector {
     last_click_was_quick: bool,
 
     down_cursor: isize,
-    clipboard_sequence: u32,
 
     /// Long-press tracking. The button is down between `LeftDown` and `LeftUp`.
     button_down: bool,
@@ -149,7 +148,6 @@ impl GestureDetector {
             last_window_rect: Rect::default(),
             last_click_was_quick: false,
             down_cursor: 0,
-            clipboard_sequence: 0,
             button_down: false,
             hold_fired: false,
             hold_travel_sq: 0,
@@ -164,7 +162,6 @@ impl GestureDetector {
                 self.last_hwnd = ev.hwnd;
                 self.last_window_rect = ev.window_rect;
                 self.down_cursor = ev.cursor;
-                self.clipboard_sequence = ev.clipboard_sequence;
                 self.button_down = true;
                 self.hold_fired = false;
                 self.hold_travel_sq = 0;
@@ -234,7 +231,8 @@ impl GestureDetector {
             hwnd: self.last_hwnd,
             down_cursor: self.down_cursor,
             up_cursor: self.down_cursor,
-            clipboard_sequence: self.clipboard_sequence,
+            release_ms: 0,
+            clipboard_sequence: 0,
         }))
     }
 
@@ -336,7 +334,8 @@ impl GestureDetector {
             hwnd: ev.hwnd,
             down_cursor: self.down_cursor,
             up_cursor: ev.cursor,
-            clipboard_sequence: self.clipboard_sequence,
+            release_ms: ev.time_ms,
+            clipboard_sequence: ev.clipboard_sequence,
         }
     }
 }
@@ -746,10 +745,12 @@ mod tests {
         down.clipboard_sequence = 42;
         let mut up = ev(MouseEventKind::LeftUp, 200, 100, 1200);
         up.cursor = 0xCAFE;
+        up.clipboard_sequence = 43;
 
         let t = click(&mut d, down, up).unwrap();
         assert_eq!(t.down_cursor, 0xBEEF);
         assert_eq!(t.up_cursor, 0xCAFE);
-        assert_eq!(t.clipboard_sequence, 42);
+        assert_eq!(t.clipboard_sequence, 43);
+        assert_eq!(t.release_ms, 1200);
     }
 }

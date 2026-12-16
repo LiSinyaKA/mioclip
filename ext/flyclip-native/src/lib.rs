@@ -1,12 +1,16 @@
 //! The NSH adapter keeps selection text and execution in the shared Rust runtime.
 mod extensions;
 mod install;
-use flyclip_core::{AppCaptureMode, AppRule, Place, win};
+mod protocol;
+mod stats;
+mod sub_bridge;
+use flyclip_core::{AppCaptureMode, AppRule, Place, manifest::CompiledRules, win};
 use flyclip_runtime::{
     action_runner,
     capture::{self, Message, Shared},
     catalog,
     settings::{self, Settings},
+    subscriptions::SubscriptionManager,
     types::*,
 };
 use nsh_core::prelude::*;
@@ -30,7 +34,10 @@ pub struct Toolbar;
 
 struct Model {
     prefs: Settings,
+    subs: SubscriptionManager,
+    compiled_rules: Arc<CompiledRules>,
     shared: Arc<Shared>,
+    stats: stats::UsageStats,
     entries: Vec<flyclip_ext::registry::ExtensionEntry>,
     actions: Arc<Vec<Offer>>,
     options: Arc<HashMap<String, String>>,
@@ -42,9 +49,12 @@ struct Model {
 }
 
 static MODEL: LazyLock<Mutex<Model>> = LazyLock::new(|| {
+    protocol::register_if_packaged();
     let mut prefs = settings::config_path()
         .map(|path| Settings::load(&path).0)
         .unwrap_or_default();
+    let subs = SubscriptionManager::load();
+    let compiled_rules = Arc::new(subs.compile(&prefs));
     let shared = Shared::new(
         prefs.auto_trigger,
         prefs.clipboard_fallback,
@@ -52,15 +62,24 @@ static MODEL: LazyLock<Mutex<Model>> = LazyLock::new(|| {
         prefs.hold_trigger_ms,
         prefs.app_rules.clone(),
     );
+    shared.update_compiled_rules(Arc::clone(&compiled_rules));
     let (entries, actions) = catalog::load_all(&prefs);
     let options = catalog::flatten_options(&entries, &prefs.extension_options);
-    let started = prefs.auto_trigger && capture::spawn(shared.clone(), deliver).is_ok();
-    if !started {
+    let want_hook = prefs.auto_trigger || prefs.hold_trigger;
+    let started = want_hook && capture::spawn(shared.clone(), deliver).is_ok();
+    if want_hook && !started {
         prefs.auto_trigger = false;
+        prefs.hold_trigger = false;
+        shared.auto_trigger.store(false, Ordering::Release);
+        shared.hold_trigger.store(false, Ordering::Release);
     }
+    let stats = stats::UsageStats::load();
     Mutex::new(Model {
         prefs,
+        subs,
+        compiled_rules,
         shared,
+        stats,
         entries,
         actions: Arc::new(actions),
         options: Arc::new(options),
@@ -72,13 +91,23 @@ static MODEL: LazyLock<Mutex<Model>> = LazyLock::new(|| {
     })
 });
 impl Model {
+    fn is_english(&self) -> bool {
+        self.prefs.language == 2 || (self.prefs.language == 0 && !flyclip_core::system_is_chinese())
+    }
+
+    fn refresh_rules(&mut self) {
+        let compiled = Arc::new(self.subs.compile(&self.prefs));
+        self.compiled_rules = Arc::clone(&compiled);
+        self.shared.update_compiled_rules(compiled);
+    }
+
     fn dismiss(&mut self) {
         self.buttons.clear();
         self.source = 0;
         self.event = "hide".into();
         self.shared.set_bar_hwnd(0);
     }
-    fn snapshot(&self) -> String {
+    fn snapshot(&mut self) -> String {
         let entries: Vec<_> = self
             .entries
             .iter()
@@ -90,18 +119,35 @@ impl Model {
             .iter()
             .map(|r| json!({"pattern":r.pattern,"mode":r.mode.as_str()}))
             .collect();
+        let subscriptions = self.subs.describe_all(self.is_english());
+        let mut preview = Vec::new();
+        let mut separator = false;
+        for offer in self.actions.iter() {
+            if offer.is_separator {
+                separator = !preview.is_empty();
+                continue;
+            }
+            preview.push(offer_label(offer, separator));
+            separator = false;
+        }
+        let today_stats = self.stats.today_summary(stats::LocalNow::now());
         json!({"language":self.prefs.language,"appearance":self.prefs.theme,"offset":self.prefs.bar_offset,"hotkey":self.prefs.hotkey,
         "updatePriority":self.prefs.extra.get("update priority").and_then(|v|v.as_str()).filter(|s|*s=="official").unwrap_or("mirror"),
         "shortcutEnabled":self.prefs.extra.get("shortcut enabled").and_then(|v|v.as_bool()).unwrap_or(false),
         "accent":self.prefs.extra.get("accent").and_then(|v|v.as_str()).unwrap_or("blue"),
         "material":self.prefs.extra.get("window material").and_then(|v|v.as_str()).unwrap_or("window"),
-        "auto":self.prefs.auto_trigger,"hold":self.prefs.hold_trigger,"fallback":self.prefs.clipboard_fallback,"delay":self.prefs.hold_trigger_ms,"extensions":entries,"apps":rules,"sites":self.prefs.excluded_urls}).to_string()
+        "silentStart":self.prefs.extra.get("silent start").and_then(|v|v.as_bool()).unwrap_or(false),
+        "auto":self.prefs.auto_trigger,"hold":self.prefs.hold_trigger,"fallback":self.prefs.clipboard_fallback,"delay":self.prefs.hold_trigger_ms,"extensions":entries,"preview":preview,"apps":rules,"sites":self.prefs.excluded_urls,"subscriptions":subscriptions,"activeRuleCount":self.compiled_rules.active_rule_count(),
+        "todayStats":today_stats}).to_string()
     }
     fn change(&mut self, key: &str, value: &str, enabled: bool) -> Result<(), String> {
         let mut next = self.prefs.clone();
         let value = value.trim();
         match key {
             "refresh" => {}
+            "silentStart" => {
+                next.extra.insert("silent start".into(), json!(enabled));
+            }
             "separator" => {
                 if enabled {
                     for entry in &self.entries {
@@ -186,7 +232,13 @@ impl Model {
                 next.hotkey = value.to_string();
                 next.extra.insert("shortcut enabled".into(), json!(enabled));
             }
-            "hold" => next.hold_trigger = enabled,
+            "hold" => {
+                if enabled && !self.started {
+                    capture::spawn(self.shared.clone(), deliver).map_err(|e| e.to_string())?;
+                    self.started = true;
+                }
+                next.hold_trigger = enabled;
+            }
             "fallback" => next.clipboard_fallback = enabled,
             "delay" => {
                 next.hold_trigger_ms = value
@@ -246,9 +298,7 @@ impl Model {
         self.shared
             .hold_ms
             .store(next.hold_trigger_ms, Ordering::Release);
-        if matches!(key, "app" | "mode") {
-            self.shared.update_app_rules(next.app_rules.clone());
-        }
+        let update_rules = matches!(key, "app" | "mode" | "site");
         if matches!(
             key,
             "extension" | "reorder" | "options" | "separator" | "refresh"
@@ -259,8 +309,18 @@ impl Model {
             self.entries = entries;
         }
         self.prefs = next;
+        if update_rules {
+            self.refresh_rules();
+        }
         Ok(())
     }
+}
+fn offer_label(offer: &flyclip_runtime::types::Offer, separator: bool) -> serde_json::Value {
+    json!({
+        "title": offer.action.title,
+        "icon": offer.custom_icon.as_ref().or(offer.action.icon.as_ref()),
+        "separator": separator,
+    })
 }
 fn deliver(event: Message) {
     let mut m = MODEL.lock().unwrap();
@@ -268,7 +328,13 @@ fn deliver(event: Message) {
         m.dismiss();
         return;
     };
-    if (!hotkey && !m.prefs.auto_trigger) || !catalog::allowed(&m.prefs, &s, hotkey) {
+    let trigger_ok = hotkey
+        || if s.is_hold() {
+            m.prefs.hold_trigger
+        } else {
+            m.prefs.auto_trigger
+        };
+    if !trigger_ok || !catalog::allowed_with_rules(&m.compiled_rules, &s, hotkey) {
         m.dismiss();
         return;
     }
@@ -281,7 +347,7 @@ fn deliver(event: Message) {
             continue;
         };
         let offer = &m.actions[button.action];
-        labels.push(json!({"title":offer.action.title,"icon":offer.custom_icon.as_ref().or(offer.action.icon.as_ref()),"separator":separator}));
+        labels.push(offer_label(offer, separator));
         buttons.push(button);
         separator = false;
     }
@@ -295,16 +361,24 @@ fn deliver(event: Message) {
         .unwrap_or_else(|| flyclip_core::Anchor::at(s.mouse_end, Place::Below));
     // SAFETY: no ownership of the source window, invalid handles return zero.
     let scale = unsafe { GetDpiForWindow(win::to_hwnd(s.hwnd)) }.max(96) as f64 / 96.;
-    let y = if anchor.place == Place::Above && anchor.avoid_top as f64 > 48. * scale {
-        anchor.avoid_top as f64 / scale - 44.
+    let y = if anchor.place == Place::Above && anchor.avoid_top as f64 > 47. * scale {
+        anchor.avoid_top as f64 / scale - 43.
     } else {
         anchor.avoid_bottom as f64 / scale
+    };
+    let trigger = if hotkey {
+        stats::PopupTrigger::Hotkey
+    } else if s.is_hold() {
+        stats::PopupTrigger::Hold
+    } else {
+        stats::PopupTrigger::Selection
     };
     let rev = m.revision.wrapping_add(1);
     m.event = json!({"x":anchor.x as f64/scale,"y":y,"labels":labels,"rev":rev}).to_string();
     m.revision = rev;
     m.buttons = buttons;
     m.source = s.hwnd;
+    m.stats.record_popup(trigger, stats::LocalNow::now());
 }
 #[module]
 impl Toolbar {
@@ -400,7 +474,11 @@ impl Toolbar {
         let Some(button) = m.buttons.get(index as usize) else {
             return false;
         };
-        let job = button.job(&m.actions, &m.options);
+        let source_snap = win::window_snapshot(win::to_hwnd(m.source), Some(&button.process));
+        let policy = m.compiled_rules.action_policy_for_window(&source_snap);
+        let job = button.job_with_action_policy(&m.actions, &m.options, policy);
+        let ext_id = m.actions[button.action].extension_id.clone();
+        m.stats.record_extension(&ext_id, stats::LocalNow::now());
         let stay = job.actions[job.index].action.stay_visible;
         if !stay {
             m.dismiss();
@@ -408,5 +486,39 @@ impl Toolbar {
         let modifiers = flyclip_exec::current_modifiers();
         std::thread::spawn(move || action_runner::run_job(job, modifiers));
         stay
+    }
+    /// Drain deep-link URLs or file paths passed on cold startup.
+    pub fn take_launch_args() -> String {
+        json!(protocol::take_initial_links()).to_string()
+    }
+    /// Fetch and validate a rule subscription source before user confirmation.
+    pub async fn probe_subscription(kind: String, value: String) -> Result<String, String> {
+        sub_bridge::probe(kind, value).await
+    }
+    /// Install a staged rule subscription with the user's selected rule IDs.
+    pub fn confirm_subscription(ticket: String, selected_json: String, confirm: bool) -> String {
+        sub_bridge::confirm(ticket, selected_json, confirm)
+    }
+    /// Synchronize one subscription or all due subscriptions when `id` is empty.
+    pub async fn sync_subscriptions(id: String, force: bool) -> Result<String, String> {
+        sub_bridge::sync(id, force).await
+    }
+    /// Toggle, update URL, or remove a rule subscription or individual rule.
+    pub async fn mutate_subscription(
+        action: String,
+        id: String,
+        value: String,
+        enabled: bool,
+    ) -> Result<String, String> {
+        sub_bridge::mutate(action, id, value, enabled).await
+    }
+    /// Query pre-aggregated popup and extension usage statistics (`today`, `7d`, `30d`, `6m`).
+    pub fn usage_stats(range: String) -> String {
+        MODEL
+            .lock()
+            .unwrap()
+            .stats
+            .query_range(&range, stats::LocalNow::now())
+            .to_string()
     }
 }

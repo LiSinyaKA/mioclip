@@ -42,7 +42,9 @@ pub struct Shared {
     pub bar_hwnd: AtomicIsize,
     /// Configured application capture strategy rules.
     pub app_rules: std::sync::RwLock<Vec<flyclip_core::AppRule>>,
-    /// Monotonically increasing generation counter for real-time app_rules updates.
+    /// Unified compiled capture & adapter ruleset (user rules + subscriptions).
+    pub compiled_rules: std::sync::RwLock<Arc<flyclip_core::manifest::CompiledRules>>,
+    /// Monotonically increasing generation counter for real-time rule updates.
     pub app_rules_generation: AtomicU64,
 }
 
@@ -54,6 +56,10 @@ impl Shared {
         hold_ms: u32,
         app_rules: Vec<flyclip_core::AppRule>,
     ) -> Arc<Self> {
+        let compiled = Arc::new(flyclip_core::manifest::CompiledRules::from_local(
+            &app_rules,
+            &[],
+        ));
         Arc::new(Self {
             auto_trigger: AtomicBool::new(auto_trigger),
             clipboard_fallback: AtomicBool::new(clipboard_fallback),
@@ -62,19 +68,32 @@ impl Shared {
             hotkey_requested: AtomicBool::new(false),
             bar_hwnd: AtomicIsize::new(0),
             app_rules: std::sync::RwLock::new(app_rules),
+            compiled_rules: std::sync::RwLock::new(compiled),
             app_rules_generation: AtomicU64::new(1),
         })
     }
 
-    /// Update the application rules in real-time when settings change.
+    /// Update the local application rules in real-time when settings change.
     pub fn update_app_rules(&self, rules: Vec<flyclip_core::AppRule>) {
-        match self.app_rules.write() {
+        let compiled = Arc::new(flyclip_core::manifest::CompiledRules::from_local(
+            &rules,
+            &[],
+        ));
+        if let Ok(mut lock) = self.app_rules.write() {
+            *lock = rules;
+        }
+        self.update_compiled_rules(compiled);
+    }
+
+    /// Update the unified compiled ruleset in real-time across threads.
+    pub fn update_compiled_rules(&self, rules: Arc<flyclip_core::manifest::CompiledRules>) {
+        match self.compiled_rules.write() {
             Ok(mut lock) => {
                 *lock = rules;
                 self.app_rules_generation.fetch_add(1, Ordering::Release);
             }
             Err(e) => {
-                tracing::warn!("failed to acquire write lock on app_rules: {e}");
+                tracing::warn!("failed to acquire write lock on compiled_rules: {e}");
             }
         }
     }
@@ -113,13 +132,13 @@ fn run(shared: &Shared, sink: fn(Message)) {
 
     let mut last_app_rules_gen = 0;
     let initial_gen = shared.app_rules_generation.load(Ordering::Acquire);
-    match shared.app_rules.read() {
+    match shared.compiled_rules.read() {
         Ok(rules) => {
-            engine.set_app_rules(rules.clone());
+            engine.set_compiled_rules(Arc::clone(&rules));
             last_app_rules_gen = initial_gen;
         }
         Err(e) => {
-            tracing::warn!("failed to read app_rules at startup: {e}");
+            tracing::warn!("failed to read compiled_rules at startup: {e}");
         }
     }
 
@@ -153,18 +172,18 @@ fn run(shared: &Shared, sink: fn(Message)) {
 
         let current_gen = shared.app_rules_generation.load(Ordering::Acquire);
         if current_gen != last_app_rules_gen {
-            match shared.app_rules.read() {
+            match shared.compiled_rules.read() {
                 Ok(rules) => {
-                    engine.set_app_rules(rules.clone());
+                    engine.set_compiled_rules(Arc::clone(&rules));
                     last_app_rules_gen = current_gen;
                     tracing::debug!(
                         gen = current_gen,
-                        rules_count = rules.len(),
-                        "synchronized updated app_rules to capture engine"
+                        active_rules = rules.active_rule_count(),
+                        "synchronized updated ruleset to capture engine"
                     );
                 }
                 Err(e) => {
-                    tracing::warn!("failed to read app_rules in capture loop: {e}");
+                    tracing::warn!("failed to read compiled_rules in capture loop: {e}");
                 }
             }
         }
@@ -184,10 +203,8 @@ fn run(shared: &Shared, sink: fn(Message)) {
             shared.hold_ms.load(Ordering::Acquire),
         ) && trigger.kind == flyclip_core::hook::gesture::TriggerKind::Hold
         {
-            // Part of the automatic family, like PopClip: no bar in passive
-            // mode, and never when the user turned the hold off.
-            if shared.auto_trigger.load(Ordering::Acquire)
-                && shared.hold_trigger.load(Ordering::Acquire)
+            // Independent hold-to-paste trigger; works even when automatic selection is off.
+            if shared.hold_trigger.load(Ordering::Acquire)
                 && flyclip_core::win::selection_allowed()
                 && let Some(selection) = engine.capture(&trigger, false)
             {
@@ -297,6 +314,7 @@ fn capture_at_cursor(engine: &Engine) -> Option<Selection> {
         hwnd,
         down_cursor: 0,
         up_cursor: 0,
+        release_ms: 0,
         clipboard_sequence: 0,
     };
     engine.capture(&trigger, true)

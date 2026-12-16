@@ -29,8 +29,13 @@ pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
         if !matches!(def.kind,OptionType::Secret|OptionType::Heading){item["value"]=json!(catalog::option_value(def,stored));}
         item
     }).collect();
+    let icon = settings
+        .extension_icons
+        .get(&id)
+        .or_else(|| ext.and_then(|e| e.icon.as_ref()))
+        .or_else(|| ext.and_then(|e| e.actions.first().and_then(|a| a.icon.as_ref())));
     json!({"version":ext.and_then(|e|e.version.as_ref()),"online":settings.extension_sources.contains_key(&id),"id":id,"name":entry.name,"enabled":entry.is_enabled(),"builtin":is_builtin(entry),"error":entry.error,
-        "separator":is_separator(entry),"description":ext.and_then(|e|e.description.as_ref()),"fields":fields})
+        "separator":is_separator(entry),"icon":icon,"description":ext.and_then(|e|e.description.as_ref()),"fields":fields})
 }
 
 pub fn move_to(

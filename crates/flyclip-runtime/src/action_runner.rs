@@ -19,7 +19,10 @@ pub fn run_job(job: Job, modifiers: flyclip_ext::keycombo::Modifiers) {
         None => (job.full_text.clone(), job.text.clone()),
         Some(process) => {
             let started = std::time::Instant::now();
-            let Some(text) = flyclip_core::fetch_deferred_text(process) else {
+            let Some(text) = flyclip_core::fetch_deferred_text_with_shortcut(
+                job.policy.staged_write_ms,
+                job.policy.copy_shortcut,
+            ) else {
                 tracing::warn!("{}: could not read the selection", action.title);
                 return;
             };
@@ -74,6 +77,9 @@ pub fn run_job(job: Job, modifiers: flyclip_ext::keycombo::Modifiers) {
         // The process the selection came from, for scripts that branch on the
         // source app.
         process: &job.process,
+        copy_shortcut: job.policy.copy_shortcut,
+        paste_shortcut: job.policy.paste_shortcut,
+        paste_settle_ms: job.policy.paste_settle_ms,
     };
     match flyclip_exec::run(action, &invocation) {
         Ok(flyclip_exec::Effect::None) => {

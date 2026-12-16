@@ -184,7 +184,9 @@ fn unpack(archive: &Path, target: &Path) -> anyhow::Result<()> {
             std::fs::create_dir_all(parent)?;
         }
 
-        total = total.checked_add(entry.size()).context("archive size overflow")?;
+        total = total
+            .checked_add(entry.size())
+            .context("archive size overflow")?;
         if total > MAX_UNPACKED_BYTES {
             anyhow::bail!("archive unpacks past {MAX_UNPACKED_BYTES} bytes");
         }

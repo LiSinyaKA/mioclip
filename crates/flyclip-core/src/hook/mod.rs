@@ -210,7 +210,7 @@ fn snapshot(message: u32, info: &MSLLHOOKSTRUCT) -> Option<RawMouseEvent> {
         hwnd,
         window_rect,
         cursor,
-        clipboard_sequence: if kind == MouseEventKind::LeftDown {
+        clipboard_sequence: if kind == MouseEventKind::LeftUp {
             unsafe { GetClipboardSequenceNumber() }
         } else {
             0

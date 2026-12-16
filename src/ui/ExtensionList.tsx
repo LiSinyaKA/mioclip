@@ -7,8 +7,19 @@ import {icons} from './ActionButton';
 import {AppleSegmented, AppleSelect, AppleSwitch, IconButton, Choice, Setting} from './controls';
 
 type Field = {id:string; label:string; hint?:string; kind:'choice'|'text'|'multiline'|'toggle'|'secret'|'heading'; value?:string; choices?:{label:string;value:string}[]};
-export type Extension = {version?:string; online:boolean; id:string; name:string; separator:boolean; enabled:boolean; builtin:boolean; error:string|null; description?:string; fields:Field[]};
+export type Extension = {version?:string; online:boolean; id:string; name:string; separator:boolean; enabled:boolean; builtin:boolean; error:string|null; icon?:string|null; description?:string; fields:Field[]};
 export type Change = (key:string, value:string, enabled:boolean)=>boolean;
+
+export function ExtensionGlyph(props:{entry:Extension; active?:boolean; sizeClass?:string}) {
+  const key = () => (props.entry.icon || (props.entry.id==='flyclip.open-link'?'link':props.entry.id.replace(/^flyclip\./,''))).toLowerCase();
+  const src = () => icons.get(key());
+  const tone = () => (props.active ?? props.entry.enabled)?'primary':'muted-foreground';
+  return <>{src()
+    ? <Image src={src()} style={{tintColor:token(tone())}} class={props.sizeClass ?? "w-4 h-4"}/>
+    : (key()==='upper'||key()==='lower')
+      ? <Text class="text-[12px] text-muted-foreground font-semibold">{key()==='upper'?'AB':'ab'}</Text>
+      : <Icon name={props.entry.separator?'moreHorizontal':'code'} size={props.sizeClass ? 14 : 16} tone={tone()}/>}</>;
+}
 
 export function ExtensionList(props:{update:(id:string)=>void;items:Extension[]; query:string; change:Change}) {
   const expanded = signal('');
@@ -65,15 +76,6 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
       <Icon name="grip" size={17} tone="muted-foreground"/>
     </View>;
   }
-  const symbol = (entry:Extension) => entry.id==='flyclip.open-link'?'link':entry.id.replace(/^flyclip\./,'');
-  function glyph(entry:Extension) {
-    const key=symbol(entry);
-    const src=icons.get(key);
-    const tone=entry.enabled?'primary':'muted-foreground';
-    if (src) return <Image src={src} style={{tintColor:token(tone)}} class="w-4 h-4"/>;
-    if (key==='upper'||key==='lower') return <Text class="text-[12px] text-muted-foreground font-semibold">{key==='upper'?'AB':'ab'}</Text>;
-    return <Icon name={entry.separator?'moreHorizontal':'code'} size={16} tone={tone}/>;
-  }
   return <View class={`px-3 rounded-[14px] ${cardSurfaceClass()}`}>
     {!items().length && <Text class="py-6 text-muted-foreground text-[13px]">{t('没有匹配的扩展')}</Text>}
     {items().map((entry,index)=><View onLayout={e=>{if(!drag() && e.bounds.size.height>0)heights.set(entry.id,e.bounds.size.height);}}
@@ -86,7 +88,7 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
       <View class="flex-row min-h-[54px] items-center px-1 py-2 gap-1">
         {!props.query.trim() && moveHandle(entry,index)}
         <View class="w-[30px] h-[30px] rounded-[8px] items-center justify-center mr-2 bg-black/[0.045] dark:bg-white/[0.09]">
-          {glyph(entry)}
+          <ExtensionGlyph entry={entry}/>
         </View>
         <View class="flex-1 min-w-0 gap-0.5">
           <Text class="text-[13px] font-semibold text-foreground truncate">{entry.separator?t('分隔线'):t(entry.name)}</Text>

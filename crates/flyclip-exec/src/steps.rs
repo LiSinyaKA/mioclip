@@ -14,26 +14,25 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use flyclip_core::capture::clipboard::{self, ClipboardBackup};
+use flyclip_core::manifest::{CopyShortcut, PasteShortcut};
 use flyclip_ext::keycombo::{Chord, Key, KeyStep, Modifiers};
 use flyclip_ext::model::Step;
 
 use crate::send;
 use crate::{Effect, ExecError, Invocation};
 
+/// Windows virtual key code for the Insert key (matches `flyclip-ext::keycombo`).
+const VK_INSERT: u16 = 0x2D;
+
 /// How long a result stays readable in a result window, in characters.
 /// PopClip's number; long enough to recognise, short enough not to be a
 /// document viewer.
 const PREVIEW_LIMIT: usize = 160;
 
-/// How long to let the target app read the clipboard before taking it back.
-///
-/// `SendInput` returns as soon as the events are queued, not when the app has
-/// handled them. Restoring immediately would hand the app the *old* clipboard
-/// to paste. Erring long: the cost of waiting is a moment, the cost of being
-/// early is pasting the wrong thing.
+/// Default settle delay before restoring the clipboard after injecting a paste keystroke.
 const PASTE_SETTLE: Duration = Duration::from_millis(150);
 
-/// Ctrl+X / Ctrl+C / Ctrl+V, as the source app's own edit commands.
+/// Ctrl+X / Ctrl+C / Ctrl+V edit chords.
 fn edit_chord(ch: char) -> KeyStep {
     KeyStep::Press(Chord {
         modifiers: Modifiers {
@@ -44,20 +43,78 @@ fn edit_chord(ch: char) -> KeyStep {
     })
 }
 
+/// Converts a rule-configured [`CopyShortcut`] into the corresponding [`KeyStep`].
+pub fn copy_chord(shortcut: CopyShortcut) -> Option<KeyStep> {
+    match shortcut {
+        CopyShortcut::None | CopyShortcut::Unknown => None,
+        CopyShortcut::CtrlC => Some(edit_chord('c')),
+        CopyShortcut::CtrlInsert => Some(KeyStep::Press(Chord {
+            modifiers: Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            },
+            key: Key::Vk(VK_INSERT),
+        })),
+        CopyShortcut::CtrlShiftC => Some(KeyStep::Press(Chord {
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Modifiers::default()
+            },
+            key: Key::Char('c'),
+        })),
+    }
+}
+
+/// Converts a rule-configured [`PasteShortcut`] into the corresponding [`KeyStep`].
+pub fn paste_chord(shortcut: PasteShortcut) -> KeyStep {
+    match shortcut {
+        PasteShortcut::CtrlV | PasteShortcut::Unknown => edit_chord('v'),
+        PasteShortcut::ShiftInsert => KeyStep::Press(Chord {
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            key: Key::Vk(VK_INSERT),
+        }),
+        PasteShortcut::CtrlShiftV => KeyStep::Press(Chord {
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Modifiers::default()
+            },
+            key: Key::Char('v'),
+        }),
+    }
+}
+
+fn paste_settle_delay(inv: &Invocation<'_>) -> Duration {
+    inv.paste_settle_ms
+        .map(|ms| Duration::from_millis(ms.clamp(10, 2_000) as u64))
+        .unwrap_or(PASTE_SETTLE)
+}
+
+fn press_copy(inv: &Invocation<'_>) {
+    if let Some(chord) = copy_chord(inv.copy_shortcut) {
+        send::play(&[chord]);
+    }
+}
+
+fn press_paste(inv: &Invocation<'_>) {
+    send::play(&[paste_chord(inv.paste_shortcut)]);
+}
+
 fn press(ch: char) {
     send::play(&[edit_chord(ch)]);
 }
 
-/// Run a `before` step.
-///
-/// The model already rejects the steps that are not legal here, so anything
-/// that arrives is one of the four clipboard commands.
-pub fn before(step: Step) -> Result<(), ExecError> {
+/// Run a `before` step using invocation-supplied window shortcuts.
+pub fn before(step: Step, inv: &Invocation<'_>) -> Result<(), ExecError> {
     match step {
         Step::Cut => press('x'),
-        Step::Copy => press('c'),
-        Step::Paste => press('v'),
-        Step::PastePlain => paste_plain(),
+        Step::Copy => press_copy(inv),
+        Step::Paste => press_paste(inv),
+        Step::PastePlain => paste_plain(inv),
         // Unreachable via a parsed config; treated as a no-op rather than an
         // error so a future step added to the model cannot break loading.
         other => tracing::warn!(?other, "step is not valid before an action"),
@@ -85,15 +142,15 @@ pub fn after(
             Effect::None
         }
         Step::Copy => {
-            press('c');
+            press_copy(inv);
             Effect::None
         }
         Step::Paste => {
-            press('v');
+            press_paste(inv);
             Effect::None
         }
         Step::PastePlain => {
-            paste_plain();
+            paste_plain(inv);
             Effect::None
         }
 
@@ -110,7 +167,7 @@ pub fn after(
                 write(text)?;
                 return Ok(Effect::None);
             }
-            paste_text(text, restore_pasteboard)?;
+            paste_text(text, restore_pasteboard, inv)?;
             Effect::None
         }
 
@@ -143,19 +200,19 @@ pub fn after(
 /// `write_text` sets only `CF_UNICODETEXT`, so re-writing what is already there
 /// is exactly what "reduce to plain text" means: every rich format is dropped
 /// on the way through.
-fn paste_plain() {
+fn paste_plain(inv: &Invocation<'_>) {
     if let Some(text) = clipboard::read_text() {
         clipboard::write_text(&text);
     }
-    press('v');
+    press_paste(inv);
 }
 
 /// Put `text` on the clipboard and paste it, optionally giving the clipboard
 /// back afterwards.
-fn paste_text(text: &str, restore_pasteboard: bool) -> Result<(), ExecError> {
+fn paste_text(text: &str, restore_pasteboard: bool, inv: &Invocation<'_>) -> Result<(), ExecError> {
     if !restore_pasteboard {
         write(text)?;
-        press('v');
+        press_paste(inv);
         return Ok(());
     }
 
@@ -163,8 +220,8 @@ fn paste_text(text: &str, restore_pasteboard: bool) -> Result<(), ExecError> {
     // result on it.
     let backup = ClipboardBackup::snapshot();
     write(text)?;
-    press('v');
-    sleep(PASTE_SETTLE);
+    press_paste(inv);
+    sleep(paste_settle_delay(inv));
     if let Some(backup) = backup {
         // Only take the clipboard back if it still holds what we just pasted.
         backup.restore(Some(text));
@@ -214,5 +271,52 @@ mod tests {
     #[test]
     fn truncation_counts_characters() {
         assert_eq!(truncate("中文中文中", 3), "中文中…");
+    }
+
+    #[test]
+    fn copy_and_paste_chords_honor_adapter_shortcuts() {
+        assert_eq!(copy_chord(CopyShortcut::None), None);
+        assert_eq!(
+            copy_chord(CopyShortcut::CtrlInsert),
+            Some(KeyStep::Press(Chord {
+                modifiers: Modifiers {
+                    ctrl: true,
+                    ..Modifiers::default()
+                },
+                key: Key::Vk(VK_INSERT),
+            }))
+        );
+        assert_eq!(
+            copy_chord(CopyShortcut::CtrlShiftC),
+            Some(KeyStep::Press(Chord {
+                modifiers: Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Modifiers::default()
+                },
+                key: Key::Char('c'),
+            }))
+        );
+        assert_eq!(
+            paste_chord(PasteShortcut::ShiftInsert),
+            KeyStep::Press(Chord {
+                modifiers: Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                },
+                key: Key::Vk(VK_INSERT),
+            })
+        );
+        assert_eq!(
+            paste_chord(PasteShortcut::CtrlShiftV),
+            KeyStep::Press(Chord {
+                modifiers: Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Modifiers::default()
+                },
+                key: Key::Char('v'),
+            })
+        );
     }
 }

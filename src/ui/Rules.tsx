@@ -6,12 +6,20 @@ import { AppleCard, inputSurfaceClass } from './Surface';
 import { Choice, AppleSegmented, AppleSelect, IconButton } from './controls';
 import { t, english } from './i18n';
 import type { Change } from './ExtensionList';
+import type { RuleSubscriptionView, RuleSubscriptionsController } from './RuleSubscriptions';
 
-const modes = [['disabled','完全静默'],['pure_uia','纯 UIA'],['aggressive','剪贴板增强']];
-export function Rules(props: {apps:{pattern:string;mode:string}[];sites:string[];change:Change}) {
-  const site = signal(false), draft = signal(''), notice = signal('');
+const modes = [['disabled','完全静默'],['pure_uia','无感取词'],['aggressive','剪贴板增强']];
+export function Rules(props: {
+  apps:{pattern:string;mode:string}[];
+  sites:string[];
+  subscriptions:RuleSubscriptionView[];
+  ruleSubs:RuleSubscriptionsController;
+  change:Change;
+}) {
+  const segment = signal<'subs'|'apps'|'sites'>('subs'), draft = signal(''), notice = signal('');
   const running = signal<string[] | null>(null), filter = signal('');
   const showAll = signal(false);
+  const site = () => segment() === 'sites';
   const processes = () => (running()??[]).filter(name=>name.toLowerCase().includes(filter().trim().toLowerCase()));
   function showProcesses(all:boolean) {
     showAll.set(all);
@@ -32,11 +40,12 @@ export function Rules(props: {apps:{pattern:string;mode:string}[];sites:string[]
       if (file && !site() && /\.exe$/i.test(file.name)) add(file.name);
     } catch {notice.set(english()?'Could not open the file picker':'无法打开文件选择器');}
   }
+  const SubsSection = props.ruleSubs.Section;
   return <View class="gap-3">
-    <AppleSegmented class="w-[220px]" value={site()?'sites':'apps'}
-      options={[{label:t('应用规则'),value:'apps'},{label:t('网址规则'),value:'sites'}]}
-      onChange={value=>{site.set(value==='sites');draft.set('');notice.set('');running.set(null);}}/>
-    <AppleCard title={site()?t('网址规则'):t('应用规则')} icon={site()?'shield':'appWindow'} right={<View class="flex-row items-center gap-1">
+    <AppleSegmented class="w-[330px]" value={segment()}
+      options={[{label:t('规则订阅'),value:'subs'},{label:t('应用规则'),value:'apps'},{label:t('网址规则'),value:'sites'}]}
+      onChange={value=>{segment.set(value);draft.set('');notice.set('');running.set(null);}}/>
+    {segment()==='subs' ? <SubsSection items={props.subscriptions}/> : <AppleCard title={site()?t('网址规则'):t('应用规则')} icon={site()?'shield':'appWindow'} right={<View class="flex-row items-center gap-1">
         <Text class="text-[13px] text-muted-foreground">{rows().length}</Text>
         {site() && <Popover placement="bottom" align="end" offset={6} popupClass="w-[350px] p-4 bg-popover rounded-xl border border-border shadow-lg"
           trigger={<View role="button" accessible accessibilityLabel={english()?'Matching examples':'匹配示例'} class="w-8 h-8 items-center justify-center hover:bg-muted rounded-full"><Icon name="alertCircle" size={17} tone="primary"/></View>}>
@@ -67,7 +76,7 @@ export function Rules(props: {apps:{pattern:string;mode:string}[];sites:string[]
           <IconButton icon="trash" danger label={`${t('移除')} ${rule.pattern}`} onPress={()=>props.change(site()?'site':'app',rule.pattern,false)}/>
         </View>
       </View>)}
-    </AppleCard>
+    </AppleCard>}
     <Dialog open={running()!==null} animation="fade" accessibilityLabel={english()?'Running apps':'选择运行中的应用'} onOpenChange={({open})=>{if(!open) running.set(null);}}
       class="w-full h-full items-center justify-center pointer-events-none" backdropClass="bg-black/25 dark:bg-black/50">
       <View class="pointer-events-auto w-[460px] max-w-[90%] h-[410px] max-h-[85%] rounded-[16px] bg-popover border border-border shadow-xl p-4 gap-3">

@@ -84,5 +84,5 @@ export function installer(onInstalled:()=>void) {
         <Choice label={link()?tr('检查扩展','Inspect package'):preview()?.existing?tr('确认替换','Replace'):tr('确认安装','Install')} selected onPress={()=>link()?void prepare('url',url()):void finish(true)}/></View>
     </View>
   </Dialog>}
-  return {Menu,Status,Confirm,drop,hover,update:(id:string)=>void prepare('update',id)};
+  return {Menu,Status,Confirm,drop,hover,prepare,update:(id:string)=>void prepare('update',id)};
 }

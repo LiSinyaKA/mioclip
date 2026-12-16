@@ -202,10 +202,37 @@ pub fn is_url_excluded(raw_url: &str, rules: &[String]) -> bool {
 /// title as `<Page Title> <Separator> <Browser Name>` (e.g. `Gemini - Google Chrome`,
 /// `Docs — Mozilla Firefox`, `Project – AnyCustomBrowser`).
 pub fn clean_browser_window_title(window_title: &str) -> &str {
+    clean_browser_window_title_with(window_title, &[])
+}
+
+/// Strips browser title suffixes using rule-provided suffixes first, then standard separators.
+pub fn clean_browser_window_title_with<'a>(
+    window_title: &'a str,
+    extra_suffixes: &[String],
+) -> &'a str {
     let mut title = window_title.trim();
 
-    // Standard browser suffixes in window titles
-    const BROWSER_SUFFIXES: &[&str] = &[
+    for suffix in extra_suffixes {
+        let s = suffix.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let prefixed = format!(" - {s}");
+        if let Some(stripped) = title.strip_suffix(&prefixed) {
+            title = stripped.trim();
+        }
+        let em_prefixed = format!(" — {s}");
+        if let Some(stripped) = title.strip_suffix(&em_prefixed) {
+            title = stripped.trim();
+        }
+        let en_prefixed = format!(" – {s}");
+        if let Some(stripped) = title.strip_suffix(&en_prefixed) {
+            title = stripped.trim();
+        }
+    }
+
+    // Generic Chromium/Gecko standard English suffixes
+    const STANDARD_SUFFIXES: &[&str] = &[
         " - Google Chrome",
         " - Google Chrome (Incognito)",
         " - Google Chrome (无痕模式)",
@@ -214,29 +241,14 @@ pub fn clean_browser_window_title(window_title: &str) -> &str {
         " - InPrivate",
         " — Mozilla Firefox",
         " - Mozilla Firefox",
-        " - Brave",
-        " - Opera",
-        " - Opera GX",
-        " - Vivaldi",
-        " - 360安全浏览器",
-        " - 360极速浏览器",
-        " - 360极速浏览器X",
-        " - QQ浏览器",
-        " - 搜狗高速浏览器",
-        " - 2345加速浏览器",
-        " - Cent Browser",
-        " - Arc",
-        " - Thorium",
-        " - Floorp",
     ];
-
-    for &suffix in BROWSER_SUFFIXES {
+    for &suffix in STANDARD_SUFFIXES {
         if let Some(stripped) = title.strip_suffix(suffix) {
             title = stripped.trim();
         }
     }
 
-    // Strip Edge/Chrome profile names (e.g. " - 个人", " - 工作", " - Personal", " - Work", " - Profile 1")
+    // Strip browser profile labels (e.g. " - 个人", " - 工作", " - Personal", " - Work", " - Profile 1")
     const PROFILE_SUFFIXES: &[&str] = &[
         " - 个人",
         " - 工作",
@@ -254,7 +266,7 @@ pub fn clean_browser_window_title(window_title: &str) -> &str {
         }
     }
 
-    // Strip Edge/Chrome multi-tab suffixes (e.g. " 和另外 21 个页面", " 和另外 21 个标签页", " and 21 more pages")
+    // Strip multi-tab suffixes (e.g. " 和另外 21 个页面", " and 21 more pages")
     if let Some(idx) = title.rfind(" 和另外 ") {
         title = title[..idx].trim();
     } else if let Some(idx) = title.rfind(" and ") {
@@ -277,6 +289,7 @@ pub fn clean_browser_window_title(window_title: &str) -> &str {
                 || app_lower.contains("edge")
                 || app_lower.contains("firefox")
                 || app_lower.contains("browser")
+                || app_name.contains("浏览器")
                 || app_lower.contains("opera")
                 || app_lower.contains("brave")
                 || app_lower.contains("vivaldi")
@@ -298,6 +311,16 @@ pub fn clean_browser_window_title(window_title: &str) -> &str {
 /// Checks if an active browser page is excluded, consulting the detected URL
 /// first, and falling back to matching against the browser window title.
 pub fn is_browser_page_excluded(url: Option<&str>, window_title: &str, rules: &[String]) -> bool {
+    is_browser_page_excluded_with(url, window_title, rules, &[])
+}
+
+/// Same as [`is_browser_page_excluded`], stripping `extra_suffixes` from rule adapters first.
+pub fn is_browser_page_excluded_with(
+    url: Option<&str>,
+    window_title: &str,
+    rules: &[String],
+    extra_suffixes: &[String],
+) -> bool {
     if rules.is_empty() {
         return false;
     }
@@ -310,8 +333,8 @@ pub fn is_browser_page_excluded(url: Option<&str>, window_title: &str, rules: &[
         }
     }
 
-    // 2. Fallback: match rules against the cleaned browser window title (with browser suffixes stripped)
-    let title_clean = clean_browser_window_title(window_title);
+    // 2. Fallback: match rules against the cleaned browser window title
+    let title_clean = clean_browser_window_title_with(window_title, extra_suffixes);
     if title_clean.is_empty() {
         return false;
     }
@@ -879,7 +902,7 @@ mod tests {
             "Gemini"
         );
         assert_eq!(
-            clean_browser_window_title("My Workspace - Thorium"),
+            clean_browser_window_title_with("My Workspace - Thorium", &["Thorium".into()]),
             "My Workspace"
         );
         assert_eq!(

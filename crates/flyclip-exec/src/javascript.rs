@@ -125,18 +125,13 @@ pub(super) fn run(
             .set("__flyclip_native_clip_read", clip_read_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
-        // 5. Native paste (Ctrl+V)
-        let paste_fn = Function::new(ctx.clone(), |text: String| -> bool {
+        // 5. Native paste honoring rule-configured paste shortcut
+        let paste_shortcut = inv.paste_shortcut;
+        let paste_fn = Function::new(ctx.clone(), move |text: String| -> bool {
             if !text.is_empty() {
                 flyclip_core::capture::clipboard::write_text(&text);
             }
-            let chord = flyclip_ext::keycombo::KeyStep::Press(flyclip_ext::keycombo::Chord {
-                modifiers: flyclip_ext::keycombo::Modifiers {
-                    ctrl: true,
-                    ..Default::default()
-                },
-                key: flyclip_ext::keycombo::Key::Char('v'),
-            });
+            let chord = crate::steps::paste_chord(paste_shortcut);
             let unresolved = send::play(&[chord]);
             unresolved == 0
         })
@@ -694,6 +689,9 @@ mod tests {
             modifiers: Modifiers::default(),
             can_paste: true,
             process: "test.exe",
+            copy_shortcut: Default::default(),
+            paste_shortcut: Default::default(),
+            paste_settle_ms: None,
         }
     }
 

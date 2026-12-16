@@ -57,6 +57,12 @@ pub struct Invocation<'a> {
     /// (`"chrome.exe"`). PopClip calls the equivalent the bundle identifier;
     /// scripts receive it as an environment variable.
     pub process: &'a str,
+    /// Rule-configured copy shortcut used by `before/after: copy` steps.
+    pub copy_shortcut: flyclip_core::manifest::CopyShortcut,
+    /// Rule-configured paste shortcut used by `paste`, `paste-plain`, `paste-result`, and JS `flyclip.paste()`.
+    pub paste_shortcut: flyclip_core::manifest::PasteShortcut,
+    /// Rule-configured paste settling wait before restoring the clipboard (`None` uses default 150ms).
+    pub paste_settle_ms: Option<u32>,
 }
 
 /// What the UI must do once the action has run.
@@ -121,7 +127,7 @@ pub enum ExecError {
 /// with a clipboard they did not ask for and no idea why.
 pub fn run(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Effect, ExecError> {
     if let Some(step) = action.before {
-        steps::before(step)?;
+        steps::before(step, inv)?;
     }
     let result = perform(action, inv)?;
     match action.after {
@@ -197,8 +203,8 @@ fn run_builtin(command: Builtin, inv: &Invocation<'_>) -> Result<Option<String>,
                 return Err(ExecError::ClipboardWrite);
             }
         }
-        Builtin::Cut => steps::before(Step::Cut)?,
-        Builtin::Paste => steps::before(Step::Paste)?,
+        Builtin::Cut => steps::before(Step::Cut, inv)?,
+        Builtin::Paste => steps::before(Step::Paste, inv)?,
         Builtin::Open => open::url(inv.matched)?,
         Builtin::Mail => open::url(&format!("mailto:{}", inv.matched.trim()))?,
         // Every remaining variant is a transform, handled above.

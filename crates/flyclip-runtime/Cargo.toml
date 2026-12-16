@@ -8,6 +8,8 @@ publish = false
 flyclip-core.workspace = true
 flyclip-exec.workspace = true
 flyclip-ext.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+ureq.workspace = true
 windows = {version="0.62.2",features=["Win32_UI_WindowsAndMessaging"]}

@@ -9,9 +9,10 @@ export function AppleSwitch(props: {
   checked: boolean;
   onChange: (checked: boolean) => void;
   disabled?: boolean;
+  size?: "sm" | "md";
   accessibilityLabel?: string;
 }) {
-
+  const sm = () => props.size === "sm";
 
   return (
     <Switch
@@ -19,9 +20,9 @@ export function AppleSwitch(props: {
       disabled={props.disabled}
       accessibilityLabel={props.accessibilityLabel ?? "Toggle"}
       onChange={({ checked }) => props.onChange(checked)}
-      trackClass="w-[42px] h-[24px] rounded-full p-[2px] bg-black/[0.14] dark:bg-white/[0.18] transition-colors duration-200 motion-reduce:transition-none disabled:opacity-45"
+      trackClass={`${sm() ? "w-[34px] h-[20px]" : "w-[42px] h-[24px]"} rounded-full p-[2px] bg-[#E5E5EA] dark:bg-white/[0.18] transition-colors duration-200 motion-reduce:transition-none disabled:opacity-45`}
       trackStyle={props.checked ? { backgroundColor: token("success") } : undefined}
-      thumbClass="w-[20px] h-[20px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.26)] checked:translate-x-[18px] origin-left checked:origin-right active:scale-x-125 transition-transform duration-200 motion-reduce:transition-none motion-reduce:active:scale-x-100"
+      thumbClass={`${sm() ? "w-[16px] h-[16px] checked:translate-x-[14px]" : "w-[20px] h-[20px] checked:translate-x-[18px]"} rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.22)] origin-left checked:origin-right active:scale-x-125 transition-transform duration-200 motion-reduce:transition-none motion-reduce:active:scale-x-100`}
     />
   );
 }

@@ -38,7 +38,11 @@ export type IconName =
   | "file"
   | "alertCircle"
   | "grip"
-  | "info";
+  | "info"
+  | "globe"
+  | "edit"
+  | "externalLink"
+  | "barChart";
 
 export type TokenColorKey = {
   [K in keyof Tokens]: Tokens[K] extends string ? K : never;
@@ -208,6 +212,26 @@ const ICON_SHAPES: Record<IconName, ShapeSpec[]> = {
     { kind: "circle", cx: 12, cy: 12, r: 9 },
     { kind: "path", d: "M12 16v-4" },
     { kind: "circle", cx: 12, cy: 8, r: 0.9, fill: true },
+  ],
+  globe: [
+    { kind: "circle", cx: 12, cy: 12, r: 9 },
+    { kind: "path", d: "M3 12h18" },
+    { kind: "path", d: "M12 3a14 14 0 0 1 0 18" },
+    { kind: "path", d: "M12 3a14 14 0 0 0 0 18" },
+  ],
+  edit: [
+    { kind: "path", d: "M12 20h9" },
+    { kind: "path", d: "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" },
+  ],
+  externalLink: [
+    { kind: "path", d: "M15 3h6v6" },
+    { kind: "path", d: "M10 14 21 3" },
+    { kind: "path", d: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" },
+  ],
+  barChart: [
+    { kind: "path", d: "M6 20v-6" },
+    { kind: "path", d: "M12 20V5" },
+    { kind: "path", d: "M18 20v-10" },
   ],
 };
 

@@ -176,6 +176,8 @@ pub struct Selection {
     pub trigger_kind: Option<crate::hook::gesture::TriggerKind>,
     /// Whether the selection occurred in an editable control (e.g. input box, text editor).
     pub is_editable: bool,
+    /// Optional placement side override from an `adapter` rule.
+    pub prefer_place: Option<Place>,
 }
 
 impl Selection {
@@ -264,7 +266,11 @@ impl Selection {
                     },
                     avoid_top: self.start_top.y.min(self.end_top.y) - gap,
                     avoid_bottom: self.start_bottom.y.max(self.end_bottom.y) + gap,
-                    place: if forward { Place::Below } else { Place::Above },
+                    place: self.prefer_place.unwrap_or(if forward {
+                        Place::Below
+                    } else {
+                        Place::Above
+                    }),
                 })
             }
 
@@ -288,7 +294,7 @@ impl Selection {
                     // the selection covers.
                     avoid_top: self.mouse_start.y.min(self.mouse_end.y) - gap,
                     avoid_bottom: self.mouse_start.y.max(self.mouse_end.y) + gap,
-                    place: Place::Below,
+                    place: self.prefer_place.unwrap_or(Place::Below),
                 })
             }
         }
@@ -566,5 +572,16 @@ mod tests {
         };
         assert!(!empty_non_editable.can_paste());
         assert!(empty_non_editable.is_empty());
+    }
+
+    #[test]
+    fn prefer_place_overrides_backward_drag_above_placement() {
+        let mut s = sel(PosLevel::SelFull);
+        s.mouse_start = Point::new(300, 215);
+        s.mouse_end = Point::new(100, 205);
+        assert_eq!(s.anchor(0).unwrap().place, Place::Above);
+
+        s.prefer_place = Some(Place::Below);
+        assert_eq!(s.anchor(0).unwrap().place, Place::Below);
     }
 }

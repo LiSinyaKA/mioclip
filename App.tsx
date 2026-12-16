@@ -3,24 +3,32 @@ import {UpdateCard} from './src/ui/UpdateCard';
 import {Appearance,applyAppearance,systemControls,type Preferences} from './src/ui/Preferences';
 import {t,english} from './src/ui/i18n';
 import { Rules } from "./src/ui/Rules";
-import { openUrl, mount, signal, cleanup, Scroll, Text, View, Image, token } from 'nsh';
-import { Window, isAvailable, titleBar } from 'nsh/desktop';
+import { Statistics } from "./src/ui/Statistics";
+import { ruleSubscriptionController, type RuleSubscriptionView } from "./src/ui/RuleSubscriptions";
+import { openUrl, mount, signal, effect, cleanup, Scroll, Text, View, Image, token } from 'nsh';
+import { Application, Tray, Window, isAvailable, titleBar } from 'nsh/desktop';
 import { Button, Input } from 'nsh/base';
 import { ButtonTooltip } from './src/ui/ButtonTooltip';
+import logo from './icon.png';
+import { showStartupHud } from './src/ui/StartupHud';
 import github from './assets/icons/github.svg';
 import globe from './assets/icons/globe.svg';
 import { Choice, Setting, AppleSelect, IconButton } from './src/ui/controls';
-import { ActionButton, barWidth, type Action } from './src/ui/ActionButton';
+import { ActionToolbar, BAR_HEIGHT, barWidth, type Action } from './src/ui/ActionButton';
 import { installer } from './src/ui/Installer';
-import { ExtensionList, type Extension } from './src/ui/ExtensionList';
+import { ExtensionGlyph, ExtensionList, type Extension } from './src/ui/ExtensionList';
 import { Toolbar } from 'flyclip-native';
 
 type State = Preferences & {
   updatePriority: 'mirror'|'official';
   auto: boolean; hold: boolean; fallback: boolean; delay: number;
   extensions: Extension[];
+  preview?: Action[];
+  todayStats?: { popups: number; runs: number; extensions: Record<string, number> };
   apps: { pattern: string; mode: string }[];
   sites: string[];
+  subscriptions: RuleSubscriptionView[];
+  activeRuleCount: number;
 };
 type ActionBar = {x: number; y: number; rev: number; labels: Action[]};
 import { Sidebar, pages } from './src/ui/Sidebar';
@@ -34,6 +42,13 @@ const caption = 'text-[13px] text-muted-foreground';
 
 function FlyClip() {
   const state = signal<State>(JSON.parse(Toolbar.snapshot()));
+  const statsRev = signal(0);
+  const refreshState = () => {
+    try {
+      state.set(JSON.parse(Toolbar.snapshot()));
+      statsRev.update(n => n + 1);
+    } catch {}
+  };
   applyAppearance(state());
   const tab = signal(0);
   const updates=createUpdater(undefined,Date.now,()=>state().updatePriority);
@@ -54,36 +69,35 @@ function FlyClip() {
     next.labels = next.labels.map(action=>({...action,title:t(action.title)}));
     actions.set(next);
     const width = barWidth(next.labels);
-    const size = {width, height: 44};
+    const size = {width, height: BAR_HEIGHT};
     const origin = {x: next.x - width / 2, y: next.y};
     const existing = Window.get('selection');
     if (existing) existing.setBounds({origin, size});
     else Window.open(() => (
-      <View class="flex-1 flex-row items-center justify-center bg-popover rounded-lg border border-border p-1">
-        {actions().labels.map((action,index) => <ActionButton action={action} onPress={()=>{
-          if (!Toolbar.run(actions().rev,index)) close();
-        }} />)}
-      </View>
+      <ActionToolbar actions={actions().labels} onAction={index => {
+        if (!Toolbar.run(actions().rev,index)) close();
+        refreshState();
+      }}/>
     ), {id:'selection', title:'FlyClip Actions',kind:'overlay', focusable:false, pointerEvents:'auto', defaultPosition:origin,defaultSize:size});
+    refreshState();
   }
   function change(key:string,value:string,enabled:boolean) {
     const issue = Toolbar.change(key,value,enabled);
     error.set(issue);
     if (issue) return false;
     close();
-    state.set(JSON.parse(Toolbar.snapshot()));
+    refreshState();
     if (['language','appearance','accent','material'].includes(key)) applyAppearance(state());
     syncPolling();
     return true;
   }
   function syncPolling(){
     clearInterval(timer);
-    if (state().auto || state().shortcutEnabled) timer=setInterval(poll,32);
+    if (state().auto || state().hold || state().shortcutEnabled) timer=setInterval(poll,32);
   }
   const system=systemControls(state,change,()=>{if(!Toolbar.trigger())error.set(t('快捷键尚未启用'));});
   const SystemPanel=system.Panel;
   syncPolling();
-  cleanup(()=>{updates.dispose();clearInterval(timer);system.dispose();Toolbar.dismiss();close();});
   const install = installer(()=>{query.set('');state.set(JSON.parse(Toolbar.snapshot()));});
   const InstallMenu=install.Menu, InstallStatus=install.Status, InstallConfirm=install.Confirm;
   async function openExternal(url: string) {
@@ -91,6 +105,103 @@ function FlyClip() {
     try { if ((await openUrl(url)).opened) return; } catch {}
     error.set((english()?'Open in your browser: ':'请在浏览器中打开 ')+url);
   }
+  const ruleSubs = ruleSubscriptionController(
+    refreshState,
+    () => { tab.set(5); void updates.check(true); },
+    openExternal,
+  );
+  const RuleSubDialogs = ruleSubs.Dialogs;
+  function handleIncomingArgs(rawArgs: string[]) {
+    for (const raw of rawArgs) {
+      const arg = raw.trim().replace(/^"|"$/g, '');
+      if (!arg) continue;
+      showMain();
+      if (arg.startsWith('flyclip://')) {
+        const body = arg.slice('flyclip://'.length);
+        const [actionPart, queryPart = ''] = body.split('?', 2);
+        const action = actionPart.replace(/^\/+|\/+$/g, '');
+        if (action === 'subscribe-rules' || action === 'rules') {
+          tab.set(2);
+          void ruleSubs.probeSource('url', arg);
+        } else if (action === 'install-extension' || action === 'install') {
+          const params = queryPart.split('&');
+          let extUrl = '';
+          for (const pair of params) {
+            const idx = pair.indexOf('=');
+            if (idx > 0 && pair.slice(0, idx) === 'url') {
+              extUrl = decodeURIComponent(pair.slice(idx + 1).replace(/\+/g, ' '));
+            }
+          }
+          if (extUrl) {
+            tab.set(1);
+            void install.prepare('url', extUrl);
+          }
+        }
+      } else if (/\.json$/i.test(arg)) {
+        tab.set(2);
+        void ruleSubs.probeSource('drop', arg);
+      } else if (/\.(flyclipextz|popclipextz)$/i.test(arg)) {
+        tab.set(1);
+        void install.prepare('drop', `file:///${arg.replace(/\\/g, '/')}`);
+      }
+    }
+  }
+  let initialArgs: string[] = [];
+  try {
+    initialArgs = JSON.parse(Toolbar.takeLaunchArgs());
+  } catch {}
+  const startSilently = isAvailable && !!state().silentStart && !initialArgs.some(a => a.trim().length > 0);
+  const mainOpen = signal(!startSilently);
+  let disposeHud: (() => void) | undefined;
+  function showMain() {
+    disposeHud?.();
+    const existing = Window.get('main');
+    if (existing) {
+      existing.focus();
+      return;
+    }
+    mainOpen.set(true);
+    queueMicrotask(() => Window.get('main')?.focus());
+  }
+  const offSecondInstance = isAvailable
+    ? Application.on('secondInstance', ({ args }) => handleIncomingArgs(args))
+    : undefined;
+  const offReopen = Application.on('reopen', () => showMain());
+  if (isAvailable) {
+    Application.setQuitMode('explicit');
+    effect(() => {
+      Tray.set({
+        icon: logo,
+        tooltip: 'FlyClip',
+        onClick: () => showMain(),
+        menu: [
+          { label: t('显示主界面'), onSelect: () => showMain() },
+          { label: t('打开扩展中心'), onSelect: () => { tab.set(1); error.set(''); showMain(); } },
+          { type: 'separator' },
+          { label: t('划词弹出'), checked: !!state().auto, onSelect: () => change('auto', '', !state().auto) },
+          { label: t('长按粘贴'), checked: !!state().hold, onSelect: () => change('hold', '', !state().hold) },
+          { type: 'separator' },
+          { label: t('退出'), onSelect: () => Application.quit() },
+        ],
+      });
+    });
+    if (startSilently) {
+      disposeHud = showStartupHud({
+        subtitle: () =>
+          state().shortcutEnabled && state().hotkey
+            ? `${t('划词即刻弹出，或按')} ${state().hotkey}`
+            : state().auto
+              ? t('选中文本即刻弹出工具条')
+              : state().hold
+                ? t('长按输入区即可弹出粘贴')
+                : t('点击托盘图标打开主界面'),
+        onOpenMain: showMain,
+      });
+    }
+  }
+  handleIncomingArgs(initialArgs);
+  void ruleSubs.sync('@startup', false);
+  cleanup(()=>{updates.dispose();clearInterval(timer);system.dispose();offSecondInstance?.();offReopen();disposeHud?.();if(isAvailable)Tray.set(null);Toolbar.dismiss();close();});
   function triggers() {
     return <View class={panel()}>
       <Setting label={t('选中文字后显示工具条')} detail={english()?'Show matching actions next to selected text.':'在选区旁显示适用的扩展动作。'} checked={state().auto} onChange={v=>change('auto','',v)} />
@@ -99,14 +210,38 @@ function FlyClip() {
     </View>;
   }
   const active = () => state().extensions.filter(e=>e.enabled && !e.separator && !e.error);
-  const rules = () => state().apps.length + state().sites.length;
-  return <Window id="main" onFocusChange={({focused})=>{if(focused)void updates.check();}} title="FlyClip" titleBar={{style:'hidden',height:42}} defaultSize={{width:960,height:650}} minSize={{width:780,height:510}} defaultPosition="center" backdrop={material()}>
+  const previewActions = (): Action[] => {
+    const raw = state().preview;
+    if (Array.isArray(raw)) return raw.map(a => ({ ...a, title: t(a.title) }));
+    const fallback: Action[] = [];
+    let separator = false;
+    for (const entry of state().extensions) {
+      if (entry.separator) { separator = fallback.length > 0; continue; }
+      if (!entry.enabled || entry.error) continue;
+      const icon = entry.id === 'flyclip.open-link' ? 'link' : entry.id.startsWith('flyclip.') ? entry.id.slice(8) : null;
+      fallback.push({ title: t(entry.name), icon, separator });
+      separator = false;
+    }
+    return fallback;
+  };
+  const subscribedRuleCount = () => (state().subscriptions??[]).reduce((sum,s)=>sum+(s.enabled?s.activeCount:0),0);
+  const rules = () => state().activeRuleCount ?? (subscribedRuleCount() + state().apps.length + state().sites.length);
+  const todayCounts = () => state().todayStats?.extensions ?? {};
+  const todayPopups = () => state().todayStats?.popups ?? 0;
+  const todayRuns = () => state().todayStats?.runs ?? Object.values(todayCounts()).reduce((sum, n) => sum + n, 0);
+  const todayTop = () => {
+    const counts = todayCounts();
+    return state().extensions
+      .filter(e => !e.separator && (counts[e.id] ?? 0) > 0)
+      .map((entry, idx) => ({ entry, idx, count: counts[entry.id] ?? 0 }))
+      .sort((a, b) => b.count - a.count || a.idx - b.idx);
+  };
+  return <Window id="main" open={mainOpen()} onOpenChange={({open})=>{mainOpen.set(open);}} onFocusChange={({focused})=>{if(focused){refreshState();void updates.check();void ruleSubs.sync('',false);}}} title="FlyClip" titleBar={{style:'hidden',height:42}} defaultSize={{width:960,height:650}} minSize={{width:780,height:510}} defaultPosition="center" backdrop={material()}>
     <View class={`flex-1 flex-row min-w-0 min-h-0 ${material()==='none'?'bg-background':material()==='hud'?'bg-[#F4F5F7]/[0.48] dark:bg-[#1A1A1E]/[0.48]':'bg-transparent'}`}>
-      <Sidebar hasUpdate={!!updates.available()} tab={tab()} enabled={state().auto} counts={[0,active().length,rules()]} onSelect={i=>{tab.set(i);error.set('');}}/>
+      <Sidebar hasUpdate={!!updates.available()} tab={tab()} auto={!!state().auto} hold={!!state().hold} counts={[0,active().length,rules()]} onSelect={i=>{tab.set(i);error.set('');}} onToggle={(k,v)=>{change(k,'',v);}}/>
       <View class="flex-1 min-w-0 min-h-0">
-        <View desktop={{windowDrag:true}} class="shrink-0 flex-row items-center" style={{height:isAvailable?Math.max(titleBar().height||0,44):44,paddingLeft:16,paddingRight:isAvailable?Math.max(titleBar().right+14,152):16}}>
-          <View class="flex-1"/><Text class="text-[14px] font-semibold text-foreground">{t(pages[tab()])}</Text>
-          <View class="flex-1 items-end"><View class="flex-row items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/[0.05] dark:bg-white/[0.09]"><View class={`w-1.5 h-1.5 rounded-full ${state().auto?'bg-success':'bg-muted-foreground'}`}/><Text class="text-[11.5px] text-foreground">{state().auto?t('监听中'):t('已暂停')}</Text></View></View>
+        <View desktop={{windowDrag:true}} class="shrink-0 flex-row items-center justify-center" style={{height:isAvailable?Math.max(titleBar().height||0,44):44,paddingLeft:isAvailable?Math.max(titleBar().right+14,152):16,paddingRight:isAvailable?Math.max(titleBar().right+14,152):16}}>
+          <Text class="text-[14px] font-semibold text-foreground">{t(pages[tab()])}</Text>
         </View>
         <UiPageTransition keyId={()=>pages[tab()]}>
         <Scroll class="flex-1 min-h-0" contentClass="p-3.5 flex-col gap-3 pb-6">
@@ -116,20 +251,69 @@ function FlyClip() {
               <AppleCard class="flex-1" title={t('扩展')} icon="layers" right={<Text class="text-success text-[14px] font-semibold">{active().length} {english()?'active':'已启用'}</Text>}>
                 <Text class="text-[12px] text-muted-foreground">{t('内置')} {active().filter(e=>e.builtin).length}  ·  {t('本地')} {active().filter(e=>!e.builtin).length}</Text>
               </AppleCard>
-              <AppleCard class="flex-1" title={t('划词规则')} icon="filter" right={<Text class="text-[#B76100] dark:text-[#FF9F0A] text-[14px] font-semibold">{rules()}{english()?'':' 条'}</Text>}>
-                <Text class="text-[12px] text-muted-foreground">{english()?'Apps':'应用'} {state().apps.length}  ·  {english()?'Sites':'网址'} {state().sites.length}{english()?'':' 条'}</Text>
+              <AppleCard class="flex-1" title={t('划词规则')} icon="filter" right={<Text class="text-warning text-[14px] font-semibold">{rules()}{english()?'':' 条'}</Text>}>
+                <Text class="text-[12px] text-muted-foreground">{english()?'Subscriptions':'订阅'} {subscribedRuleCount()}  ·  {english()?'Apps':'应用'} {state().apps.length}  ·  {english()?'Sites':'网址'} {state().sites.length}</Text>
               </AppleCard>
             </View>
-            <AppleCard title={t('划词与长按')} icon="sliders" bodyClass="gap-1">
-              <Setting label={t('选中文字后显示工具条')} detail={english()?'Show matching actions next to selected text.':'在选区旁显示适用的扩展动作。'} checked={state().auto} onChange={v=>change('auto','',v)}/>
-              <View class="h-px bg-border"/>
-              <Setting label={t('长按输入区')} detail={`${t('按住鼠标')} ${state().delay} ${t('毫秒后显示粘贴动作。')}`} checked={state().hold} onChange={v=>change('hold','',v)}/>
+            <AppleCard
+              title={t('工具条动作')}
+              icon="appWindow"
+              subtitle={t('实时预览工具条样式与顺序。实际弹出的动作随选区内容变化。')}
+              right={<Choice icon="layers" label={t('管理扩展')} selected={false} onPress={()=>tab.set(1)}/>}
+            >
+              <View class="min-h-[82px] px-4 py-4 rounded-[10px] bg-black/[0.026] dark:bg-black/[0.22] border border-black/[0.04] dark:border-white/[0.055] items-center justify-center">
+                {previewActions().length ? (
+                  <ActionToolbar preview testID="toolbar-preview" actions={previewActions()} onAction={()=>{}}/>
+                ) : (
+                  <View class="items-center gap-2.5">
+                    <Text class="text-[12.5px] text-muted-foreground">{t('暂无已启用的工具条动作')}</Text>
+                    <Choice label={t('选择要启用的扩展')} selected={false} onPress={()=>tab.set(1)}/>
+                  </View>
+                )}
+              </View>
             </AppleCard>
-            <AppleCard title={t('工具条动作')} icon="appWindow" subtitle={t('点击动作可前往对应扩展。实际显示的动作随选区变化。')} bodyClass="gap-1">
-              {active().map(e=><View role="button" accessible accessibilityLabel={t(e.name)} onPress={()=>{query.set(t(e.name));tab.set(1);}} class="h-[34px] flex-row items-center gap-2 rounded-md px-2 hover:bg-muted">
-                <Icon name={e.builtin?'layers':'code'} size={14} tone="muted-foreground"/><Text class="flex-1 text-foreground text-[13px]">{t(e.name)}</Text><Text class="text-[11px] text-muted-foreground">{e.builtin?t('内置'):t('本地')}</Text><Icon name="chevronRight" size={12} tone="muted-foreground"/>
-              </View>)}
-              {!active().length && <Choice label={t('选择要启用的扩展')} selected={false} onPress={()=>tab.set(1)}/>}
+            <AppleCard
+              title={t('今日统计')}
+              icon="activity"
+              right={<Choice icon="barChart" label={t('详细统计')} selected={false} onPress={()=>tab.set(3)}/>}
+              bodyClass="gap-2.5"
+            >
+              <View class="flex-row items-center rounded-[10px] px-4 py-3 bg-black/[0.028] dark:bg-white/[0.045]">
+                <View testID="today-popups" class="flex-1 min-w-0 gap-0.5">
+                  <Text class="text-[11.5px] font-medium text-muted-foreground">{t('今日弹出')}</Text>
+                  <View class="flex-row items-baseline gap-1">
+                    <Text class="text-[22px] font-semibold tracking-[-0.02em] text-foreground">{todayPopups()}</Text>
+                    {!english() && <Text class="text-[12px] text-muted-foreground">次</Text>}
+                  </View>
+                </View>
+                <View class="w-px h-8 mx-4 bg-black/[0.07] dark:bg-white/[0.09]"/>
+                <View testID="today-runs" class="flex-1 min-w-0 gap-0.5">
+                  <Text class="text-[11.5px] font-medium text-muted-foreground">{t('动作执行')}</Text>
+                  <View class="flex-row items-baseline gap-1">
+                    <Text class="text-[22px] font-semibold tracking-[-0.02em] text-foreground">{todayRuns()}</Text>
+                    {!english() && <Text class="text-[12px] text-muted-foreground">次</Text>}
+                  </View>
+                </View>
+                <View class="w-px h-8 mx-4 bg-black/[0.07] dark:bg-white/[0.09]"/>
+                <View testID="today-top" class="flex-1 min-w-0 gap-0.5">
+                  <Text class="text-[11.5px] font-medium text-muted-foreground">{t('最常使用')}</Text>
+                  <Text class="text-[15px] font-semibold text-foreground truncate">
+                    {todayTop()[0] ? t(todayTop()[0].entry.name) : t('暂无')}
+                  </Text>
+                </View>
+              </View>
+              {todayTop().length > 0 && <View testID="today-extensions">
+                {todayTop().slice(0, 3).map((item,index) => <View>
+                  {index>0 && <View class="ml-[36px] h-px bg-black/[0.055] dark:bg-white/[0.07]"/>}
+                  <View class="min-h-[34px] flex-row items-center gap-2.5 py-1">
+                    <View class="w-[26px] h-[26px] rounded-[7px] items-center justify-center bg-black/[0.045] dark:bg-white/[0.09]">
+                      <ExtensionGlyph entry={item.entry} active sizeClass="w-3.5 h-3.5"/>
+                    </View>
+                    <Text class="flex-1 min-w-0 text-[13px] font-medium text-foreground truncate">{t(item.entry.name)}</Text>
+                    <Text class="text-[13px] font-semibold text-foreground">{`${item.count}${english()?'':' 次'}`}</Text>
+                  </View>
+                </View>)}
+              </View>}
             </AppleCard>
           </View>}
           {tab()===1 && <View testID="extension-drop" class={`gap-3 min-h-[410px] ${install.hover()?'bg-muted rounded-xl':''}`} onFileDragEnter={()=>install.hover.set(true)} onFileDragLeave={()=>install.hover.set(false)} onFileDrop={install.drop}>
@@ -147,8 +331,9 @@ function FlyClip() {
             <InstallStatus/>
             <ExtensionList update={install.update} items={state().extensions} query={query()} change={change}/>
           </View>}
-          {tab()===2 && <Rules apps={state().apps} sites={state().sites} change={change}/>}
-          {tab()===3 && <View class="gap-3">
+          {tab()===2 && <Rules apps={state().apps} sites={state().sites} subscriptions={state().subscriptions??[]} ruleSubs={ruleSubs} change={change}/>}
+          {tab()===3 && <Statistics extensions={state().extensions} revision={statsRev()}/>}
+          {tab()===4 && <View class="gap-3">
             <Appearance prefs={state()} change={change}/>
             <Text class={heading}>{t('触发与位置')}</Text>
             {triggers()}
@@ -167,7 +352,7 @@ function FlyClip() {
             </View>
             <SystemPanel/>
           </View>}
-          {tab()===4 && <View class="gap-3">
+          {tab()===5 && <View class="gap-3">
             <View class={`p-6 flex-row items-center gap-2 ${panel()}`}>
               <View class="flex-1 gap-1">
                 <Text class="font-semibold text-[22px] text-foreground">FlyClip</Text>
@@ -184,7 +369,7 @@ function FlyClip() {
             </View>
             <UpdateCard updates={updates} priority={state().updatePriority} onPriority={value=>change('updatePriority',value,true)}/>
           </View>}
-        </Scroll></UiPageTransition><InstallConfirm/>
+        </Scroll></UiPageTransition><InstallConfirm/><RuleSubDialogs/>
       </View>
     </View>
   </Window>;

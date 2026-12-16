@@ -8,7 +8,7 @@ try {
     nsh build --release -o $assets
     if ($LASTEXITCODE) { throw 'NSH build failed' }
     $manifest = '.nsh/rust/windows-app/Cargo.toml'
-    cargo build --manifest-path $manifest --profile runner --no-default-features --features js,svg,updater,net,crypto,zlib
+    cargo build --manifest-path $manifest --profile runner --no-default-features --features js,svg,plot,updater,net,crypto,zlib
     if ($LASTEXITCODE) { throw 'Windows host build failed' }
     $metadata = cargo metadata --manifest-path $manifest --format-version 1 --no-deps | ConvertFrom-Json
     $bin = $metadata.packages | Where-Object name -eq 'nsh-app-flyclip-native-windows-app'

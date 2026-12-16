@@ -5,7 +5,10 @@ pub mod ole;
 pub mod text;
 pub mod uia;
 
+use std::sync::Arc;
+
 use crate::hook::gesture::Trigger;
+use crate::manifest::{CompiledRules, EditablePolicy, EffectiveWindowProfile};
 use crate::types::{CaptureMethod, Point, PosLevel, Selection};
 use crate::win;
 
@@ -18,7 +21,7 @@ pub struct Engine {
     uia: Option<uia::UiaCapture>,
     clipboard: clipboard::ClipboardTier,
     clipboard_enabled: bool,
-    app_rules: Vec<crate::rules::AppRule>,
+    rules: Arc<CompiledRules>,
 }
 
 impl Engine {
@@ -39,9 +42,9 @@ impl Engine {
         };
         Self {
             uia,
-            clipboard: clipboard::ClipboardTier::default(),
+            clipboard: clipboard::ClipboardTier,
             clipboard_enabled: false,
-            app_rules: Vec::new(),
+            rules: Arc::new(CompiledRules::default()),
         }
     }
 
@@ -54,9 +57,14 @@ impl Engine {
         self.clipboard_enabled = enabled;
     }
 
-    /// Set application capture strategy rules.
+    /// Set application capture strategy rules (local rules only).
     pub fn set_app_rules(&mut self, rules: Vec<crate::rules::AppRule>) {
-        self.app_rules = rules;
+        self.rules = Arc::new(CompiledRules::from_local(&rules, &[]));
+    }
+
+    /// Set the unified compiled ruleset (user overrides + active subscriptions).
+    pub fn set_compiled_rules(&mut self, rules: Arc<CompiledRules>) {
+        self.rules = rules;
     }
 
     /// Capture the selection a completed gesture just produced.
@@ -65,91 +73,107 @@ impl Engine {
     /// rather than an automatic gesture. It relaxes the clipboard tier's guards, since an explicit
     /// request carries intent that an automatic mouse drag does not.
     pub fn capture(&self, trigger: &Trigger, triggered_by_user: bool) -> Option<Selection> {
-        // Deliberately the foreground window rather than the gesture's own
-        // hwnd: by now focus has settled, and that is what the UIA tree is
-        // rooted at.
         let hwnd = win::foreground_window()?;
         let process = win::process_name(hwnd).unwrap_or_default();
-
-        // Sample I-Beam cursor status once at entry to avoid repeated Win32 GetCursorInfo queries
         let is_ibeam =
             win::is_cursor_ibeam(trigger.down_cursor) || win::is_cursor_ibeam(trigger.up_cursor);
 
-        // When triggered by user hotkey, bypass gesture heuristics and proceed to capture
-        if !triggered_by_user {
-            // If the cursor is NOT I-Beam, check if the gesture occurred on the Windows Desktop,
-            // Taskbar, or in a File Manager where gestures represent file/shell manipulation.
-            if !is_ibeam {
-                let start_hwnd = unsafe {
-                    windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(
-                        windows::Win32::Foundation::POINT {
-                            x: trigger.mouse_start.x,
-                            y: trigger.mouse_start.y,
-                        },
-                    )
-                };
-                let end_hwnd = unsafe {
-                    windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(
-                        windows::Win32::Foundation::POINT {
-                            x: trigger.mouse_end.x,
-                            y: trigger.mouse_end.y,
-                        },
-                    )
-                };
-                let trigger_hwnd = win::to_hwnd(trigger.hwnd);
+        let trigger_hwnd = win::to_hwnd(trigger.hwnd);
+        let point_hwnd = win::window_from_point(trigger.mouse_end);
+        let start_hwnd = win::window_from_point(trigger.mouse_start);
 
-                // 1. Desktop or Taskbar suppression
-                if win::is_desktop_or_taskbar_window(hwnd)
-                    || (!start_hwnd.is_invalid() && win::is_desktop_or_taskbar_window(start_hwnd))
-                    || (!end_hwnd.is_invalid() && win::is_desktop_or_taskbar_window(end_hwnd))
-                    || (trigger.hwnd != 0 && win::is_desktop_or_taskbar_window(trigger_hwnd))
-                {
-                    tracing::debug!(
-                        process = %process,
-                        "gesture on Windows Desktop or Taskbar with non-IBeam cursor; ignoring"
-                    );
-                    return None;
-                }
+        let fg_snap = win::window_snapshot(hwnd, Some(&process));
+        let snap_other = |h: windows::Win32::Foundation::HWND| {
+            (h != hwnd && !h.is_invalid() && !h.0.is_null()).then(|| win::window_snapshot(h, None))
+        };
+        let trigger_snap = snap_other(trigger_hwnd);
+        let point_snap = snap_other(point_hwnd);
+        let start_snap = if start_hwnd == point_hwnd {
+            point_snap.clone()
+        } else {
+            snap_other(start_hwnd)
+        };
 
-                // 2. File Manager suppression (Explorer, Total Commander, Directory Opus, etc.)
-                if win::is_file_manager_process(&process)
-                    || (!start_hwnd.is_invalid() && win::is_file_manager_window(start_hwnd))
-                    || (!end_hwnd.is_invalid() && win::is_file_manager_window(end_hwnd))
-                    || (trigger.hwnd != 0 && win::is_file_manager_window(trigger_hwnd))
-                {
-                    tracing::debug!(
-                        process = %process,
-                        "gesture in file manager with non-IBeam cursor (file/folder interaction); ignoring"
-                    );
-                    return None;
-                }
+        let profile = self.rules.resolve_capture_profile(
+            &fg_snap,
+            trigger_snap.as_ref(),
+            point_snap.as_ref(),
+            start_snap.as_ref(),
+            point_snap.as_ref(),
+        );
+
+        // When triggered by user hotkey, bypass gesture heuristics and proceed to capture.
+        if !triggered_by_user && !is_ibeam {
+            if win::is_desktop_or_taskbar_window(hwnd)
+                || (!start_hwnd.is_invalid() && win::is_desktop_or_taskbar_window(start_hwnd))
+                || (!point_hwnd.is_invalid() && win::is_desktop_or_taskbar_window(point_hwnd))
+                || (trigger.hwnd != 0 && win::is_desktop_or_taskbar_window(trigger_hwnd))
+            {
+                tracing::debug!(
+                    process = %process,
+                    "gesture on Windows Desktop or Taskbar with non-IBeam cursor; ignoring"
+                );
+                return None;
+            }
+
+            if profile.suppress_non_ibeam {
+                tracing::debug!(
+                    process = %process,
+                    "gesture suppressed by rule with non-IBeam cursor; ignoring"
+                );
+                return None;
+            }
+
+            if !profile.client_insets.is_zero()
+                && (!win::is_point_inside_client_insets(
+                    hwnd,
+                    trigger.mouse_start,
+                    profile.client_insets,
+                ) || (trigger.kind != crate::hook::gesture::TriggerKind::Drag
+                    && !win::is_point_inside_client_insets(
+                        hwnd,
+                        trigger.mouse_end,
+                        profile.client_insets,
+                    )))
+            {
+                tracing::debug!(
+                    process = %process,
+                    "non-IBeam gesture outside adapter clientInsets; ignoring"
+                );
+                return None;
             }
         }
 
-        let app_mode = crate::rules::match_app_rule(&process, &self.app_rules);
+        if !triggered_by_user && profile.is_trigger_disabled(trigger.kind) {
+            tracing::debug!(
+                process = %process,
+                kind = ?trigger.kind,
+                "gesture trigger suppressed by rule"
+            );
+            return None;
+        }
 
-        // 1. If this app is configured as Disabled and not triggered by user hotkey,
-        // exit immediately in 0ms without performing UIA or clipboard operations.
-        if app_mode == Some(crate::rules::AppCaptureMode::Disabled) && !triggered_by_user {
+        if profile.mode == Some(crate::rules::AppCaptureMode::Disabled) && !triggered_by_user {
             tracing::info!(process = %process, "selection suppressed by disabled app rule");
             return None;
         }
 
-        let trigger_hwnd = win::to_hwnd(trigger.hwnd);
-        let point_hwnd = win::window_from_point(trigger.mouse_end);
-        let is_image_viewer = win::is_image_viewer_window(hwnd)
-            || (trigger.hwnd != 0 && win::is_image_viewer_window(trigger_hwnd))
-            || (!point_hwnd.is_invalid() && win::is_image_viewer_window(point_hwnd));
+        let prefer_place = match profile.prefer_place {
+            crate::manifest::BarPlacePolicy::Below => Some(crate::types::Place::Below),
+            crate::manifest::BarPlacePolicy::Above => Some(crate::types::Place::Above),
+            _ => None,
+        };
 
-        // Fast path for Hold gestures: there is no selected text to extract.
-        // Bypassing full UIA text selection search cuts latency from 200ms+ to < 0.2ms.
+        // Fast path for Hold gestures: no selected text to extract.
         if trigger.kind == crate::hook::gesture::TriggerKind::Hold {
-            let (is_editable, is_uia) = self.resolve_point_editability(
+            let (is_editable, is_uia) = self.resolve_editability(
                 hwnd,
+                trigger,
+                trigger_hwnd,
+                point_hwnd,
                 &process,
-                trigger.mouse_end,
+                &profile,
                 is_ibeam,
-                is_image_viewer,
             );
 
             if !is_editable {
@@ -158,7 +182,6 @@ impl Engine {
                     x = trigger.mouse_end.x,
                     y = trigger.mouse_end.y,
                     is_ibeam,
-                    is_image_viewer,
                     "Hold gesture on non-editable area; silently ignoring"
                 );
                 return None;
@@ -176,6 +199,7 @@ impl Engine {
                 method,
                 pos_level: trigger.fallback_pos_level,
                 is_editable: true,
+                prefer_place,
                 mouse_start: trigger.mouse_start,
                 mouse_end: trigger.mouse_end,
                 process,
@@ -185,14 +209,50 @@ impl Engine {
             });
         }
 
-        let attempt = match &self.uia {
-            // Where the gesture ended, so the tree can be searched from the
-            // control the user was actually pointing at.
-            Some(uia) => uia.capture(trigger.mouse_end),
-            None => uia::UiaAttempt::default(),
+        // Auto-copy adapter path (e.g. terminals publishing selection directly on release)
+        if let Some(auto_ms) = profile.auto_copy_ms.filter(|&ms| ms > 0)
+            && !triggered_by_user
+            && win::same_root_window(trigger_hwnd, hwnd)
+            && trigger.clipboard_sequence != 0
+            && profile.mode != Some(crate::rules::AppCaptureMode::PureUia)
+            && (self.clipboard_enabled
+                || profile.mode == Some(crate::rules::AppCaptureMode::Aggressive))
+            && let Some(text) = clipboard::read_auto_copy(trigger, auto_ms)
+        {
+            let (is_editable, _) = self.resolve_editability(
+                hwnd,
+                trigger,
+                trigger_hwnd,
+                point_hwnd,
+                &process,
+                &profile,
+                is_ibeam,
+            );
+            return Some(Selection {
+                text,
+                is_editable,
+                prefer_place,
+                process,
+                hwnd: trigger.hwnd,
+                mouse_start: trigger.mouse_start,
+                mouse_end: trigger.mouse_end,
+                trigger_kind: Some(trigger.kind),
+                method: CaptureMethod::Clipboard,
+                pos_level: trigger.fallback_pos_level,
+                ..Default::default()
+            });
+        }
+
+        let attempt = if profile.uia_skip {
+            uia::UiaAttempt::default()
+        } else {
+            match &self.uia {
+                Some(uia) => uia.capture(trigger.mouse_end),
+                None => uia::UiaAttempt::default(),
+            }
         };
 
-        let is_editable = if is_image_viewer {
+        let is_editable = if profile.editable == EditablePolicy::Never {
             false
         } else {
             attempt
@@ -200,12 +260,14 @@ impl Engine {
                 .as_ref()
                 .map(|o| o.is_editable)
                 .unwrap_or_else(|| {
-                    self.resolve_point_editability(
+                    self.resolve_editability(
                         hwnd,
+                        trigger,
+                        trigger_hwnd,
+                        point_hwnd,
                         &process,
-                        trigger.mouse_end,
+                        &profile,
                         is_ibeam,
-                        is_image_viewer,
                     )
                     .0
                 })
@@ -218,6 +280,7 @@ impl Engine {
             hwnd: hwnd.0 as isize,
             trigger_kind: Some(trigger.kind),
             is_editable,
+            prefer_place,
             ..Default::default()
         };
 
@@ -234,10 +297,6 @@ impl Engine {
             });
         }
 
-        // UIA read the text but could not place it. Better than the clipboard
-        // tier in every way that matters: nothing global is disturbed, nothing
-        // can fail halfway, and the bar merely falls back to the mouse for its
-        // position — which is what `PosLevel` is for.
         if let Some(text) = attempt.text_only {
             tracing::debug!(
                 process = %process,
@@ -258,27 +317,29 @@ impl Engine {
             "UIA yielded no selection; falling through"
         );
 
-        // Determine whether this application permits synthetic copy key injection:
-        // - AppCaptureMode::PureUia => Strictly prohibited (always non-invasive deferred)
-        // - AppCaptureMode::Aggressive => Allowed
-        // - None (unconfigured app) => Respects global clipboard_fallback setting and cursor heuristics
-        let allow_synthetic_keys = match app_mode {
-            Some(crate::rules::AppCaptureMode::PureUia) => false,
-            Some(crate::rules::AppCaptureMode::Aggressive) => true,
-            _ => {
-                self.clipboard_enabled
-                    && self.clipboard.should_attempt(
-                        trigger,
-                        &process,
-                        attempt.control_type,
-                        triggered_by_user,
-                    )
+        let allow_synthetic_keys = if !profile.allow_ctrl_c {
+            false
+        } else {
+            match profile.mode {
+                Some(crate::rules::AppCaptureMode::PureUia) => false,
+                Some(crate::rules::AppCaptureMode::Aggressive) => true,
+                _ => {
+                    self.clipboard_enabled
+                        && self.clipboard.should_attempt(
+                            trigger,
+                            attempt.control_type,
+                            triggered_by_user,
+                            profile.suppress_non_ibeam,
+                            profile.cursor_exempt,
+                        )
+                }
             }
         };
 
         if allow_synthetic_keys {
-            // Fetch selected text via clipboard fallback (with snapshot & restore)
-            if let Some(text) = self.clipboard.fetch_on_demand(&process)
+            if let Some(text) = self
+                .clipboard
+                .fetch_on_demand_with(profile.staged_write_ms, profile.copy_shortcut)
                 && !text.trim().is_empty()
             {
                 tracing::debug!(
@@ -296,10 +357,6 @@ impl Engine {
             }
         }
 
-        // When UIA and clipboard fallback yielded no selected text:
-        // 1. DoubleClick without text selection:
-        //    - In an editable area => Offer Paste-only bar (PopClip standard empty insertion point behavior).
-        //    - Non-editable area => Decline completely (0 popup).
         if trigger.kind == crate::hook::gesture::TriggerKind::DoubleClick {
             if is_editable {
                 tracing::debug!(
@@ -309,7 +366,11 @@ impl Engine {
                 return Some(Selection {
                     text: String::new(),
                     deferred: false,
-                    method: CaptureMethod::UiAutomation,
+                    method: if profile.uia_skip {
+                        CaptureMethod::Clipboard
+                    } else {
+                        CaptureMethod::UiAutomation
+                    },
                     pos_level: trigger.fallback_pos_level,
                     is_editable: true,
                     ..base
@@ -319,11 +380,6 @@ impl Engine {
             return None;
         }
 
-        // 2. Drag / ShiftClick selection gestures:
-        // When both UIA and clipboard fallback yielded no selected text:
-        // A drag gesture with no selected text is only deferred if the cursor was explicitly I-Beam
-        // (e.g. PureUia / Non-invasive mode in Word/Excel where text was selected but not queried upfront).
-        // If the cursor was NOT I-Beam, the user was dragging a scrollbar, progress bar, slider, tab, or window element.
         let is_drag_on_scrollbar_or_control = matches!(
             attempt.control_type,
             Some(
@@ -340,7 +396,16 @@ impl Engine {
             )
         );
 
-        if !allow_synthetic_keys && is_ibeam && !is_drag_on_scrollbar_or_control {
+        let text_cursor = is_ibeam
+            || (profile.cursor_exempt
+                && (!win::is_standard_non_text_cursor(trigger.down_cursor)
+                    || !win::is_standard_non_text_cursor(trigger.up_cursor)));
+
+        if profile.allow_deferred
+            && !allow_synthetic_keys
+            && text_cursor
+            && !is_drag_on_scrollbar_or_control
+        {
             tracing::debug!(
                 process = %process,
                 is_ibeam,
@@ -356,54 +421,76 @@ impl Engine {
             });
         }
 
-        // On any Drag gesture where no text was captured and cursor is not I-Beam (e.g. scrollbar, progress bar),
-        // always decline to prevent unwanted popup.
         None
     }
 
-    /// Evaluates whether a screen point is editable, returning `(is_editable, via_uia)`.
-    ///
-    /// Order of precedence:
-    /// 1. Dedicated image viewer windows (`is_image_viewer`) => strictly read-only `(false, false)`.
-    /// 2. Known text/code editors or Win32 `Edit`/`RichEdit`/`Scintilla`/`_WwG` controls => `(true, false)`.
-    /// 3. UIA tri-state inspection (`point_editability`):
-    ///    - `Editable`: UIA verified an input box / `contenteditable` control => `(true, true)`.
-    ///    - `ReadOnly`: UIA verified read-only content (e.g. `Image`, OCR text on an image,
-    ///      read-only chat message or web paragraph) => `(false, false)` even if `is_ibeam` is true.
-    ///    - `Opaque`: UIA cannot see inner controls (e.g. WeChat DirectUI) => falls back to `(is_ibeam, false)`.
-    fn resolve_point_editability(
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_editability(
         &self,
         hwnd: windows::Win32::Foundation::HWND,
+        trigger: &Trigger,
+        trigger_hwnd: windows::Win32::Foundation::HWND,
+        point_hwnd: windows::Win32::Foundation::HWND,
         process: &str,
-        point: Point,
+        profile: &EffectiveWindowProfile,
         is_ibeam: bool,
-        is_image_viewer: bool,
     ) -> (bool, bool) {
-        if is_image_viewer {
-            return (false, false);
-        }
-        if win::is_window_editable(hwnd, process) || win::is_point_window_editable(point, process) {
-            return (true, false);
-        }
-        if let Some(uia) = self.uia.as_ref() {
-            match uia.point_editability(point, is_ibeam) {
-                uia::PointEditability::Editable => (true, true),
-                uia::PointEditability::ReadOnly => (false, false),
-                uia::PointEditability::Opaque => (is_ibeam, false),
+        match profile.editable {
+            EditablePolicy::Never => (false, false),
+            EditablePolicy::Always => (true, false),
+            EditablePolicy::Win32EditOnly => (win::is_win32_edit_only(point_hwnd), false),
+            EditablePolicy::ClientCursors => {
+                let matched = win::same_root_window(point_hwnd, hwnd)
+                    && (trigger.hwnd == 0 || win::same_root_window(trigger_hwnd, hwnd))
+                    && win::cursor_matches(trigger.down_cursor, &profile.editable_cursors)
+                    && win::cursor_matches(trigger.up_cursor, &profile.editable_cursors)
+                    && (!profile.client_area_only
+                        || win::is_client_point(point_hwnd, trigger.mouse_end));
+                (matched, false)
             }
-        } else {
-            (is_ibeam, false)
+            EditablePolicy::Default | EditablePolicy::Unknown => {
+                if !profile.is_browser
+                    && (win::is_window_editable(hwnd, process)
+                        || win::is_point_window_editable(trigger.mouse_end, process))
+                {
+                    return (true, false);
+                }
+                if profile.uia_skip {
+                    return (is_ibeam, false);
+                }
+                if let Some(uia) = self.uia.as_ref() {
+                    match uia.point_editability(trigger.mouse_end, is_ibeam) {
+                        uia::PointEditability::Editable => (true, true),
+                        uia::PointEditability::ReadOnly => (false, false),
+                        uia::PointEditability::Opaque => (is_ibeam, false),
+                    }
+                } else {
+                    (is_ibeam, false)
+                }
+            }
         }
     }
 }
 
 /// Read the text of a deferred selection without an [`Engine`].
-///
-/// The engine is apartment-bound and lives on the capture thread; a click is
-/// serviced somewhere else entirely. Nothing in this path needs UI Automation,
-/// so it does not need the engine either.
-pub fn fetch_deferred_text(process: &str) -> Option<String> {
-    clipboard::ClipboardTier::default().fetch_on_demand(process)
+pub fn fetch_deferred_text(_process: &str) -> Option<String> {
+    clipboard::ClipboardTier.fetch_on_demand(None, true)
+}
+
+/// Read the text of a deferred selection using rule-supplied clipboard policy.
+pub fn fetch_deferred_text_with(
+    staged_write_ms: Option<u32>,
+    allow_ctrl_c: bool,
+) -> Option<String> {
+    clipboard::ClipboardTier.fetch_on_demand(staged_write_ms, allow_ctrl_c)
+}
+
+/// Read the text of a deferred selection using a rule-configured copy shortcut.
+pub fn fetch_deferred_text_with_shortcut(
+    staged_write_ms: Option<u32>,
+    copy_shortcut: crate::manifest::CopyShortcut,
+) -> Option<String> {
+    clipboard::ClipboardTier.fetch_on_demand_with(staged_write_ms, copy_shortcut)
 }
 
 impl Default for Engine {

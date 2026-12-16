@@ -2,7 +2,7 @@ import { Canvas, Path2D, createAnimatedValue, effect, reduceMotion } from 'nsh';
 
 // MioBox's needle, layer spread and gear motion, plus FlyClip-specific glyphs.
 const gear = new Path2D("M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z");
-type Glyph = 'gauge' | 'layers' | 'filter' | 'settings' | 'info';
+type Glyph = 'gauge' | 'layers' | 'filter' | 'chart' | 'settings' | 'info';
 export function NavIcon(props: {name: Glyph; trigger:()=>number; color:string}) {
   const motion = createAnimatedValue(0);
   let last = 0;
@@ -36,6 +36,10 @@ export function NavIcon(props: {name: Glyph; trigger:()=>number; color:string}) 
       case 'filter':
         c.stroke(new Path2D('M3 4h18l-7 9v8l-4-2v-6Z'));
         c.translate(0,motion.mul(3));c.stroke(new Path2D('M9 7h6'));break;
+      case 'chart':
+        c.stroke(new Path2D('M6 20v-6'));
+        c.save();c.translate(0,motion.mul(-2));c.stroke(new Path2D('M12 20V5'));c.restore();
+        c.translate(0,motion.mul(1.5));c.stroke(new Path2D('M18 20v-10'));break;
       case 'settings':
         c.translate(12,12);c.rotate(motion);c.translate(-12,-12);c.stroke(gear);
         c.beginPath();c.arc(12,12,3.2,0,2*Math.PI);c.stroke();break;

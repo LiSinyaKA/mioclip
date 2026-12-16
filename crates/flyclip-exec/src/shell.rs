@@ -269,6 +269,9 @@ mod tests {
             modifiers: flyclip_ext::keycombo::Modifiers::default(),
             can_paste: false,
             process: "tests.exe",
+            copy_shortcut: Default::default(),
+            paste_shortcut: Default::default(),
+            paste_settle_ms: None,
         }
     }
 

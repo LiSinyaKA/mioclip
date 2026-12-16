@@ -14,7 +14,7 @@
   },
   "capabilities": {
     "windows": {
-      "max": 2,
+      "max": 3,
       "overlay": true
     },
     "application": true,

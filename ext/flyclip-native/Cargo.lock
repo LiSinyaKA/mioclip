@@ -475,7 +475,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "regex",
+ "semver",
  "serde",
+ "serde_json",
  "thiserror",
  "tracing",
  "uiautomation",
@@ -538,8 +540,10 @@ dependencies = [
  "flyclip-core",
  "flyclip-exec",
  "flyclip-ext",
+ "serde",
  "serde_json",
  "tracing",
+ "ureq",
  "windows",
 ]
 

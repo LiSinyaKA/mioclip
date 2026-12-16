@@ -47,8 +47,8 @@ use windows::Win32::System::Ole::{
     CF_PALETTE, CF_PRIVATEFIRST, CF_PRIVATELAST, CF_TEXT, CF_UNICODETEXT,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-    VK_CONTROL, VK_MENU, VK_RCONTROL, VK_SHIFT,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_INSERT, VK_MENU, VK_RCONTROL, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     IDC_ARROW, IDC_HAND, IDC_IBEAM, LoadCursorW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
@@ -79,14 +79,6 @@ const CTRL_C_BUDGET: std::time::Duration = std::time::Duration::from_millis(60);
 /// ten milliseconds late, which is enough to lose it. Spinning costs one core
 /// for the handful of milliseconds an app takes to answer a copy key.
 const RESPONSE_SPIN: std::time::Duration = std::time::Duration::from_millis(30);
-/// Settling time after the sequence number moves, before reading.
-///
-/// Only for apps that write the clipboard in stages; there is no general one.
-/// See the note at the call site.
-///
-/// Acrobat publishes plain text first and then overwrites it with RTF; reading
-/// at the first change gets a torn result.
-const STAGED_WRITE_SETTLE_MS: u64 = 135;
 /// How many times to ask for the clipboard before giving up.
 ///
 /// `OpenClipboard` fails immediately when another process holds the lock rather
@@ -152,63 +144,25 @@ pub fn stood_down() -> bool {
 
 const VK_C: i32 = b'C' as i32;
 
-/// Apps where the cursor-shape gate is bypassed.
-///
-/// PDF and office viewers draw their own cursors, so the shape never matches
-/// the system I-beam even directly over selectable text.
-const DEFAULT_CURSOR_DETECT_EXEMPT: &[&str] = &["acrobat.exe", "wps.exe", "cajviewer.exe"];
-
-/// Apps that write the clipboard in more than one stage.
-const DEFAULT_STAGED_WRITE: &[&str] = &[
-    "acrobat.exe",
-    "wps.exe",
-    "cajviewer.exe",
-    "foxitphantom.exe",
-];
-
-pub struct ClipboardTier {
-    cursor_detect_exempt: Vec<String>,
-    staged_write: Vec<String>,
-}
-
-impl Default for ClipboardTier {
-    fn default() -> Self {
-        Self {
-            cursor_detect_exempt: DEFAULT_CURSOR_DETECT_EXEMPT
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            staged_write: DEFAULT_STAGED_WRITE.iter().map(|s| s.to_string()).collect(),
-        }
-    }
-}
+#[derive(Default)]
+pub struct ClipboardTier;
 
 impl ClipboardTier {
     /// Whether it is worth disturbing the clipboard at all.
     ///
-    /// The gate is the cursor shape at press and release. An I-beam at either
-    /// end means the user was over text. An arrow or hand is ambiguous — it
-    /// happens over Chromium content too — so the focused control type breaks
-    /// the tie. Anything else was not a text selection.
-    ///
-    /// `control_type` is the focused element's type as observed during the UIA
-    /// attempt; pass `None` if that never ran.
+    /// The gate is the cursor shape at press and release, modulated by declarative
+    /// rule flags (`suppress_non_ibeam` and `cursor_exempt`).
     pub fn should_attempt(
         &self,
         trigger: &Trigger,
-        process: &str,
         control_type: Option<ControlType>,
         triggered_by_user: bool,
+        suppress_non_ibeam: bool,
+        cursor_exempt: bool,
     ) -> bool {
-        // Something on this desktop holds the clipboard open and we have
-        // already failed to give it back more than once. Refusing costs
-        // coverage; continuing costs the user their clipboard.
         if stood_down() {
             return false;
         }
-
-        // A hotkey-driven capture has no gesture behind it, so there is no
-        // cursor shape to reason about. Trust the user's explicit request.
         if triggered_by_user {
             return true;
         }
@@ -221,55 +175,58 @@ impl ClipboardTier {
             return true;
         }
 
-        // In file managers (Explorer, Total Commander, etc.) or Desktop/Taskbar, gestures with arrow or hand cursor
-        // represent interacting with files, desktop icons, or shell windows, NEVER selecting text.
-        if crate::win::is_file_manager_process(process)
+        if suppress_non_ibeam
             || (trigger.hwnd != 0
-                && (crate::win::is_file_manager_window(crate::win::to_hwnd(trigger.hwnd))
-                    || crate::win::is_desktop_or_taskbar_window(crate::win::to_hwnd(trigger.hwnd))))
+                && crate::win::is_desktop_or_taskbar_window(crate::win::to_hwnd(trigger.hwnd)))
         {
             return false;
         }
 
         if trigger.up_cursor != arrow && trigger.up_cursor != hand {
-            return in_list(process, &self.cursor_detect_exempt);
+            return cursor_exempt;
         }
 
-        // Arrow or hand. Chromium reports these over ordinary page text, so
-        // allow the control types it uses: Group is Chrome DevTools, Document
-        // and Text are ordinary pages.
+        // Arrow or hand: allow Chromium document/text/group controls.
         matches!(
             control_type,
             Some(ControlType::Group | ControlType::Document | ControlType::Text)
         )
     }
 
-    /// Make the foreground app copy its selection, and read it back.
-    ///
-    /// Only ever reached from a click on the bar: a selection nobody acts on
-    /// never disturbs the clipboard at all. That is what makes the guards this
-    /// used to carry unnecessary — the user's intent is no longer being
-    /// inferred from key state, it was expressed by pressing a button.
-    ///
-    /// Returns `None` if the app does not respond or the result is empty. The
-    /// clipboard is restored on every path that overwrote it.
-    pub fn fetch_on_demand(&self, process: &str) -> Option<String> {
+    /// Make the foreground app copy its selection using the default `Ctrl+C`, and read it back.
+    pub fn fetch_on_demand(
+        &self,
+        staged_write_ms: Option<u32>,
+        allow_ctrl_c: bool,
+    ) -> Option<String> {
+        let shortcut = if allow_ctrl_c {
+            crate::manifest::CopyShortcut::CtrlC
+        } else {
+            crate::manifest::CopyShortcut::None
+        };
+        self.fetch_on_demand_with(staged_write_ms, shortcut)
+    }
+
+    /// Make the foreground app copy its selection using the rule-configured copy shortcut.
+    pub fn fetch_on_demand_with(
+        &self,
+        staged_write_ms: Option<u32>,
+        copy_shortcut: crate::manifest::CopyShortcut,
+    ) -> Option<String> {
+        if matches!(
+            copy_shortcut,
+            crate::manifest::CopyShortcut::None | crate::manifest::CopyShortcut::Unknown
+        ) {
+            return None;
+        }
         let started = std::time::Instant::now();
 
-        // Deliberately not the MFC `WM_COMMAND`/`ID_EDIT_COPY` route, which
-        // reads cleaner but crashes JetBrains IDEs.
         let snapshot_started = std::time::Instant::now();
         let backup = ClipboardBackup::snapshot()?;
         let snapshot_ms = snapshot_started.elapsed().as_millis() as u64;
-        let staged = in_list(process, &self.staged_write);
 
-        // Directly invoke Ctrl+C: supported universally by all Windows applications,
-        // responding in 1~5ms when text is selected, and timing out in 60ms when empty.
-        let result = self.try_copy(&backup, staged);
+        let result = self.try_copy(&backup, staged_write_ms, copy_shortcut);
 
-        // The whole point of this breakdown: when the tier is slow, say which
-        // part of it was slow. Guessing at that has cost more time than any
-        // other question in this module.
         tracing::debug!(
             total_ms = started.elapsed().as_millis() as u64,
             snapshot_ms,
@@ -279,7 +236,12 @@ impl ClipboardTier {
         result
     }
 
-    fn try_copy(&self, backup: &ClipboardBackup, staged: bool) -> Option<String> {
+    fn try_copy(
+        &self,
+        backup: &ClipboardBackup,
+        staged_write_ms: Option<u32>,
+        copy_shortcut: crate::manifest::CopyShortcut,
+    ) -> Option<String> {
         // No "is Ctrl held?" veto here, deliberately.
         //
         // There used to be one, twice, from when this ran off a gesture: a held
@@ -291,11 +253,11 @@ impl ClipboardTier {
         // Refusing on it would break every modifier-click in the apps that need
         // this path, which are the ones with no other way in.
         //
-        // `send_copy_key` already does the right thing with a held Ctrl: it
+        // `send_copy_shortcut` already does the right thing with a held Ctrl: it
         // leaves it alone rather than pressing and releasing its own.
         let before = sequence_number();
         let sent_at = std::time::Instant::now();
-        send_copy_key();
+        send_copy_shortcut(copy_shortcut);
 
         let polls = CTRL_C_BUDGET;
         let mut changed = false;
@@ -329,8 +291,10 @@ impl ClipboardTier {
             "the app wrote the clipboard"
         );
 
-        if staged {
-            sleep_ms(STAGED_WRITE_SETTLE_MS);
+        if let Some(ms) = staged_write_ms
+            && ms > 0
+        {
+            sleep_ms(ms as u64);
         }
 
         // No blanket settling delay here, deliberately.
@@ -357,34 +321,55 @@ impl ClipboardTier {
     }
 }
 
-/// Synthesise the copy shortcut.
+/// Synthesise the configured copy shortcut (`Ctrl+C`, `Ctrl+Insert`, or `Ctrl+Shift+C`).
 ///
-/// Releases any held Alt or Shift first: leaving them down turns Ctrl+C into
-/// Ctrl+Alt+C or Ctrl+Shift+C, which many apps bind to something else entirely.
-/// Uses the *right* Ctrl, so an app watching for left-Ctrl chords sees nothing
-/// unusual.
-fn send_copy_key() {
+/// Releases any unwanted held Alt/Shift first so chords do not collide with unrelated bindings.
+fn send_copy_shortcut(shortcut: crate::manifest::CopyShortcut) {
+    use crate::manifest::CopyShortcut;
+
     let ctrl_held = key_down(VK_CONTROL.0 as i32);
+    let shift_held = key_down(VK_SHIFT.0 as i32);
 
-    // The user is already copying. Anything we send would fight them.
-    if ctrl_held && key_down(VK_C) {
-        return;
-    }
+    let (target_vk, need_shift) = match shortcut {
+        CopyShortcut::None | CopyShortcut::Unknown => return,
+        CopyShortcut::CtrlC => {
+            if ctrl_held && key_down(VK_C) {
+                return;
+            }
+            (VK_C as u16, false)
+        }
+        CopyShortcut::CtrlInsert => {
+            if ctrl_held && key_down(VK_INSERT.0 as i32) {
+                return;
+            }
+            (VK_INSERT.0, false)
+        }
+        CopyShortcut::CtrlShiftC => {
+            if ctrl_held && shift_held && key_down(VK_C) {
+                return;
+            }
+            (VK_C as u16, true)
+        }
+    };
 
-    let vk = VK_C as u16;
-
-    let mut inputs: Vec<INPUT> = Vec::with_capacity(6);
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(8);
     if key_down(VK_MENU.0 as i32) {
         inputs.push(key_input(VK_MENU.0, true));
     }
-    if key_down(VK_SHIFT.0 as i32) {
+    if shift_held && !need_shift {
         inputs.push(key_input(VK_SHIFT.0, true));
     }
     if !ctrl_held {
         inputs.push(key_input(VK_RCONTROL.0, false));
     }
-    inputs.push(key_input(vk, false));
-    inputs.push(key_input(vk, true));
+    if need_shift && !shift_held {
+        inputs.push(key_input(VK_SHIFT.0, false));
+    }
+    inputs.push(key_input(target_vk, false));
+    inputs.push(key_input(target_vk, true));
+    if need_shift && !shift_held {
+        inputs.push(key_input(VK_SHIFT.0, true));
+    }
     if !ctrl_held {
         inputs.push(key_input(VK_RCONTROL.0, true));
     }
@@ -393,17 +378,21 @@ fn send_copy_key() {
 }
 
 fn key_input(vk: u16, up: bool) -> INPUT {
+    let mut flags = if up {
+        KEYEVENTF_KEYUP
+    } else {
+        Default::default()
+    };
+    if vk == VK_INSERT.0 {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(vk),
                 wScan: 0,
-                dwFlags: if up {
-                    KEYEVENTF_KEYUP
-                } else {
-                    Default::default()
-                },
+                dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
             },
@@ -1080,20 +1069,6 @@ fn read_text_inner() -> Option<String> {
     text
 }
 
-/// Whether a process name matches any entry in a filter list.
-///
-/// Substring matching, faithful to the original: an entry of `"acrobat"`
-/// matches `acrobat.exe`. Convenient for users writing filters by hand, but it
-/// means short entries match broadly — worth remembering when exposing these
-/// lists in settings.
-fn in_list(process: &str, list: &[String]) -> bool {
-    if list.is_empty() {
-        return false;
-    }
-    let lower = process.to_ascii_lowercase();
-    list.iter().any(|item| lower.contains(item.as_str()))
-}
-
 /// Put plain text on the clipboard.
 ///
 /// Writes only `CF_UNICODETEXT`; Windows synthesises the ANSI and OEM variants
@@ -1128,6 +1103,63 @@ pub fn write_text(text: &str) -> bool {
     true
 }
 
+// Polls an app's auto-copy clipboard write within `window_ms` for a fresh sequence owned by the window.
+pub(super) fn read_auto_copy(
+    trigger: &crate::hook::gesture::Trigger,
+    window_ms: u32,
+) -> Option<String> {
+    use crate::win;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let hwnd = win::to_hwnd(trigger.hwnd);
+    let current = || {
+        win::foreground_window() == Some(hwnd)
+            && win::tick_count().wrapping_sub(trigger.release_ms) <= window_ms
+    };
+    while current() {
+        let seq = sequence_number();
+        if fresh_copy(trigger.clipboard_sequence, seq)
+            && let Some(_guard) = ClipboardSession::open_with(1)
+        {
+            if sequence_number() != seq {
+                return None;
+            }
+            // SAFETY: read only window ownership while holding the clipboard.
+            unsafe {
+                if let Ok(owner) = GetClipboardOwner() {
+                    let (mut source, mut writer) = (0, 0);
+                    GetWindowThreadProcessId(hwnd, Some(&mut source));
+                    GetWindowThreadProcessId(owner, Some(&mut writer));
+                    if writer == 0 || source != writer {
+                        return None;
+                    }
+                }
+            }
+            let text = read_text_locked()?;
+            return (current() && sequence_number() == seq && !text.trim().is_empty())
+                .then_some(text);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
+    None
+}
+
+fn fresh_copy(before: u32, after: u32) -> bool {
+    before != 0 && after != 0 && before != after
+}
+
+#[test]
+fn adapter_policy_guards_ctrl_c_and_stale_clipboard() {
+    assert!(!fresh_copy(10, 10));
+    assert!(!fresh_copy(0, 10));
+    assert!(!fresh_copy(10, 0));
+    assert!(fresh_copy(10, 11));
+    assert!(
+        ClipboardTier::default()
+            .fetch_on_demand(None, false)
+            .is_none()
+    );
+}
+
 fn sequence_number() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
@@ -1150,73 +1182,40 @@ fn sleep_ms(ms: u64) {
 mod tests {
     use super::*;
 
-    fn list(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| s.to_string()).collect()
-    }
+    #[cfg(test)]
+    mod tests_formats {
+        use super::*;
 
-    #[test]
-    fn empty_filter_list_matches_nothing() {
-        assert!(!in_list("chrome.exe", &[]));
-    }
+        #[test]
+        fn synthesized_text_formats_are_skipped() {
+            // Windows regenerates these from CF_UNICODETEXT, so backing them up
+            // would duplicate data and can corrupt the restore.
+            assert!(is_skipped_format(CF_TEXT.0 as u32));
+            assert!(is_skipped_format(CF_OEMTEXT.0 as u32));
+            assert!(is_skipped_format(CF_LOCALE.0 as u32));
+        }
 
-    #[test]
-    fn filter_matches_exact_name() {
-        assert!(in_list("acrobat.exe", &list(&["acrobat.exe"])));
-    }
+        #[test]
+        fn synthesized_image_formats_are_skipped() {
+            assert!(is_skipped_format(CF_BITMAP.0 as u32));
+            assert!(is_skipped_format(CF_PALETTE.0 as u32));
+            assert!(is_skipped_format(CF_METAFILEPICT.0 as u32));
+        }
 
-    #[test]
-    fn filter_is_case_insensitive() {
-        assert!(in_list("Acrobat.EXE", &list(&["acrobat.exe"])));
-    }
+        #[test]
+        fn private_and_gdi_ranges_are_skipped() {
+            assert!(is_skipped_format(CF_PRIVATEFIRST.0 as u32));
+            assert!(is_skipped_format(CF_PRIVATELAST.0 as u32));
+            assert!(is_skipped_format(CF_GDIOBJFIRST.0 as u32));
+            assert!(is_skipped_format(CF_GDIOBJLAST.0 as u32));
+        }
 
-    /// Substring semantics, matching the original. Documented as a test because
-    /// it is surprising and users writing filters will rely on it.
-    #[test]
-    fn filter_matches_on_substring() {
-        assert!(in_list("acrobat.exe", &list(&["acrobat"])));
-        assert!(in_list("foxitphantom.exe", &list(&["foxit"])));
-    }
-
-    /// The flip side of substring matching: a short entry over-matches.
-    #[test]
-    fn short_filter_entries_over_match() {
-        assert!(in_list("notacrobat.exe", &list(&["acrobat"])));
-    }
-
-    #[test]
-    fn filter_rejects_unrelated_process() {
-        assert!(!in_list("chrome.exe", &list(&["acrobat.exe", "wps.exe"])));
-    }
-
-    #[test]
-    fn synthesized_text_formats_are_skipped() {
-        // Windows regenerates these from CF_UNICODETEXT, so backing them up
-        // would duplicate data and can corrupt the restore.
-        assert!(is_skipped_format(CF_TEXT.0 as u32));
-        assert!(is_skipped_format(CF_OEMTEXT.0 as u32));
-        assert!(is_skipped_format(CF_LOCALE.0 as u32));
-    }
-
-    #[test]
-    fn synthesized_image_formats_are_skipped() {
-        assert!(is_skipped_format(CF_BITMAP.0 as u32));
-        assert!(is_skipped_format(CF_PALETTE.0 as u32));
-        assert!(is_skipped_format(CF_METAFILEPICT.0 as u32));
-    }
-
-    #[test]
-    fn private_and_gdi_ranges_are_skipped() {
-        assert!(is_skipped_format(CF_PRIVATEFIRST.0 as u32));
-        assert!(is_skipped_format(CF_PRIVATELAST.0 as u32));
-        assert!(is_skipped_format(CF_GDIOBJFIRST.0 as u32));
-        assert!(is_skipped_format(CF_GDIOBJLAST.0 as u32));
-    }
-
-    #[test]
-    fn formats_we_must_preserve_are_not_skipped() {
-        assert!(!is_skipped_format(CF_UNICODETEXT.0 as u32));
-        assert!(!is_skipped_format(CF_ENHMETAFILE.0 as u32));
-        // Registered formats (RTF, HTML Format, …) live above 0xC000.
-        assert!(!is_skipped_format(0xC001));
+        #[test]
+        fn formats_we_must_preserve_are_not_skipped() {
+            assert!(!is_skipped_format(CF_UNICODETEXT.0 as u32));
+            assert!(!is_skipped_format(CF_ENHMETAFILE.0 as u32));
+            // Registered formats (RTF, HTML Format, …) live above 0xC000.
+            assert!(!is_skipped_format(0xC001));
+        }
     }
 }

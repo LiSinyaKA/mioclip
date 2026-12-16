@@ -105,6 +105,7 @@ fn main() {
             hwnd: 0,
             trigger_kind: Some(flyclip_core::hook::gesture::TriggerKind::Drag),
             is_editable: false,
+            prefer_place: None,
         };
 
         for action in &compiled_actions {
