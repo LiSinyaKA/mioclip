@@ -57,6 +57,24 @@ pub struct RawMouseEvent {
     pub clipboard_sequence: u32,
 }
 
+impl RawMouseEvent {
+    /// Synthetic wake-up event with no gesture side effects.
+    pub fn wake() -> Self {
+        Self {
+            kind: MouseEventKind::Wake,
+            point: Point::new(0, 0),
+            time_ms: 0,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            hwnd: 0,
+            window_rect: Rect::default(),
+            cursor: 0,
+            clipboard_sequence: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseEventKind {
     LeftDown,
@@ -65,6 +83,8 @@ pub enum MouseEventKind {
     Wheel,
     /// Any non-left button going down.
     OtherDown,
+    /// Internal wake-up signal so the capture thread reacts without polling.
+    Wake,
 }
 
 /// Which gesture produced a selection. Decides how the mouse-derived fallback
@@ -197,7 +217,21 @@ impl GestureDetector {
                 }
                 None
             }
+            MouseEventKind::Wake => None,
         }
+    }
+
+    /// Milliseconds remaining until a pending long-press reaches `hold_ms`,
+    /// or `None` when no hold can fire for the current state.
+    pub fn hold_remaining_ms(&self, now_ms: u32, hold_ms: u32) -> Option<u32> {
+        if !self.button_down || self.hold_fired {
+            return None;
+        }
+        if self.hold_travel_sq >= (MIN_DRAG_DISTANCE as i64).pow(2) {
+            return None;
+        }
+        let held_ms = now_ms.wrapping_sub(self.last_down_time);
+        Some(hold_ms.saturating_sub(held_ms))
     }
 
     /// Time-based half of the recognizer.
@@ -723,6 +757,28 @@ mod tests {
     fn move_events_are_inert() {
         let mut d = detector();
         assert_eq!(d.on_event(ev(MouseEventKind::Move, 10, 10, 1000)), None);
+        assert_eq!(d.on_event(RawMouseEvent::wake()), None);
+    }
+
+    #[test]
+    fn hold_remaining_ms_tracks_countdown_and_stops_when_idle_or_dragged() {
+        let mut d = detector();
+        assert_eq!(d.hold_remaining_ms(1_000, 500), None);
+
+        d.on_event(ev(MouseEventKind::LeftDown, 100, 100, 1_000));
+        assert_eq!(d.hold_remaining_ms(1_000, 500), Some(500));
+        assert_eq!(d.hold_remaining_ms(1_350, 500), Some(150));
+        assert_eq!(d.hold_remaining_ms(1_600, 500), Some(0));
+
+        // Dragging past 8px cancels pending hold immediately.
+        d.on_event(ev(MouseEventKind::Move, 120, 100, 1_200));
+        assert_eq!(d.hold_remaining_ms(1_300, 500), None);
+
+        // Fresh press that fires hold returns None afterwards.
+        d.on_event(ev(MouseEventKind::LeftUp, 120, 100, 1_300));
+        d.on_event(ev(MouseEventKind::LeftDown, 100, 100, 2_000));
+        assert!(trigger(d.tick(2_500, 500)).is_some());
+        assert_eq!(d.hold_remaining_ms(2_600, 500), None);
     }
 
     #[test]

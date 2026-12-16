@@ -1,19 +1,10 @@
-import { Image, Text, View, token } from 'nsh';
+import { Text, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { ButtonTooltip } from './ButtonTooltip';
-import copy from '../../assets/icons/copy.svg';
-import paste from '../../assets/icons/paste.svg';
-import search from '../../assets/icons/search.svg';
-import link from '../../assets/icons/link.svg';
-import mail from '../../assets/icons/mail.svg';
-import translate from '../../assets/icons/translate.svg';
-import scissors from '../../assets/icons/scissors.svg';
-import code from '../../assets/icons/code.svg';
-import terminal from '../../assets/icons/terminal.svg';
-import calculator from '../../assets/icons/calculator.svg';
+import { Icon, type IconName } from './Icon';
 
 export type Action = {title: string; icon: string | null; separator: boolean};
-export const icons = new Map(Object.entries({copy,paste,search,link,mail,translate,st:translate,scissors,cut:scissors,code,terminal,calculator}));
+export const icons = new Map<string, IconName>(Object.entries({copy:'copy',paste:'paste',search:'search',link:'link',mail:'mail',translate:'translate',st:'translate',scissors:'scissors',cut:'scissors',code:'code',terminal:'terminal',calculator:'calculator'}));
 const iconFor = (action: Action) => icons.get(action.icon?.toLowerCase() ?? '');
 const caption = (a: Action) => a.icon === 'upper' ? 'AB' : a.icon === 'lower' ? 'ab' : a.title;
 export const BAR_HEIGHT = 43;
@@ -29,7 +20,7 @@ export function ActionButton(props: {action:Action; onPress:()=>void}) {
     <Button accessibilityLabel={props.action.title} onPress={props.onPress}
       tooltip={<ButtonTooltip label={props.action.title}/>}
       style={{width:width(props.action)}} class="items-center justify-center h-[35px] rounded-md hover:bg-muted active:bg-sidebar-accent dark:active:bg-accent active:scale-[0.93] transition-transform duration-100 motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:border focus-visible:border-primary">
-      {iconFor(props.action) ? <Image src={iconFor(props.action)} style={{tintColor:token('popover-foreground')}} class="w-[17.5px] h-[17.5px]"/>
+      {iconFor(props.action) ? <Icon name={iconFor(props.action)!} size={17.5} strokeWidth={2} tone="popover-foreground"/>
         : <Text class="text-[12.5px] text-popover-foreground truncate">{caption(props.action)}</Text>}
     </Button>
   </View>;

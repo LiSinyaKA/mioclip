@@ -130,6 +130,8 @@ test('Overview shows compact today stats without duplicate status pill, and Stat
         'Toolbar.usageStats': JSON.stringify(usageReport),
         'Toolbar.change': '',
         'Toolbar.poll': '',
+        'Toolbar.waitEvent': () => new Promise(() => {}),
+        'Toolbar.trimMemory': () => {},
         'Toolbar.dismiss': () => {},
         'Toolbar.syncSubscriptions': () => '{"changed":false}',
         'Toolbar.takeLaunchArgs': '[]',

@@ -11,14 +11,8 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use flyclip_core::hook::MouseHook;
-use flyclip_core::hook::gesture::{Trigger, TriggerKind};
+use flyclip_core::hook::gesture::{MouseEventKind, Trigger, TriggerKind};
 use flyclip_core::{Engine, Event, GestureDetector, PosLevel, Selection, win};
-
-/// How often the loop wakes to look at the flags when no mouse event arrives.
-///
-/// Only sets the worst-case latency of a hotkey press and of a settings toggle.
-/// Short enough not to be felt, long enough that an idle flyclip is idle.
-const POLL: Duration = Duration::from_millis(16);
 
 /// Settings the capture thread watches, shared with the UI thread.
 #[derive(Debug, Default)]
@@ -91,6 +85,7 @@ impl Shared {
             Ok(mut lock) => {
                 *lock = rules;
                 self.app_rules_generation.fetch_add(1, Ordering::Release);
+                MouseHook::wake();
             }
             Err(e) => {
                 tracing::warn!("failed to acquire write lock on compiled_rules: {e}");
@@ -106,6 +101,7 @@ impl Shared {
     /// Ask for a one-off capture, whatever the auto-trigger setting says.
     pub fn request_hotkey_capture(&self) {
         self.hotkey_requested.store(true, Ordering::Release);
+        MouseHook::wake();
     }
 }
 
@@ -196,29 +192,46 @@ fn run(shared: &Shared, sink: fn(Message)) {
             sink(Message::Show(Box::new(selection), true));
         }
 
-        // The long press lives on the poll clock: no mouse events arrive while
-        // the button is held still, so the press can only be recognised here.
-        if let Some(Event::Trigger(trigger)) = detector.tick(
-            flyclip_core::win::tick_count(),
-            shared.hold_ms.load(Ordering::Acquire),
-        ) && trigger.kind == flyclip_core::hook::gesture::TriggerKind::Hold
+        // The long press lives on a dynamic deadline: only arm a bounded wait
+        // while a stationary left-press hold is actually in flight.
+        if shared.hold_trigger.load(Ordering::Acquire)
+            && let Some(Event::Trigger(trigger)) = detector.tick(
+                flyclip_core::win::tick_count(),
+                shared.hold_ms.load(Ordering::Acquire),
+            )
+            && trigger.kind == TriggerKind::Hold
+            && flyclip_core::win::selection_allowed()
+            && let Some(selection) = engine.capture(&trigger, false)
         {
-            // Independent hold-to-paste trigger; works even when automatic selection is off.
-            if shared.hold_trigger.load(Ordering::Acquire)
-                && flyclip_core::win::selection_allowed()
-                && let Some(selection) = engine.capture(&trigger, false)
-            {
-                bar_shown_at = Some(flyclip_core::win::tick_count());
-                sink(Message::Show(Box::new(selection), false));
-            }
+            bar_shown_at = Some(flyclip_core::win::tick_count());
+            sink(Message::Show(Box::new(selection), false));
         }
 
-        let raw = match events.recv_timeout(POLL) {
-            Ok(raw) => raw,
-            Err(RecvTimeoutError::Timeout) => continue,
-            // The hook thread is gone; nothing more will ever arrive.
-            Err(RecvTimeoutError::Disconnected) => break,
+        let hold_wait_ms = if shared.hold_trigger.load(Ordering::Acquire) {
+            detector.hold_remaining_ms(
+                flyclip_core::win::tick_count(),
+                shared.hold_ms.load(Ordering::Acquire),
+            )
+        } else {
+            None
         };
+
+        let raw = match hold_wait_ms {
+            Some(ms) => match events.recv_timeout(Duration::from_millis(ms.max(1) as u64)) {
+                Ok(raw) => raw,
+                Err(RecvTimeoutError::Timeout) => continue,
+                // The hook thread is gone; nothing more will ever arrive.
+                Err(RecvTimeoutError::Disconnected) => break,
+            },
+            None => match events.recv() {
+                Ok(raw) => raw,
+                Err(_) => break,
+            },
+        };
+
+        if raw.kind == MouseEventKind::Wake {
+            continue;
+        }
 
         // Read before the detector consumes the event: the window under the
         // cursor is what says whether this press belongs to the bar.

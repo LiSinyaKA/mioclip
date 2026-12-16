@@ -7,7 +7,7 @@
 pub mod gesture;
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
@@ -40,13 +40,20 @@ pub const QUEUE_SIZE: usize = 512;
 /// convention someone has to remember.
 static SENDER: OnceLock<SyncSender<RawMouseEvent>> = OnceLock::new();
 
-/// Times the callback has run. Diagnostic only, but it is the one number that
-/// separates "the hook never fires" from "it fires and we drop the events".
-static CALLBACK_HITS: AtomicUsize = AtomicUsize::new(0);
+/// Tracks left-button hold state inside the hook so idle WM_MOUSEMOVE events
+/// never allocate or run Win32 queries/channel sends.
+static LEFT_DOWN: AtomicBool = AtomicBool::new(false);
+static DOWN_X: AtomicI32 = AtomicI32::new(0);
+static DOWN_Y: AtomicI32 = AtomicI32::new(0);
+static DRAG_EXCEEDED: AtomicBool = AtomicBool::new(false);
 
 pub fn callback_hits() -> usize {
     CALLBACK_HITS.load(Ordering::Relaxed)
 }
+
+/// Times the callback has run. Diagnostic only, but it is the one number that
+/// separates "the hook never fires" from "it fires and we drop the events".
+static CALLBACK_HITS: AtomicUsize = AtomicUsize::new(0);
 
 pub struct MouseHook {
     thread_id: u32,
@@ -82,6 +89,13 @@ impl MouseHook {
             },
             rx,
         ))
+    }
+
+    /// Wake the capture consumer thread immediately (e.g. for hotkey or settings updates).
+    pub fn wake() {
+        if let Some(tx) = SENDER.get() {
+            let _ = tx.try_send(RawMouseEvent::wake());
+        }
     }
 }
 
@@ -149,11 +163,41 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 /// the modifier keys, the cursor shape and the window rect have all moved on.
 fn snapshot(message: u32, info: &MSLLHOOKSTRUCT) -> Option<RawMouseEvent> {
     let kind = match message {
-        WM_LBUTTONDOWN => MouseEventKind::LeftDown,
-        WM_LBUTTONUP => MouseEventKind::LeftUp,
-        WM_MOUSEMOVE => MouseEventKind::Move,
-        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => MouseEventKind::Wheel,
-        WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => MouseEventKind::OtherDown,
+        WM_LBUTTONDOWN => {
+            DOWN_X.store(info.pt.x, Ordering::Relaxed);
+            DOWN_Y.store(info.pt.y, Ordering::Relaxed);
+            DRAG_EXCEEDED.store(false, Ordering::Relaxed);
+            LEFT_DOWN.store(true, Ordering::Relaxed);
+            MouseEventKind::LeftDown
+        }
+        WM_LBUTTONUP => {
+            LEFT_DOWN.store(false, Ordering::Relaxed);
+            DRAG_EXCEEDED.store(false, Ordering::Relaxed);
+            MouseEventKind::LeftUp
+        }
+        WM_MOUSEMOVE => {
+            if !LEFT_DOWN.load(Ordering::Relaxed) || DRAG_EXCEEDED.load(Ordering::Relaxed) {
+                return None;
+            }
+            let dx = i64::from(info.pt.x - DOWN_X.load(Ordering::Relaxed));
+            let dy = i64::from(info.pt.y - DOWN_Y.load(Ordering::Relaxed));
+            // Only forward Move once drag exceeds the 8px hold cancellation threshold.
+            if dx * dx + dy * dy < 64 {
+                return None;
+            }
+            DRAG_EXCEEDED.store(true, Ordering::Relaxed);
+            MouseEventKind::Move
+        }
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            LEFT_DOWN.store(false, Ordering::Relaxed);
+            DRAG_EXCEEDED.store(false, Ordering::Relaxed);
+            MouseEventKind::Wheel
+        }
+        WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
+            LEFT_DOWN.store(false, Ordering::Relaxed);
+            DRAG_EXCEEDED.store(false, Ordering::Relaxed);
+            MouseEventKind::OtherDown
+        }
         _ => return None,
     };
 
@@ -204,9 +248,9 @@ fn snapshot(message: u32, info: &MSLLHOOKSTRUCT) -> Option<RawMouseEvent> {
         // From the hook struct, not GetTickCount() at drain time. Both count ms
         // since boot, but only this one reflects when the event really happened.
         time_ms: info.time,
-        shift: key_down(VK_SHIFT.0),
-        ctrl: key_down(VK_CONTROL.0),
-        alt: key_down(VK_MENU.0),
+        shift: is_left_button && key_down(VK_SHIFT.0),
+        ctrl: is_left_button && key_down(VK_CONTROL.0),
+        alt: is_left_button && key_down(VK_MENU.0),
         hwnd,
         window_rect,
         cursor,

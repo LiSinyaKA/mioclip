@@ -42,7 +42,15 @@ export type IconName =
   | "globe"
   | "edit"
   | "externalLink"
-  | "barChart";
+  | "barChart"
+  | "paste"
+  | "link"
+  | "mail"
+  | "translate"
+  | "scissors"
+  | "terminal"
+  | "calculator"
+  | "github";
 
 export type TokenColorKey = {
   [K in keyof Tokens]: Tokens[K] extends string ? K : never;
@@ -232,6 +240,60 @@ const ICON_SHAPES: Record<IconName, ShapeSpec[]> = {
     { kind: "path", d: "M6 20v-6" },
     { kind: "path", d: "M12 20V5" },
     { kind: "path", d: "M18 20v-10" },
+  ],
+  paste: [
+    { kind: "path", d: "M15 2H9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1z" },
+    { kind: "path", d: "M18 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" },
+    { kind: "path", d: "m10.5 12.5-2 2 2 2" },
+    { kind: "path", d: "m14 14.5 2.5 2.5-4 4" },
+  ],
+  link: [
+    { kind: "circle", cx: 12, cy: 12, r: 9 },
+    { kind: "path", d: "M3 12h18" },
+    { kind: "path", d: "M12 3a15 15 0 0 1 0 18" },
+    { kind: "path", d: "M12 3a15 15 0 0 0 0 18" },
+  ],
+  mail: [
+    { kind: "rect", x: 3, y: 5, w: 18, h: 14, rx: 2 },
+    { kind: "path", d: "m3 7 9 6 9-6" },
+  ],
+  translate: [
+    { kind: "path", d: "m5 8 6 6" },
+    { kind: "path", d: "m4 14 6-6 2-3" },
+    { kind: "path", d: "M2 5h12" },
+    { kind: "path", d: "M7 2h1" },
+    { kind: "path", d: "m22 22-5-10-5 10" },
+    { kind: "path", d: "M14 18h6" },
+  ],
+  scissors: [
+    { kind: "circle", cx: 6, cy: 6, r: 3 },
+    { kind: "circle", cx: 6, cy: 18, r: 3 },
+    { kind: "path", d: "M20 4 8.12 15.88" },
+    { kind: "path", d: "M14.47 14.48 20 20" },
+    { kind: "path", d: "M8.12 8.12 12 12" },
+  ],
+  terminal: [
+    { kind: "path", d: "M4 17l6-6-6-6" },
+    { kind: "path", d: "M12 19h8" },
+  ],
+  calculator: [
+    { kind: "rect", x: 4, y: 2, w: 16, h: 20, rx: 2 },
+    { kind: "path", d: "M8 6h8" },
+    { kind: "path", d: "M16 14v4" },
+    { kind: "circle", cx: 8, cy: 10, r: 0.9, fill: true },
+    { kind: "circle", cx: 12, cy: 10, r: 0.9, fill: true },
+    { kind: "circle", cx: 16, cy: 10, r: 0.9, fill: true },
+    { kind: "circle", cx: 8, cy: 14, r: 0.9, fill: true },
+    { kind: "circle", cx: 12, cy: 14, r: 0.9, fill: true },
+    { kind: "circle", cx: 8, cy: 18, r: 0.9, fill: true },
+    { kind: "circle", cx: 12, cy: 18, r: 0.9, fill: true },
+  ],
+  github: [
+    {
+      kind: "path",
+      d: "M10.226 17.284c-2.965-.36-5.054-2.493-5.054-5.256 0-1.123.404-2.336 1.078-3.144-.292-.741-.247-2.314.09-2.965.898-.112 2.111.36 2.83 1.01.853-.269 1.752-.404 2.853-.404 1.1 0 1.999.135 2.807.382.696-.629 1.932-1.1 2.83-.988.315.606.36 2.179.067 2.942.72.854 1.101 2 1.101 3.167 0 2.763-2.089 4.852-5.098 5.234.763.494 1.28 1.572 1.28 2.807v2.336c0 .674.561 1.056 1.235.786 4.066-1.55 7.255-5.615 7.255-10.646C23.5 6.188 18.334 1 11.978 1 5.62 1 .5 6.188.5 12.545c0 4.986 3.167 9.12 7.435 10.669.606.225 1.19-.18 1.19-.786V20.63a2.9 2.9 0 0 1-1.078.224c-1.483 0-2.359-.808-2.987-2.313-.247-.607-.517-.966-1.034-1.033-.27-.023-.359-.135-.359-.27 0-.27.45-.471.898-.471.652 0 1.213.404 1.797 1.235.45.651.921.943 1.483.943.561 0 .92-.202 1.437-.719.382-.381.674-.718.944-.943",
+      fill: true,
+    },
   ],
 };
 

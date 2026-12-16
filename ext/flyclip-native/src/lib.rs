@@ -102,10 +102,16 @@ impl Model {
     }
 
     fn dismiss(&mut self) {
+        let was_active = self.source != 0 || !self.buttons.is_empty();
         self.buttons.clear();
         self.source = 0;
-        self.event = "hide".into();
         self.shared.set_bar_hwnd(0);
+        if was_active {
+            self.event = "hide".into();
+            EVENT_WAITER.notify();
+        } else {
+            self.event.clear();
+        }
     }
     fn snapshot(&mut self) -> String {
         let entries: Vec<_> = self
@@ -298,6 +304,7 @@ impl Model {
         self.shared
             .hold_ms
             .store(next.hold_trigger_ms, Ordering::Release);
+        flyclip_core::hook::MouseHook::wake();
         let update_rules = matches!(key, "app" | "mode" | "site");
         if matches!(
             key,
@@ -379,7 +386,61 @@ fn deliver(event: Message) {
     m.buttons = buttons;
     m.source = s.hwnd;
     m.stats.record_popup(trigger, stats::LocalNow::now());
+    EVENT_WAITER.notify();
 }
+
+struct EventWaiterState {
+    notified: bool,
+    waker: Option<std::task::Waker>,
+}
+
+struct EventWaiter(Mutex<EventWaiterState>);
+
+impl EventWaiter {
+    const fn new() -> Self {
+        Self(Mutex::new(EventWaiterState {
+            notified: false,
+            waker: None,
+        }))
+    }
+
+    fn notify(&self) {
+        let waker = {
+            let mut st = self.0.lock().unwrap();
+            st.notified = true;
+            st.waker.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+
+    fn wait(&self) -> WaitEventFuture<'_> {
+        WaitEventFuture(self)
+    }
+}
+
+struct WaitEventFuture<'a>(&'a EventWaiter);
+
+impl std::future::Future for WaitEventFuture<'_> {
+    type Output = ();
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let mut st = self.0.0.lock().unwrap();
+        if st.notified {
+            st.notified = false;
+            std::task::Poll::Ready(())
+        } else {
+            st.waker = Some(cx.waker().clone());
+            std::task::Poll::Pending
+        }
+    }
+}
+
+static EVENT_WAITER: EventWaiter = EventWaiter::new();
 #[module]
 impl Toolbar {
     /// Inspect a downloaded or local package before asking the user to confirm.
@@ -511,6 +572,22 @@ impl Toolbar {
         enabled: bool,
     ) -> Result<String, String> {
         sub_bridge::mutate(action, id, value, enabled).await
+    }
+    /// Wait asynchronously until the next show or hide toolbar event arrives.
+    pub async fn wait_event() -> Result<String, String> {
+        loop {
+            {
+                let mut m = MODEL.lock().unwrap();
+                if !m.event.is_empty() {
+                    return Ok(std::mem::take(&mut m.event));
+                }
+            }
+            EVENT_WAITER.wait().await;
+        }
+    }
+    /// Hint the OS to reclaim idle working-set pages when entering the tray.
+    pub fn trim_memory() {
+        flyclip_core::win::trim_working_set();
     }
     /// Query pre-aggregated popup and extension usage statistics (`today`, `7d`, `30d`, `6m`).
     pub fn usage_stats(range: String) -> String {

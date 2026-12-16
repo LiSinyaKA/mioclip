@@ -1,6 +1,6 @@
 import {t,english} from './i18n';
 import {cardSurfaceClass} from './Surface';
-import {createAnimatedValue,PanResponder,reduceMotion,signal, Text, View, Image, token} from 'nsh';
+import {createAnimatedValue,PanResponder,reduceMotion,signal, Text, View} from 'nsh';
 import {Input} from 'nsh/base';
 import {Icon} from './Icon';
 import {icons} from './ActionButton';
@@ -12,10 +12,10 @@ export type Change = (key:string, value:string, enabled:boolean)=>boolean;
 
 export function ExtensionGlyph(props:{entry:Extension; active?:boolean; sizeClass?:string}) {
   const key = () => (props.entry.icon || (props.entry.id==='flyclip.open-link'?'link':props.entry.id.replace(/^flyclip\./,''))).toLowerCase();
-  const src = () => icons.get(key());
+  const icon = () => icons.get(key());
   const tone = () => (props.active ?? props.entry.enabled)?'primary':'muted-foreground';
-  return <>{src()
-    ? <Image src={src()} style={{tintColor:token(tone())}} class={props.sizeClass ?? "w-4 h-4"}/>
+  return <>{icon()
+    ? <Icon name={icon()!} size={props.sizeClass ? 14 : 16} strokeWidth={2} tone={tone()}/>
     : (key()==='upper'||key()==='lower')
       ? <Text class="text-[12px] text-muted-foreground font-semibold">{key()==='upper'?'AB':'ab'}</Text>
       : <Icon name={props.entry.separator?'moreHorizontal':'code'} size={props.sizeClass ? 14 : 16} tone={tone()}/>}</>;

@@ -5,14 +5,12 @@ import {t,english} from './src/ui/i18n';
 import { Rules } from "./src/ui/Rules";
 import { Statistics } from "./src/ui/Statistics";
 import { ruleSubscriptionController, type RuleSubscriptionView } from "./src/ui/RuleSubscriptions";
-import { openUrl, mount, signal, effect, cleanup, Scroll, Text, View, Image, token } from 'nsh';
+import { openUrl, mount, signal, effect, cleanup, Scroll, Text, View } from 'nsh';
 import { Application, Tray, Window, isAvailable, titleBar } from 'nsh/desktop';
 import { Button, Input } from 'nsh/base';
 import { ButtonTooltip } from './src/ui/ButtonTooltip';
 import logo from './icon.png';
 import { showStartupHud } from './src/ui/StartupHud';
-import github from './assets/icons/github.svg';
-import globe from './assets/icons/globe.svg';
 import { Choice, Setting, AppleSelect, IconButton } from './src/ui/controls';
 import { ActionToolbar, BAR_HEIGHT, barWidth, type Action } from './src/ui/ActionButton';
 import { installer } from './src/ui/Installer';
@@ -32,7 +30,7 @@ type State = Preferences & {
 };
 type ActionBar = {x: number; y: number; rev: number; labels: Action[]};
 import { Sidebar, pages } from './src/ui/Sidebar';
-import { Icon } from './src/ui/Icon';
+import { Icon, type IconName } from './src/ui/Icon';
 import { AppleCard, material, cardSurfaceClass, UiPageTransition } from './src/ui/Surface';
 
 const field = 'flex-1 min-w-0 h-9 rounded-md border border-border bg-card px-3 text-[13px] text-foreground';
@@ -43,9 +41,15 @@ const caption = 'text-[13px] text-muted-foreground';
 function FlyClip() {
   const state = signal<State>(JSON.parse(Toolbar.snapshot()));
   const statsRev = signal(0);
+  const trayAuto = signal(!!state().auto);
+  const trayHold = signal(!!state().hold);
+  let mainOpenRef = false;
   const refreshState = () => {
     try {
-      state.set(JSON.parse(Toolbar.snapshot()));
+      const next: State = JSON.parse(Toolbar.snapshot());
+      state.set(next);
+      trayAuto.set(!!next.auto);
+      trayHold.set(!!next.hold);
       statsRev.update(n => n + 1);
     } catch {}
   };
@@ -59,10 +63,41 @@ function FlyClip() {
 
   const error = signal('');
   const actions = signal<ActionBar>({ x: 0, y: 0, rev: 0, labels: [] });
-  let timer: ReturnType<typeof setInterval> | undefined;
-  function close() { Window.get('selection')?.close(); }
-  function poll() {
-    const event = Toolbar.poll();
+  let disposed = false;
+  let activeBarTimer: ReturnType<typeof setInterval> | undefined;
+  let trimTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearTrimTimer = () => {
+    if (trimTimer !== undefined) {
+      clearTimeout(trimTimer);
+      trimTimer = undefined;
+    }
+  };
+  const scheduleTrim = (delayMs = 500) => {
+    if (!isAvailable || typeof Toolbar.trimMemory !== 'function') return;
+    clearTrimTimer();
+    trimTimer = setTimeout(() => {
+      trimTimer = undefined;
+      if (!disposed && !mainOpenRef) Toolbar.trimMemory();
+    }, delayMs);
+  };
+  const stopActiveBarGuard = () => {
+    if (activeBarTimer !== undefined) {
+      clearInterval(activeBarTimer);
+      activeBarTimer = undefined;
+    }
+  };
+  const startActiveBarGuard = () => {
+    if (activeBarTimer !== undefined) return;
+    activeBarTimer = setInterval(() => {
+      const event = Toolbar.poll();
+      if (event) handleToolbarEvent(event);
+    }, 100);
+  };
+  function close() {
+    stopActiveBarGuard();
+    Window.get('selection')?.close();
+  }
+  function handleToolbarEvent(event: string) {
     if (!event) return;
     if (event === 'hide') { close(); return; }
     const next: ActionBar = JSON.parse(event);
@@ -76,10 +111,11 @@ function FlyClip() {
     else Window.open(() => (
       <ActionToolbar actions={actions().labels} onAction={index => {
         if (!Toolbar.run(actions().rev,index)) close();
-        refreshState();
+        if (mainOpenRef) refreshState();
       }}/>
     ), {id:'selection', title:'FlyClip Actions',kind:'overlay', focusable:false, pointerEvents:'auto', defaultPosition:origin,defaultSize:size});
-    refreshState();
+    startActiveBarGuard();
+    if (mainOpenRef) refreshState();
   }
   function change(key:string,value:string,enabled:boolean) {
     const issue = Toolbar.change(key,value,enabled);
@@ -88,16 +124,23 @@ function FlyClip() {
     close();
     refreshState();
     if (['language','appearance','accent','material'].includes(key)) applyAppearance(state());
-    syncPolling();
     return true;
-  }
-  function syncPolling(){
-    clearInterval(timer);
-    if (state().auto || state().hold || state().shortcutEnabled) timer=setInterval(poll,32);
   }
   const system=systemControls(state,change,()=>{if(!Toolbar.trigger())error.set(t('快捷键尚未启用'));});
   const SystemPanel=system.Panel;
-  syncPolling();
+  if (typeof Toolbar.waitEvent === 'function') {
+    void (async () => {
+      while (!disposed) {
+        try {
+          const event = await Toolbar.waitEvent();
+          if (disposed) break;
+          if (event) handleToolbarEvent(event);
+        } catch {
+          break;
+        }
+      }
+    })();
+  }
   const install = installer(()=>{query.set('');state.set(JSON.parse(Toolbar.snapshot()));});
   const InstallMenu=install.Menu, InstallStatus=install.Status, InstallConfirm=install.Confirm;
   async function openExternal(url: string) {
@@ -152,15 +195,19 @@ function FlyClip() {
   } catch {}
   const startSilently = isAvailable && !!state().silentStart && !initialArgs.some(a => a.trim().length > 0);
   const mainOpen = signal(!startSilently);
+  mainOpenRef = !startSilently;
   let disposeHud: (() => void) | undefined;
   function showMain() {
+    clearTrimTimer();
     disposeHud?.();
     const existing = Window.get('main');
     if (existing) {
       existing.focus();
       return;
     }
+    mainOpenRef = true;
     mainOpen.set(true);
+    refreshState();
     queueMicrotask(() => Window.get('main')?.focus());
   }
   const offSecondInstance = isAvailable
@@ -178,8 +225,8 @@ function FlyClip() {
           { label: t('显示主界面'), onSelect: () => showMain() },
           { label: t('打开扩展中心'), onSelect: () => { tab.set(1); error.set(''); showMain(); } },
           { type: 'separator' },
-          { label: t('划词弹出'), checked: !!state().auto, onSelect: () => change('auto', '', !state().auto) },
-          { label: t('长按粘贴'), checked: !!state().hold, onSelect: () => change('hold', '', !state().hold) },
+          { label: t('划词弹出'), checked: trayAuto(), onSelect: () => change('auto', '', !trayAuto()) },
+          { label: t('长按粘贴'), checked: trayHold(), onSelect: () => change('hold', '', !trayHold()) },
           { type: 'separator' },
           { label: t('退出'), onSelect: () => Application.quit() },
         ],
@@ -197,11 +244,12 @@ function FlyClip() {
                 : t('点击托盘图标打开主界面'),
         onOpenMain: showMain,
       });
+      scheduleTrim(3000);
     }
   }
   handleIncomingArgs(initialArgs);
   void ruleSubs.sync('@startup', false);
-  cleanup(()=>{updates.dispose();clearInterval(timer);system.dispose();offSecondInstance?.();offReopen();disposeHud?.();if(isAvailable)Tray.set(null);Toolbar.dismiss();close();});
+  cleanup(()=>{disposed=true;clearTrimTimer();stopActiveBarGuard();updates.dispose();system.dispose();offSecondInstance?.();offReopen();disposeHud?.();if(isAvailable)Tray.set(null);Toolbar.dismiss();close();});
   function triggers() {
     return <View class={panel()}>
       <Setting label={t('选中文字后显示工具条')} detail={english()?'Show matching actions next to selected text.':'在选区旁显示适用的扩展动作。'} checked={state().auto} onChange={v=>change('auto','',v)} />
@@ -236,7 +284,7 @@ function FlyClip() {
       .map((entry, idx) => ({ entry, idx, count: counts[entry.id] ?? 0 }))
       .sort((a, b) => b.count - a.count || a.idx - b.idx);
   };
-  return <Window id="main" open={mainOpen()} onOpenChange={({open})=>{mainOpen.set(open);}} onFocusChange={({focused})=>{if(focused){refreshState();void updates.check();void ruleSubs.sync('',false);}}} title="FlyClip" titleBar={{style:'hidden',height:42}} defaultSize={{width:960,height:650}} minSize={{width:780,height:510}} defaultPosition="center" backdrop={material()}>
+  return <Window id="main" open={mainOpen()} onOpenChange={({open})=>{mainOpenRef=open;mainOpen.set(open);if(open){clearTrimTimer();refreshState();}else{scheduleTrim(500);}}} onFocusChange={({focused})=>{if(focused){refreshState();void updates.check();void ruleSubs.sync('',false);}}} title="FlyClip" titleBar={{style:'hidden',height:42}} defaultSize={{width:960,height:650}} minSize={{width:780,height:510}} defaultPosition="center" backdrop={material()}>
     <View class={`flex-1 flex-row min-w-0 min-h-0 ${material()==='none'?'bg-background':material()==='hud'?'bg-[#F4F5F7]/[0.48] dark:bg-[#1A1A1E]/[0.48]':'bg-transparent'}`}>
       <Sidebar hasUpdate={!!updates.available()} tab={tab()} auto={!!state().auto} hold={!!state().hold} counts={[0,active().length,rules()]} onSelect={i=>{tab.set(i);error.set('');}} onToggle={(k,v)=>{change(k,'',v);}}/>
       <View class="flex-1 min-w-0 min-h-0">
@@ -359,12 +407,12 @@ function FlyClip() {
                 <Text class={caption}>v{updates.info.version??"0.1.0"} · Windows</Text>
               </View>
               {[
-                {label: english()?'GitHub repository':'GitHub 仓库', icon:github, url:'https://github.com/flyclip-app/flyclip'},
-                {label: english()?'FlyClip website':'FlyClip 官网', icon:globe, url:english()?'https://flyclip-app.github.io/':'https://flyclip-app.github.io/zh/'},
+                {label: english()?'GitHub repository':'GitHub 仓库', icon:'github' as IconName, url:'https://github.com/flyclip-app/flyclip'},
+                {label: english()?'FlyClip website':'FlyClip 官网', icon:'globe' as IconName, url:english()?'https://flyclip-app.github.io/':'https://flyclip-app.github.io/zh/'},
               ].map(link => <Button accessibilityLabel={link.label} tooltip={<ButtonTooltip label={link.label}/>}
                 class="w-9 h-9 items-center justify-center rounded-full bg-muted hover:bg-sidebar-accent active:opacity-70 focus-visible:border focus-visible:border-primary"
                 onPress={()=>void openExternal(link.url)}>
-                <Image src={link.icon} style={{tintColor:token('foreground')}} class="w-5 h-5"/>
+                <Icon name={link.icon} size={20} strokeWidth={2} tone="foreground"/>
               </Button>)}
             </View>
             <UpdateCard updates={updates} priority={state().updatePriority} onPriority={value=>change('updatePriority',value,true)}/>

@@ -5,10 +5,12 @@ try {
     $app = Get-Content -Raw -Encoding UTF8 nsh.json | ConvertFrom-Json
     $out = Join-Path $PWD ".nsh/out/$($app.name)"
     $assets = Join-Path $out 'nsh'
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$assets/assets"
     nsh build --release -o $assets
     if ($LASTEXITCODE) { throw 'NSH build failed' }
+    Remove-Item -Force -ErrorAction SilentlyContinue "$assets/bundle.js", "$assets/bundle.js.map"
     $manifest = '.nsh/rust/windows-app/Cargo.toml'
-    cargo build --manifest-path $manifest --profile runner --no-default-features --features js,svg,plot,updater,net,crypto,zlib
+    cargo build --manifest-path $manifest --profile runner --no-default-features --features js,plot,updater,net
     if ($LASTEXITCODE) { throw 'Windows host build failed' }
     $metadata = cargo metadata --manifest-path $manifest --format-version 1 --no-deps | ConvertFrom-Json
     $bin = $metadata.packages | Where-Object name -eq 'nsh-app-flyclip-native-windows-app'

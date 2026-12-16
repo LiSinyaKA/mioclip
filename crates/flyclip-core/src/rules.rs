@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
+const MAX_REGEX_CACHE: usize = 256;
+
 static REGEX_CACHE: LazyLock<Mutex<HashMap<String, Option<Arc<regex::Regex>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -12,6 +14,9 @@ fn get_or_compile_regex(pattern: &str) -> Option<Arc<regex::Regex>> {
         return re.clone();
     }
     let compiled = regex::Regex::new(pattern).ok().map(Arc::new);
+    if cache.len() >= MAX_REGEX_CACHE {
+        cache.clear();
+    }
     cache.insert(pattern.to_string(), compiled.clone());
     compiled
 }
