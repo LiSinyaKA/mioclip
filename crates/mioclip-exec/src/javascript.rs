@@ -1,0 +1,905 @@
+//! JavaScript action execution using QuickJS engine (rquickjs).
+//!
+//! Provides an isolated, lightweight JavaScript runtime for executing
+//! MioClip and PopClip extensions without Node.js or WebView2 dependencies.
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::process::Command;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use mioclip_ext::ScriptSource;
+use rquickjs::{Context, Function, Runtime, Value};
+
+use crate::{ExecError, Invocation, send};
+
+/// Default execution timeout for JavaScript actions.
+const SCRIPT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Memory limit for QuickJS runtime (32 MB).
+const MEMORY_LIMIT: usize = 32 * 1024 * 1024;
+
+pub(super) fn run(
+    source: &ScriptSource,
+    base: Option<&Path>,
+    identifier: Option<&str>,
+    inv: &Invocation<'_>,
+) -> Result<Option<String>, ExecError> {
+    let script_code = match source {
+        ScriptSource::Inline(code) => code.clone(),
+        ScriptSource::File(file_name) => {
+            let Some(base_dir) = base else {
+                return Err(ExecError::MissingBase);
+            };
+
+            // Prevent directory traversal and absolute path escaping
+            let file_path = Path::new(file_name);
+            if file_path.is_absolute()
+                || file_path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(ExecError::InvalidScriptPath(file_name.clone()));
+            }
+
+            let path = base_dir.join(file_name);
+            if !path.is_file() {
+                return Err(ExecError::MissingScript {
+                    name: file_name.clone(),
+                });
+            }
+            std::fs::read_to_string(&path).map_err(|e| ExecError::Io(e.to_string()))?
+        }
+    };
+
+    let runtime = Runtime::new().map_err(|e| ExecError::JavaScript(e.to_string()))?;
+    runtime.set_memory_limit(MEMORY_LIMIT);
+
+    let deadline = Instant::now() + SCRIPT_TIMEOUT;
+    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > deadline)));
+
+    let context = Context::full(&runtime).map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
+    // Track text passed to showText / showSuccess if script doesn't explicitly return
+    let last_shown_text: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let explicit_failure: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+
+    context.with(|ctx| -> Result<Option<String>, ExecError> {
+        let globals = ctx.globals();
+
+        // 1. Native open URL
+        let open_url_fn = Function::new(ctx.clone(), |url: String| -> bool {
+            crate::open::url(&url).is_ok()
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_open_url", open_url_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
+        // 2. Native key press
+        let press_key_fn = Function::new(ctx.clone(), |combo_str: String| -> bool {
+            match mioclip_ext::keycombo::parse_step(&combo_str) {
+                Ok((step, _warnings)) => {
+                    let unresolved = send::play(&[step]);
+                    unresolved == 0
+                }
+                Err(_) => false,
+            }
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_press_key", press_key_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
+        // 3. Native sleep (clamped to remaining deadline)
+        let sleep_fn = Function::new(ctx.clone(), move |ms: u64| {
+            let now = Instant::now();
+            if now < deadline {
+                let remaining = deadline.duration_since(now);
+                let to_sleep = Duration::from_millis(ms).min(remaining);
+                if !to_sleep.is_zero() {
+                    std::thread::sleep(to_sleep);
+                }
+            }
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_sleep", sleep_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
+        // 4. Native clipboard write & read
+        let clip_write_fn = Function::new(ctx.clone(), |text: String| -> bool {
+            mioclip_core::capture::clipboard::write_text(&text)
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_clip_write", clip_write_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
+        let clip_read_fn = Function::new(ctx.clone(), || -> String {
+            mioclip_core::capture::clipboard::read_text().unwrap_or_default()
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_clip_read", clip_read_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
+        // 5. Native paste honoring rule-configured paste shortcut
+        let paste_shortcut = inv.paste_shortcut;
+        let paste_fn = Function::new(ctx.clone(), move |text: String| -> bool {
+            if !text.is_empty() {
+                mioclip_core::capture::clipboard::write_text(&text);
+            }
+            let chord = crate::steps::paste_chord(paste_shortcut);
+            let unresolved = send::play(&[chord]);
+            unresolved == 0
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_paste", paste_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
+        // 6. Native run: executes command with concurrent pipe reading to prevent buffer deadlock
+        let run_fn = Function::new(
+            ctx.clone(),
+            move |cmd: String, args_json: String| -> String {
+                let now = Instant::now();
+                if now >= deadline {
+                    return serde_json::json!({
+                        "stdout": "",
+                        "stderr": "Execution deadline exceeded before process could start",
+                        "code": -1
+                    })
+                    .to_string();
+                }
+
+                let mut command = Command::new(&cmd);
+                command.stdout(std::process::Stdio::piped());
+                command.stderr(std::process::Stdio::piped());
+
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    command.creation_flags(CREATE_NO_WINDOW);
+                }
+
+                if let Ok(args_list) = serde_json::from_str::<Vec<String>>(&args_json) {
+                    tracing::info!(cmd = %cmd, args_count = args_list.len(), "executing subprocess from JS");
+                    tracing::trace!(cmd = %cmd, args = ?args_list, "subprocess arguments");
+                    command.args(args_list);
+                } else {
+                    tracing::info!(cmd = %cmd, "executing subprocess from JS");
+                }
+
+                let mut child = match command.spawn() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        tracing::warn!(cmd = %cmd, error = %e, "failed to spawn subprocess from JS");
+                        return serde_json::json!({
+                            "stdout": "",
+                            "stderr": e.to_string(),
+                            "code": -1
+                        })
+                        .to_string();
+                    }
+                };
+
+                // Asynchronously drain stdout and stderr to avoid filling the OS pipe buffer
+                let stdout_handle = child.stdout.take().map(|mut out| {
+                    std::thread::spawn(move || {
+                        use std::io::Read;
+                        let mut b = Vec::new();
+                        let _ = out.read_to_end(&mut b);
+                        b
+                    })
+                });
+
+                let stderr_handle = child.stderr.take().map(|mut err| {
+                    std::thread::spawn(move || {
+                        use std::io::Read;
+                        let mut b = Vec::new();
+                        let _ = err.read_to_end(&mut b);
+                        b
+                    })
+                });
+
+                // Poll child process completion with 10ms ticks until deadline
+                let status_res = loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => break Ok(status),
+                        Ok(None) => {
+                            if Instant::now() >= deadline {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                break Err("Command execution timed out after exceeding 10s script limit".to_string());
+                            }
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(e) => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break Err(e.to_string());
+                        }
+                    }
+                };
+
+                let stdout_bytes = stdout_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+                let stderr_bytes = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+
+                match status_res {
+                    Ok(status) => {
+                        let code = status.code().unwrap_or(-1);
+                        tracing::info!(cmd = %cmd, code = code, "subprocess finished");
+                        serde_json::json!({
+                            "stdout": String::from_utf8_lossy(&stdout_bytes).to_string(),
+                            "stderr": String::from_utf8_lossy(&stderr_bytes).to_string(),
+                            "code": code
+                        })
+                        .to_string()
+                    }
+                    Err(err_msg) => {
+                        tracing::warn!(cmd = %cmd, error = %err_msg, "subprocess error");
+                        serde_json::json!({
+                            "stdout": "",
+                            "stderr": err_msg,
+                            "code": -1
+                        })
+                        .to_string()
+                    }
+                }
+            },
+        )
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_run", run_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
+        // 7. Native fetch: handles HTTP requests with clamped timeout & preserves 4xx/5xx status
+        let fetch_fn = Function::new(
+            ctx.clone(),
+            move |url: String, opts_json: String| -> String {
+                let now = Instant::now();
+                if now >= deadline {
+                    return serde_json::json!({
+                        "status": 504,
+                        "statusText": "Gateway Timeout",
+                        "ok": false,
+                        "body": "",
+                        "error": "Execution deadline exceeded before request could start"
+                    })
+                    .to_string();
+                }
+
+                let remaining = deadline.duration_since(now);
+                let mut method = "GET".to_string();
+                let mut body_str: Option<String> = None;
+                let mut headers_vec: Vec<(String, String)> = Vec::new();
+                let mut timeout_ms: u64 = 10_000;
+
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&opts_json) {
+                    if let Some(m) = val.get("method").and_then(|v| v.as_str()) {
+                        method = m.to_uppercase();
+                    }
+                    if let Some(b) = val.get("body").and_then(|v| v.as_str()) {
+                        body_str = Some(b.to_string());
+                    }
+                    if let Some(t) = val.get("timeout").and_then(|v| v.as_u64()) {
+                        timeout_ms = t;
+                    }
+                    if let Some(h_obj) = val.get("headers").and_then(|v| v.as_object()) {
+                        for (k, v) in h_obj {
+                            if let Some(v_str) = v.as_str() {
+                                headers_vec.push((k.clone(), v_str.to_string()));
+                            }
+                        }
+                    }
+                }
+
+                let effective_timeout = Duration::from_millis(timeout_ms).min(remaining);
+                let log_url = url.split('?').next().unwrap_or(&url);
+                tracing::info!(url = %log_url, method = %method, "executing fetch from JS");
+
+                let agent = crate::http::agent(effective_timeout, false);
+                let method = match method.as_str() { "POST" | "PUT" | "DELETE" | "HEAD" => method.as_str(), _ => "GET" };
+                let mut req = ureq::http::Request::builder().method(method).uri(url.as_str());
+                for (k,v) in headers_vec { req = req.header(k,v); }
+                let result = req.body(body_str.unwrap_or_default()).map_err(ureq::Error::from).and_then(|req| agent.run(req));
+                match result {
+                    Ok(mut resp) => {
+                        let status = resp.status();
+                        let body = resp.body_mut().read_to_string().unwrap_or_default();
+                        tracing::info!(url = %log_url, status = status.as_u16(), body_len = body.len(), "fetch response received");
+                        serde_json::json!({ "status": status.as_u16(), "statusText": status.canonical_reason().unwrap_or_default(), "ok": status.is_success(), "body": body }).to_string()
+                    }
+                    Err(e) => {
+                        tracing::warn!(url = %log_url, error = %e, "fetch transport error");
+                        serde_json::json!({
+                            "status": 500,
+                            "statusText": e.to_string(),
+                            "ok": false,
+                            "body": "",
+                            "error": e.to_string()
+                        })
+                        .to_string()
+                    }
+                }
+            },
+        )
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_fetch", fetch_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
+        // 8. Native showText and showFailure recorders
+        let shown_slot = Rc::clone(&last_shown_text);
+        let show_text_fn = Function::new(ctx.clone(), move |text: String| -> String {
+            *shown_slot.borrow_mut() = Some(text.clone());
+            text
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_show_text", show_text_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
+        let failure_slot = Rc::clone(&explicit_failure);
+        let show_failure_fn = Function::new(ctx.clone(), move |msg: String| {
+            *failure_slot.borrow_mut() = Some(msg);
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_show_failure", show_failure_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
+        // 9. Native logger: routes console.log/warn/error to tracing
+        let log_fn = Function::new(ctx.clone(), |level: String, msg: String| {
+            match level.as_str() {
+                "error" => tracing::error!(target: "mioclip_js", "{msg}"),
+                "warn" => tracing::warn!(target: "mioclip_js", "{msg}"),
+                _ => tracing::info!(target: "mioclip_js", "{msg}"),
+            }
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_log", log_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
+        // 10. Construct options object (supports boolean and string representations)
+        let options_obj = rquickjs::Object::new(ctx.clone())
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        for (k, v) in inv.options {
+            if v == "1" || v.eq_ignore_ascii_case("true") {
+                options_obj
+                    .set(k.as_str(), true)
+                    .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+            } else if v == "0" || v.eq_ignore_ascii_case("false") {
+                options_obj
+                    .set(k.as_str(), false)
+                    .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+            } else {
+                options_obj
+                    .set(k.as_str(), v.as_str())
+                    .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+            }
+        }
+        globals
+            .set("__mioclip_options_obj", options_obj)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
+        // 11. Inject environment bootstrap
+        let text_json = serde_json::to_string(inv.matched).unwrap_or_else(|_| "\"\"".into());
+        let full_text_json = serde_json::to_string(inv.full_text).unwrap_or_else(|_| "\"\"".into());
+        let identifier_json =
+            serde_json::to_string(identifier.unwrap_or_default()).unwrap_or_else(|_| "\"\"".into());
+        let process_json = serde_json::to_string(inv.process).unwrap_or_else(|_| "\"\"".into());
+
+        let bootstrap_code = format!(
+            r#"
+// Base64 helpers (btoa / atob)
+(function() {{
+    var b64chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
+    globalThis.btoa = globalThis.btoa || function(input) {{
+        var str = String(input);
+        var output = "";
+        for (var block, charCode, idx = 0, map = b64chars;
+            str.charAt(idx | 0) || (map = "=", idx % 1);
+            output += map.charAt(63 & block >> 8 - idx % 1 * 8)) {{
+            charCode = str.charCodeAt(idx += 3/4);
+            if (charCode > 0xFF) {{
+                throw new Error("InvalidCharacterError: String contains characters outside Latin1 range");
+            }}
+            block = block << 8 | charCode;
+        }}
+        return output;
+    }};
+    globalThis.atob = globalThis.atob || function(input) {{
+        var str = String(input).replace(/=+$/, "");
+        if (str.length % 4 == 1) {{
+            throw new Error("InvalidCharacterError: String is not correctly encoded");
+        }}
+        for (var bc = 0, bs, buffer, idx = 0, output = "";
+            buffer = str.charAt(idx++);
+            ~buffer && (bs = bc % 4 ? bs * 64 + buffer : buffer,
+                bc++ % 4) ? output += String.fromCharCode(255 & bs >> (-2 * bc & 6)) : 0
+        ) {{
+            buffer = b64chars.indexOf(buffer);
+        }}
+        return output;
+    }};
+
+    function formatLogArgs(args) {{
+        return Array.prototype.slice.call(args).map(function(arg) {{
+            if (typeof arg === "object" && arg !== null) {{
+                try {{ return JSON.stringify(arg); }} catch(e) {{ return String(arg); }}
+            }}
+            return String(arg);
+        }}).join(" ");
+    }}
+
+    globalThis.console = globalThis.console || {{
+        log: function() {{ __mioclip_native_log("debug", formatLogArgs(arguments)); }},
+        debug: function() {{ __mioclip_native_log("debug", formatLogArgs(arguments)); }},
+        info: function() {{ __mioclip_native_log("info", formatLogArgs(arguments)); }},
+        warn: function() {{ __mioclip_native_log("warn", formatLogArgs(arguments)); }},
+        error: function() {{ __mioclip_native_log("error", formatLogArgs(arguments)); }}
+    }};
+    globalThis.print = function() {{
+        __mioclip_native_log("info", formatLogArgs(arguments));
+    }};
+}})();
+
+// MioClip & PopClip runtime objects
+globalThis.mioclip = {{
+    input: {{
+        text: {text_json},
+        matched: {text_json},
+        matchedText: {text_json},
+        fullText: {full_text_json}
+    }},
+    options: __mioclip_options_obj,
+    actionIdentifier: {identifier_json},
+    process: {process_json},
+    copyText: function(text) {{
+        return __mioclip_native_clip_write(String(text));
+    }},
+    pasteText: function(text) {{
+        if (typeof text !== "undefined" && text !== null) {{
+            return __mioclip_native_paste(String(text));
+        }}
+        return __mioclip_native_paste("");
+    }},
+    copy: function(text) {{
+        return __mioclip_native_clip_write(String(text));
+    }},
+    paste: function(text) {{
+        if (typeof text !== "undefined" && text !== null) {{
+            return __mioclip_native_paste(String(text));
+        }}
+        return __mioclip_native_paste("");
+    }},
+    readClipboard: function() {{
+        return __mioclip_native_clip_read();
+    }},
+    openUrl: function(url) {{
+        return __mioclip_native_open_url(String(url));
+    }},
+    pressKey: function(combo) {{
+        return __mioclip_native_press_key(String(combo));
+    }},
+    showText: function(text) {{
+        return __mioclip_native_show_text(String(text));
+    }},
+    showSuccess: function(text) {{
+        if (typeof text !== "undefined" && text !== null) {{
+            __mioclip_native_show_text(String(text));
+        }}
+    }},
+    showFailure: function(text) {{
+        __mioclip_native_show_failure(typeof text !== "undefined" && text !== null ? String(text) : "Action Failed");
+    }},
+    showSettings: function() {{}},
+    sleep: function(ms) {{
+        __mioclip_native_sleep(Number(ms) || 0);
+    }},
+    wait: function(ms) {{
+        __mioclip_native_sleep(Number(ms) || 0);
+    }},
+    btoa: function(str) {{
+        return globalThis.btoa(str);
+    }},
+    atob: function(b64) {{
+        return globalThis.atob(b64);
+    }},
+    clipboard: {{
+        read: function() {{
+            return __mioclip_native_clip_read();
+        }},
+        write: function(text) {{
+            return __mioclip_native_clip_write(String(text));
+        }},
+        get text() {{
+            return __mioclip_native_clip_read();
+        }},
+        set text(val) {{
+            __mioclip_native_clip_write(String(val));
+        }}
+    }},
+    run: function(cmd, args) {{
+        return JSON.parse(__mioclip_native_run(String(cmd), JSON.stringify(args || [])));
+    }},
+    fetch: function(url, opts) {{
+        var res = JSON.parse(__mioclip_native_fetch(String(url), JSON.stringify(opts || {{}})));
+        if (res.error) {{
+            throw new Error(res.error);
+        }}
+        return {{
+            status: res.status,
+            statusText: res.statusText,
+            ok: res.ok,
+            data: res.body,
+            text: function() {{ return res.body; }},
+            json: function() {{ return JSON.parse(res.body); }}
+        }};
+    }}
+}};
+
+// PopClip standard specification alignment
+globalThis.popclip = {{
+    input: {{
+        text: {full_text_json},
+        matchedText: {text_json},
+        matched: {text_json}
+    }},
+    options: globalThis.mioclip.options,
+    pressKey: globalThis.mioclip.pressKey,
+    run: globalThis.mioclip.run,
+    fetch: globalThis.mioclip.fetch,
+    readClipboard: globalThis.mioclip.readClipboard,
+    copy: globalThis.mioclip.copy,
+    paste: globalThis.mioclip.paste,
+    copyText: globalThis.mioclip.copyText,
+    pasteText: globalThis.mioclip.pasteText,
+    openUrl: globalThis.mioclip.openUrl,
+    showText: globalThis.mioclip.showText,
+    showSuccess: globalThis.mioclip.showSuccess,
+    showFailure: globalThis.mioclip.showFailure,
+    showSettings: globalThis.mioclip.showSettings
+}};
+
+// PopClip global pasteboard object
+globalThis.pasteboard = {{
+    get text() {{
+        return __mioclip_native_clip_read();
+    }},
+    set text(val) {{
+        __mioclip_native_clip_write(String(val));
+    }}
+}};
+
+globalThis.sleep = function(ms) {{
+    return new Promise(function(resolve) {{
+        __mioclip_native_sleep(Number(ms) || 0);
+        resolve();
+    }});
+}};
+"#
+        );
+
+        ctx.eval::<(), _>(bootstrap_code)
+            .map_err(|e| ExecError::JavaScript(format!("Bootstrap error: {e}")))?;
+
+        // 12. Execute user script inside async IIFE
+        let wrapped_code = format!("(async function() {{\n{}\n}})()", script_code);
+
+        let eval_res: rquickjs::Result<Value> = ctx.eval(wrapped_code);
+        let val = match eval_res {
+            Ok(v) => v,
+            Err(e) => {
+                let err_msg = ctx
+                    .catch()
+                    .as_exception()
+                    .map(|exc| {
+                        let msg = exc.message().unwrap_or_default();
+                        let stack = exc.stack().unwrap_or_default();
+                        if stack.is_empty() {
+                            msg
+                        } else {
+                            format!("{msg}\n{stack}")
+                        }
+                    })
+                    .unwrap_or_else(|| e.to_string());
+                return Err(ExecError::JavaScript(err_msg));
+            }
+        };
+
+        // If returned a Promise, drive execution until resolved
+        let resolved_val = if let Some(promise) = val.as_promise() {
+            match promise.finish::<Value>() {
+                Ok(v) => v,
+                Err(rquickjs::Error::WouldBlock) => {
+                    return Err(ExecError::JavaScript(
+                        "JavaScript asynchronous operation did not resolve (unresolved Promise or unsupported timer)"
+                            .into(),
+                    ));
+                }
+                Err(e) => {
+                    let err_msg = ctx
+                        .catch()
+                        .as_exception()
+                        .map(|exc| {
+                            let msg = exc.message().unwrap_or_default();
+                            let stack = exc.stack().unwrap_or_default();
+                            if stack.is_empty() {
+                                msg
+                            } else {
+                                format!("{msg}\n{stack}")
+                            }
+                        })
+                        .unwrap_or_else(|| e.to_string());
+                    return Err(ExecError::JavaScript(err_msg));
+                }
+            }
+        } else {
+            val
+        };
+
+        // Check if explicit failure was triggered
+        if let Some(err) = explicit_failure.take() {
+            return Err(ExecError::JavaScript(err));
+        }
+
+        // Value conversion:
+        // 1. If explicit return string or coerced value, use it.
+        // 2. If null/undefined, fallback to last_shown_text from showText/showSuccess.
+        if resolved_val.is_null() || resolved_val.is_undefined() {
+            Ok(last_shown_text.borrow().clone())
+        } else if let Some(js_str) = resolved_val.as_string() {
+            Ok(Some(
+                js_str
+                    .to_string()
+                    .map_err(|e| ExecError::JavaScript(e.to_string()))?,
+            ))
+        } else if let Ok(coerced) = resolved_val.get::<rquickjs::Coerced<String>>() {
+            Ok(Some(coerced.0))
+        } else {
+            Ok(last_shown_text.borrow().clone())
+        }
+    })
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::Invocation;
+    use mioclip_ext::keycombo::Modifiers;
+    use std::collections::HashMap;
+
+    static TEST_CLIPBOARD_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn test_inv<'a>(
+        full: &'a str,
+        matched: &'a str,
+        options: &'a HashMap<String, String>,
+    ) -> Invocation<'a> {
+        Invocation {
+            full_text: full,
+            matched,
+            options,
+            modifiers: Modifiers::default(),
+            can_paste: true,
+            process: "test.exe",
+            copy_shortcut: Default::default(),
+            paste_shortcut: Default::default(),
+            paste_settle_ms: None,
+        }
+    }
+
+    #[test]
+    fn javascript_basic_transform() {
+        let options = HashMap::new();
+        let inv = test_inv("HELLO WORLD", "HELLO WORLD", &options);
+        let code = ScriptSource::Inline("return mioclip.input.text.toLowerCase();".into());
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(res, Some("hello world".into()));
+    }
+
+    #[test]
+    fn javascript_boolean_options_conversion() {
+        let mut options = HashMap::new();
+        options.insert("enable_flag".into(), "1".into());
+        options.insert("disable_flag".into(), "0".into());
+        options.insert("custom_str".into(), "hello".into());
+
+        let inv = test_inv("text", "text", &options);
+        let code = ScriptSource::Inline(
+            r#"
+            if (mioclip.options.enable_flag === true && mioclip.options.disable_flag === false) {
+                return "bool_ok:" + mioclip.options.custom_str;
+            }
+            return "bool_fail";
+            "#
+            .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(res, Some("bool_ok:hello".into()));
+    }
+
+    #[test]
+    fn javascript_show_text_fallback_when_no_explicit_return() {
+        let options = HashMap::new();
+        let inv = test_inv("sample", "sample", &options);
+        let code = ScriptSource::Inline(
+            r#"
+            popclip.showText("Calculated: 42");
+            "#
+            .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(res, Some("Calculated: 42".into()));
+    }
+
+    #[test]
+    fn javascript_show_failure_reports_error() {
+        let options = HashMap::new();
+        let inv = test_inv("sample", "sample", &options);
+        let code = ScriptSource::Inline(
+            r#"
+            popclip.showFailure("Invalid format");
+            "#
+            .into(),
+        );
+        let res = run(&code, None, None, &inv);
+        assert!(matches!(res, Err(ExecError::JavaScript(msg)) if msg.contains("Invalid format")));
+    }
+
+    #[test]
+    #[ignore = "touches real system clipboard and synthesises keystrokes"]
+    fn javascript_popclip_alignment() {
+        let _lock = TEST_CLIPBOARD_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let options = HashMap::new();
+        let inv = test_inv("Full Selection Text", "Selection", &options);
+        let code = ScriptSource::Inline(
+            r#"
+            popclip.copyText("copied_via_popclip");
+            const fromPasteboard = pasteboard.text;
+            popclip.pasteText("pasted_via_popclip");
+            return popclip.input.text + " | " + popclip.input.matchedText + " | " + fromPasteboard;
+            "#
+            .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(
+            res,
+            Some("Full Selection Text | Selection | copied_via_popclip".into())
+        );
+    }
+
+    #[test]
+    fn javascript_async_and_top_level_await() {
+        let options = HashMap::new();
+        let inv = test_inv("async test", "async test", &options);
+        let code = ScriptSource::Inline(
+            r#"
+            const res = await Promise.resolve("async_result");
+            return res.toUpperCase();
+            "#
+            .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(res, Some("ASYNC_RESULT".into()));
+    }
+
+    #[test]
+    fn javascript_btoa_and_atob() {
+        let options = HashMap::new();
+        let inv = test_inv("Hello", "Hello", &options);
+        let code = ScriptSource::Inline(
+            r#"
+            const encoded = mioclip.btoa(mioclip.input.text);
+            const decoded = mioclip.atob(encoded);
+            return encoded + " | " + decoded;
+            "#
+            .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(res, Some("SGVsbG8= | Hello".into()));
+    }
+
+    #[test]
+    fn javascript_run_command_returns_contract() {
+        let options = HashMap::new();
+        let inv = test_inv("test", "test", &options);
+        let code = ScriptSource::Inline(
+            r#"
+            const res = mioclip.run("cmd", ["/c", "echo", "mioclip_cli_test"]);
+            if (res.code === 0) {
+                return res.stdout.trim();
+            }
+            return "failed: " + res.stderr;
+            "#
+            .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(res, Some("mioclip_cli_test".into()));
+    }
+
+    #[test]
+    fn javascript_run_large_output_no_deadlock() {
+        let options = HashMap::new();
+        let inv = test_inv("test", "test", &options);
+        // dir C:\Windows\System32 generates hundreds of KB of output, which would deadlock an un-drained pipe
+        let code = ScriptSource::Inline(
+            r#"
+            const res = mioclip.run("cmd", ["/c", "dir", "C:\\Windows\\System32"]);
+            return res.code === 0 && res.stdout.length > 1000 ? "large_output_ok" : "fail";
+            "#
+            .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(res, Some("large_output_ok".into()));
+    }
+
+    #[test]
+    #[ignore = "touches real system clipboard and synthesises keystrokes"]
+    fn javascript_clipboard_three_functions() {
+        let _lock = TEST_CLIPBOARD_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let options = HashMap::new();
+        let inv = test_inv("test", "test", &options);
+        let code = ScriptSource::Inline(
+            r#"
+            mioclip.copy("written_data");
+            const r1 = mioclip.readClipboard();
+            const pasteOk = mioclip.paste("pasted_data");
+            const r2 = mioclip.readClipboard();
+            return r1 + " | " + r2 + " | " + (pasteOk ? "ok" : "fail");
+            "#
+            .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(res, Some("written_data | pasted_data | ok".into()));
+    }
+
+    #[test]
+    fn javascript_coerces_non_string_returns() {
+        let options = HashMap::new();
+        let inv = test_inv("test", "test", &options);
+        let code = ScriptSource::Inline("return 42 + 8;".into());
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(res, Some("50".into()));
+    }
+
+    #[test]
+    fn javascript_script_file_resolution() {
+        let tmp = std::env::temp_dir().join(format!("mioclip_js_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let script_path = tmp.join("action.js");
+        std::fs::write(&script_path, "return 'from_file:' + mioclip.input.text;").unwrap();
+
+        let options = HashMap::new();
+        let inv = test_inv("sample", "sample", &options);
+        let source = ScriptSource::File("action.js".into());
+        let res = run(&source, Some(&tmp), None, &inv).unwrap();
+        assert_eq!(res, Some("from_file:sample".into()));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn javascript_rejects_parent_traversal() {
+        let tmp = std::env::temp_dir().join(format!("mioclip_esc_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+
+        let options = HashMap::new();
+        let inv = test_inv("sample", "sample", &options);
+        let source = ScriptSource::File("../secret.js".into());
+        let res = run(&source, Some(&tmp), None, &inv);
+        assert!(matches!(res, Err(ExecError::InvalidScriptPath(..))));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

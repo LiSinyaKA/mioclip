@@ -1,6 +1,6 @@
 import { Picker, signal, Text, View, type ViewProps } from 'nsh';
 import { Dialog, Input, Popover } from 'nsh/base';
-import { Toolbar } from 'flyclip-native';
+import { Toolbar } from 'mioclip-native';
 import { Choice } from './controls';
 import { Icon } from './Icon';
 import { english } from './i18n';
@@ -32,7 +32,7 @@ export function installer(onInstalled:()=>void) {
     }catch(e){message.set(formatError(e));}finally{busy.set(false);}
   }
   function local(item:{file:File|null;name:string;size:number}){
-    if(!item.file || item.size>maxSize || !/\.(flyclipextz|popclipextz|zip)$/i.test(item.name)){
+    if(!item.file || item.size>maxSize || !/\.(mioclipextz|popclipextz|zip)$/i.test(item.name)){
       message.set(tr('请选择不超过 8 MB 的扩展压缩包。','Choose an extension archive up to 8 MB.'));return;
     }
     void prepare('file',item.file);
@@ -40,7 +40,7 @@ export function installer(onInstalled:()=>void) {
   async function pick(){
     menu.set(false);message.set('');
     try{
-      const [file]=await Picker.pickFiles({filters:[{name:'FlyClip / PopClip',extensions:['flyclipextz','popclipextz','zip']}],maxSize});
+      const [file]=await Picker.pickFiles({filters:[{name:'MioClip / PopClip',extensions:['mioclipextz','popclipextz','zip']}],maxSize});
       if(file)local(file);
     }catch(e){message.set(formatError(e));}
   }
@@ -72,7 +72,7 @@ export function installer(onInstalled:()=>void) {
   function Confirm(){return <Dialog open={link()||!!preview()} onOpenChange={e=>{if(!e.open) void finish(false);}} class="w-full h-full items-center justify-center pointer-events-none" backdropClass="bg-black/30">
     <View class="pointer-events-auto w-[430px] p-5 gap-3 rounded-xl border border-border bg-popover shadow-xl">
       <Text class="font-semibold text-[16px] text-foreground">{preview()?.name||tr('从链接安装','Install from link')}</Text>
-      {link()?<Input accessibilityLabel={tr('安装链接','Install link')} class="h-9 px-3 rounded-md border border-border text-foreground bg-background" placeholder="https://…/example.flyclipextz" value={url()} onChange={({value})=>url.set(value)} onSubmit={()=>void prepare('url',url())}/>:
+      {link()?<Input accessibilityLabel={tr('安装链接','Install link')} class="h-9 px-3 rounded-md border border-border text-foreground bg-background" placeholder="https://…/example.mioclipextz" value={url()} onChange={({value})=>url.set(value)} onSubmit={()=>void prepare('url',url())}/>:
         <View class="gap-2"><Text class="text-[13px] text-foreground">{preview()?.id}</Text>
           <Text class="text-[13px] text-foreground">{preview()?.existing?version(preview()?.previous)+' → ':''}{version(preview()?.version)}</Text>
           <Text class="text-[12px] text-muted-foreground">{preview()?.source||tr('本地文件','Local file')}</Text>

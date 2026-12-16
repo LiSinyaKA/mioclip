@@ -8,10 +8,10 @@ test('Inspect desktop shell',async()=>{
  await app.press('text:扩展中心');
  await app.waitFor('打开扩展市场');
  await app.screenshot('.nsh/extensions-market.png');
- await app.dragAndHold('id:grip-flyclip.copy',{y:-80});
+ await app.dragAndHold('id:grip-mioclip.copy',{y:-80});
  await app.screenshot('.nsh/drag-held.png');
  await app.drop();
- await app.drag('id:grip-flyclip.copy',{y:55});
+ await app.drag('id:grip-mioclip.copy',{y:55});
  await app.press('label:说明与设置 搜索');
  await app.waitFor('搜索引擎');
  await app.setColorScheme('dark');

@@ -291,68 +291,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "flyclip-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "criterion",
- "regex",
- "semver",
- "serde",
- "serde_json",
- "thiserror",
- "tracing",
- "tracing-subscriber",
- "uiautomation",
- "windows",
-]
-
-[[package]]
-name = "flyclip-exec"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flyclip-core",
- "flyclip-ext",
- "quickjs-jit",
- "serde_json",
- "thiserror",
- "tracing",
- "ureq",
- "windows",
-]
-
-[[package]]
-name = "flyclip-ext"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "criterion",
- "fancy-regex",
- "flyclip-core",
- "serde",
- "serde_json",
- "thiserror",
- "tracing",
- "yaml_serde",
- "zip",
-]
-
-[[package]]
-name = "flyclip-runtime"
-version = "0.1.0"
-dependencies = [
- "flyclip-core",
- "flyclip-exec",
- "flyclip-ext",
- "serde",
- "serde_json",
- "tracing",
- "ureq",
- "windows",
-]
-
-[[package]]
 name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -542,6 +480,68 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "mioclip-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "criterion",
+ "regex",
+ "semver",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+ "uiautomation",
+ "windows",
+]
+
+[[package]]
+name = "mioclip-exec"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mioclip-core",
+ "mioclip-ext",
+ "quickjs-jit",
+ "serde_json",
+ "thiserror",
+ "tracing",
+ "ureq",
+ "windows",
+]
+
+[[package]]
+name = "mioclip-ext"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "criterion",
+ "fancy-regex",
+ "mioclip-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+ "yaml_serde",
+ "zip",
+]
+
+[[package]]
+name = "mioclip-runtime"
+version = "0.1.0"
+dependencies = [
+ "mioclip-core",
+ "mioclip-exec",
+ "mioclip-ext",
+ "serde",
+ "serde_json",
+ "tracing",
+ "ureq",
+ "windows",
+]
 
 [[package]]
 name = "nix"

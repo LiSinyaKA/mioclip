@@ -1,6 +1,6 @@
 {
-  "name": "FlyClip",
-  "id": "app.flyclip",
+  "name": "MioClip",
+  "id": "com.unifan.mioclip",
   "version": "0.1.0",
   "build": 1,
   "theme": "theme.json",
@@ -8,8 +8,8 @@
   "appearance": "system",
   "singleInstance": true,
   "dependencies": {
-    "flyclip-native": {
-      "path": "ext/flyclip-native"
+    "mioclip-native": {
+      "path": "ext/mioclip-native"
     }
   },
   "capabilities": {
@@ -27,7 +27,7 @@
   },
   "updater": {
     "source": "runtime",
-    "url": "https://github.com/flyclip-app/flyclip/releases/latest/download/latest.json",
+    "url": "https://github.com/mioclip/mioclip/releases/latest/download/latest.json",
     "publicKey": "uvG/J/Ak1NRs7+kBudwTJ/HI2RAMJ6EQlaJULNgfIBs="
   }
 }

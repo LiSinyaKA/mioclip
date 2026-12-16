@@ -1,16 +1,16 @@
-# flyclip, in a console, with the log on screen.
+# mioclip, in a console, with the log on screen.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\dev.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\dev.ps1 -Log debug
 #   powershell -ExecutionPolicy Bypass -File scripts\dev.ps1 -Example spike
 #
-# Launch FlyClip via `nsh run`, or run a Rust diagnostic example with `-Example`.
+# Launch MioClip via `nsh run`, or run a Rust diagnostic example with `-Example`.
 
 [CmdletBinding()]
 param(
     # Tracing filter, in RUST_LOG syntax. `debug` turns on the capture chain's
     # per-selection reporting.
-    [string]$Log = 'flyclip=debug,flyclip_core=debug,flyclip_ext=info,flyclip_exec=debug',
+    [string]$Log = 'mioclip=debug,mioclip_core=debug,mioclip_ext=info,mioclip_exec=debug',
     # Run one of the examples instead of the app: spike, hooktest, corpus, clipprobe.
     [string]$Example = ''
 )
@@ -26,17 +26,17 @@ try {
 
     # No piping of the child's output. cargo and tracing both write to stderr,
     # and PowerShell turns that into terminating errors the moment it goes
-    # through a pipeline. flyclip writes its own log file instead — the path is
+    # through a pipeline. mioclip writes its own log file instead — the path is
     # printed on its first line.
-    Write-Host '    log file: %APPDATA%\flyclip\flyclip.log' -ForegroundColor DarkGray
+    Write-Host '    log file: %LOCALAPPDATA%\com.unifan.mioclip\mioclip.log' -ForegroundColor DarkGray
 
     if ($Example) {
         # Each example lives in the crate that owns what it exercises.
         $crate = switch ($Example) {
-            'spike'       { 'flyclip-core' }
-            'hooktest'    { 'flyclip-core' }
-            'corpus'      { 'flyclip-ext' }
-            'clipprobe'   { 'flyclip-core' }
+            'spike'       { 'mioclip-core' }
+            'hooktest'    { 'mioclip-core' }
+            'corpus'      { 'mioclip-ext' }
+            'clipprobe'   { 'mioclip-core' }
             default       { '' }
         }
         if (-not $crate) {

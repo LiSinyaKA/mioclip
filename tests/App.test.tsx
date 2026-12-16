@@ -15,7 +15,7 @@ test('Rules view switches segments and opens compatibility upgrade prompt', asyn
     height: 620,
     locale: 'zh-CN',
     modules: {
-      'flyclip-native': {
+      'mioclip-native': {
         'Toolbar.runningApps': '["notepad.exe"]',
         'Toolbar.confirmSubscription': '',
         'Toolbar.syncSubscriptions': () => '{"changed":false}',
@@ -24,7 +24,7 @@ test('Rules view switches segments and opens compatibility upgrade prompt', asyn
     },
   });
 
-  expect(app.shows('text:FlyClip 官方规则集')).toBe(true);
+  expect(app.shows('text:MioClip 官方规则集')).toBe(true);
   expect(app.shows('text:Herdr 终端与 Agent 输入区适配')).toBe(false);
   await app.press('label:展开规则 >> nth=0');
   await app.waitFor('text:Herdr 终端与 Agent 输入区适配');
@@ -51,7 +51,7 @@ test('Rules view switches segments and opens compatibility upgrade prompt', asyn
   expect(app.shows('text:Requires rule API v2')).toBe(false);
 
   await app.press('text:查看详情');
-  await app.waitFor('text:需要升级 FlyClip');
+  await app.waitFor('text:需要升级 MioClip');
   expect(app.shows('text:未来脚本规则 (future-rule)')).toBe(true);
 
   await app.press('text:检查应用更新');
@@ -83,8 +83,8 @@ test('Overview shows compact today stats without duplicate status pill, and Stat
     subscriptions: [],
     activeRuleCount: 0,
     extensions: [
-      { id: 'flyclip.search', name: '搜索', separator: false, enabled: true, builtin: true, online: false, error: null, fields: [] },
-      { id: 'flyclip.copy', name: '复制', separator: false, enabled: true, builtin: true, online: false, error: null, fields: [] },
+      { id: 'mioclip.search', name: '搜索', separator: false, enabled: true, builtin: true, online: false, error: null, fields: [] },
+      { id: 'mioclip.copy', name: '复制', separator: false, enabled: true, builtin: true, online: false, error: null, fields: [] },
       { id: 'custom.ext', name: '自定义动作', separator: false, enabled: true, builtin: false, online: false, error: null, fields: [] },
     ],
     preview: [
@@ -96,8 +96,8 @@ test('Overview shows compact today stats without duplicate status pill, and Stat
       popups: 12,
       runs: 7,
       extensions: {
-        'flyclip.search': 2,
-        'flyclip.copy': 5,
+        'mioclip.search': 2,
+        'mioclip.copy': 5,
       },
     },
   };
@@ -115,8 +115,8 @@ test('Overview shows compact today stats without duplicate status pill, and Stat
       { label: '10:00', tooltip: '10:00 – 10:59', popups: 18, runs: 11 },
     ],
     extensions: {
-      'flyclip.copy': 10,
-      'flyclip.search': 5,
+      'mioclip.copy': 10,
+      'mioclip.search': 5,
     },
   };
 
@@ -125,7 +125,7 @@ test('Overview shows compact today stats without duplicate status pill, and Stat
     height: 650,
     locale: 'zh-CN',
     modules: {
-      'flyclip-native': {
+      'mioclip-native': {
         'Toolbar.snapshot': JSON.stringify(snapshot),
         'Toolbar.usageStats': JSON.stringify(usageReport),
         'Toolbar.change': '',
@@ -204,6 +204,6 @@ test('Startup HUD pill renders ready state and opens main window on press', asyn
   const app = await open('./StartupHudFixture.tsx', { width: 360, height: 140, locale: 'zh-CN' });
   await app.waitFor('text:已在后台就绪');
   expect(app.shows('text:选中文本即刻弹出工具条')).toBe(true);
-  await app.press('label:FlyClip — 已在后台就绪');
+  await app.press('label:MioClip — 已在后台就绪');
   await app.waitFor('text:hud-opened');
 });

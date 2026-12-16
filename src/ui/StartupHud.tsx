@@ -19,7 +19,7 @@ export function StartupHudSurface(props: {
     <View
       role="button"
       accessible
-      accessibilityLabel={`FlyClip — ${t('已在后台就绪')}`}
+      accessibilityLabel={`MioClip — ${t('已在后台就绪')}`}
       onPress={props.onPress}
       class="w-[352px] rounded-[20px] bg-[#FFFFFF]/[0.97] dark:bg-[#242426]/[0.97] border border-black/[0.08] dark:border-white/[0.13] shadow-[0_14px_34px_rgba(0,0,0,0.16),0_3px_10px_rgba(0,0,0,0.07)] dark:shadow-[0_18px_40px_rgba(0,0,0,0.52),0_4px_12px_rgba(0,0,0,0.32)]"
     >
@@ -27,7 +27,7 @@ export function StartupHudSurface(props: {
         <Image src={logo} class="w-[42px] h-[42px] shrink-0" />
         <View class="flex-1 min-w-0 gap-1">
           <View class="flex-row items-center gap-2">
-            <Text class="text-[14.5px] font-semibold tracking-[-0.015em] text-[#1D1D1F] dark:text-[#F5F5F7]">FlyClip</Text>
+            <Text class="text-[14.5px] font-semibold tracking-[-0.015em] text-[#1D1D1F] dark:text-[#F5F5F7]">MioClip</Text>
             <View class="flex-row items-center gap-1 px-2 py-[2px] rounded-full bg-[#34C759]/[0.14] dark:bg-[#30D158]/[0.18]">
               <View class="w-1.5 h-1.5 rounded-full bg-[#248A3D] dark:bg-[#30D158]" />
               <Text class="text-[11px] font-semibold text-[#248A3D] dark:text-[#30D158]">{t('已在后台就绪')}</Text>
@@ -131,7 +131,7 @@ export function showStartupHud(opts: { subtitle: () => string; onOpenMain: () =>
     },
     {
       id: 'startup-hud',
-      title: 'FlyClip',
+      title: 'MioClip',
       kind: 'overlay',
       transparent: true,
       shadow: false,

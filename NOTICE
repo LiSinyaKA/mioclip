@@ -1,10 +1,10 @@
-flyclip bundles no third-party source, but parts of it are derived from other
+mioclip bundles no third-party source, but parts of it are derived from other
 projects. Their notices follow.
 
 --------------------------------------------------------------------------------
 selection-hook — https://github.com/0xfullex/selection-hook
 
-The Windows selection-capture logic in `crates/flyclip-core` is a port of
+The Windows selection-capture logic in `crates/mioclip-core` is a port of
 selection-hook's `src/windows/selection_hook.cc` and `src/windows/lib/utils.cc`.
 The gesture thresholds, the fallback ordering, and the app-behaviour workarounds
 are its authors' findings, not ours.

@@ -3,7 +3,7 @@ import * as updater from 'nsh/updater';
 import type { AppUpdate, UpdateProgress } from 'nsh/updater';
 import { english } from './ui/i18n';
 
-const manifest = 'https://github.com/flyclip-app/flyclip/releases/latest/download/latest.json';
+const manifest = 'https://github.com/mioclip/mioclip/releases/latest/download/latest.json';
 export type Priority = 'mirror' | 'official';
 const routes = ['https://gh-proxy.com/', 'https://gh-proxy.org/', ''].map(prefix => ({
   url: prefix + manifest, name: prefix ? prefix.split('/')[2] : 'GitHub',

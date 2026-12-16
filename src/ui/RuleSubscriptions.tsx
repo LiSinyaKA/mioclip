@@ -1,14 +1,14 @@
 import { Picker, Scroll, Text, View, signal, type ViewProps } from 'nsh';
 import { Button, Dialog, Input, Popover } from 'nsh/base';
-import { Toolbar } from 'flyclip-native';
+import { Toolbar } from 'mioclip-native';
 import { Icon } from './Icon';
 import { AppleCard, inputSurfaceClass } from './Surface';
 import { AppleSwitch, Choice, IconButton } from './controls';
 import { english, t } from './i18n';
 
 export const OFFICIAL_RULES_URL =
-  'https://raw.githubusercontent.com/flyclip-app/flyclip-rules/main/rules/official.json';
-export const OFFICIAL_RULES_REPO_URL = 'https://github.com/flyclip-app/flyclip-rules';
+  'https://raw.githubusercontent.com/mioclip/mioclip-rules/main/rules/official.json';
+export const OFFICIAL_RULES_REPO_URL = 'https://github.com/mioclip/mioclip-rules';
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 
 export type RuleItemView = {
@@ -220,7 +220,7 @@ export function ruleSubscriptionController(
     clearFeedback();
     try {
       const [picked] = await Picker.pickFiles({
-        filters: [{ name: 'FlyClip Rules', extensions: ['json'] }],
+        filters: [{ name: 'MioClip Rules', extensions: ['json'] }],
         maxSize: MAX_MANIFEST_BYTES,
       });
       if (!picked) return;
@@ -349,7 +349,7 @@ export function ruleSubscriptionController(
   }
 
   function Section(props: { items: RuleSubscriptionView[] }) {
-    const hasOfficial = () => props.items.some((s) => s.id === 'flyclip-official');
+    const hasOfficial = () => props.items.some((s) => s.id === 'mioclip-official');
     const isExpanded = (sub: RuleSubscriptionView) => Boolean(expanded()[sub.id]);
 
     return (
@@ -555,12 +555,12 @@ export function ruleSubscriptionController(
                     <Text class="text-[12.5px] font-medium text-warning truncate">
                       {sub.lastErrorCode === 'UPGRADE_REQUIRED'
                         ? tr(
-                            '新版本规则需要升级 FlyClip（当前仍在使用旧版可用规则）',
-                            'Updated ruleset requires a newer FlyClip version (cached rules remain active)',
+                            '新版本规则需要升级 MioClip（当前仍在使用旧版可用规则）',
+                            'Updated ruleset requires a newer MioClip version (cached rules remain active)',
                           )
                         : tr(
-                            `有 ${sub.incompatibleCount} 条规则需升级 FlyClip 后启用`,
-                            `${sub.incompatibleCount} rule(s) require a newer FlyClip version`,
+                            `有 ${sub.incompatibleCount} 条规则需升级 MioClip 后启用`,
+                            `${sub.incompatibleCount} rule(s) require a newer MioClip version`,
                           )}
                     </Text>
                   </View>
@@ -640,7 +640,7 @@ export function ruleSubscriptionController(
     const fieldCls = `flex-1 min-w-0 h-9 rounded-lg border px-3 text-[13px] text-foreground ${inputSurfaceClass()}`;
     return (
       <View>
-        {/* 1. Enter URL or flyclip:// link */}
+        {/* 1. Enter URL or mioclip:// link */}
         <Dialog
           open={linkOpen()}
           onOpenChange={(e) => {
@@ -655,8 +655,8 @@ export function ruleSubscriptionController(
             </Text>
             <Text class="text-[12.5px] text-muted-foreground">
               {tr(
-                '输入 https:// 规则清单直链或 flyclip://subscribe-rules 链接。',
-                'Enter an https:// rules JSON URL or flyclip://subscribe-rules link.',
+                '输入 https:// 规则清单直链或 mioclip://subscribe-rules 链接。',
+                'Enter an https:// rules JSON URL or mioclip://subscribe-rules link.',
               )}
             </Text>
             <View class="flex-row">
@@ -731,8 +731,8 @@ export function ruleSubscriptionController(
               <View class="flex-row items-center justify-between gap-2 p-2.5 rounded-lg bg-warning/15 border border-warning/30">
                 <Text class="text-[12px] text-warning flex-1">
                   {tr(
-                    `有 ${preview()?.incompatibleCount} 条规则需要更新 FlyClip 后才可启用，其余规则可正常安装。`,
-                    `${preview()?.incompatibleCount} rule(s) require a newer FlyClip; other rules can be installed normally.`,
+                    `有 ${preview()?.incompatibleCount} 条规则需要更新 MioClip 后才可启用，其余规则可正常安装。`,
+                    `${preview()?.incompatibleCount} rule(s) require a newer MioClip; other rules can be installed normally.`,
                   )}
                 </Text>
                 <Choice
@@ -888,15 +888,15 @@ export function ruleSubscriptionController(
             <View class="flex-row items-center gap-2.5">
               <Icon name="shieldAlert" size={20} tone="warning" />
               <Text class="font-semibold text-[16px] text-foreground flex-1">
-                {tr('需要升级 FlyClip', 'FlyClip update required')}
+                {tr('需要升级 MioClip', 'MioClip update required')}
               </Text>
             </View>
             <Text class="text-[12.5px] text-muted-foreground">
               {compatTarget()?.lastErrorCode === 'UPGRADE_REQUIRED'
                 ? compatTarget()?.lastError
                 : tr(
-                    '此订阅包含使用新版本规则能力的条目。升级 FlyClip 前，其余已兼容规则仍可继续使用。',
-                    'This subscription includes rules targeting a newer FlyClip release. Compatible rules continue working normally.',
+                    '此订阅包含使用新版本规则能力的条目。升级 MioClip 前，其余已兼容规则仍可继续使用。',
+                    'This subscription includes rules targeting a newer MioClip release. Compatible rules continue working normally.',
                   )}
             </Text>
             <Scroll class="max-h-[220px]">
@@ -909,7 +909,7 @@ export function ruleSubscriptionController(
                         {r.name} ({r.id})
                       </Text>
                       <Text class="text-[11.5px] text-warning">
-                        {r.compatReason || tr('需升级应用版本', 'Requires newer FlyClip')}
+                        {r.compatReason || tr('需升级应用版本', 'Requires newer MioClip')}
                       </Text>
                     </View>
                   ))}

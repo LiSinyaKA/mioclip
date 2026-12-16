@@ -1,4 +1,4 @@
-# flyclip 需求与技术方案
+# mioclip 需求与技术方案
 
 > 面向 Windows 的 PopClip：选中文本 → 浮动动作条 → 执行扩展动作。
 > 本文描述**做什么**和**怎么做**；进度见 `ROADMAP.md`。
@@ -120,13 +120,13 @@ OLE 要求 STA，而捕获线程是 MTA（`uiautomation` 决定的，不可改�
 
 | 形态 | 说明 |
 |---|---|
-| **片段（Snippet）** | 以 `#popclip` 或 `#flyclip` 开头的纯文本，YAML 1.2。可直接从选中文本安装。不能引用外部文件 |
-| **包（Package）** | 名为 `X.flyclipext` 的目录，含配置文件 + 任意资源。保留文件名：`Config[.*]`、`_Signature.plist` |
-| **压缩包** | `.flyclipextz` |
+| **片段（Snippet）** | 以 `#popclip` 或 `#mioclip` 开头的纯文本，YAML 1.2。可直接从选中文本安装。不能引用外部文件 |
+| **包（Package）** | 名为 `X.mioclipext` 的目录，含配置文件 + 任意资源。保留文件名：`Config[.*]`、`_Signature.plist` |
+| **压缩包** | `.mioclipextz` |
 
 配置文件按基名 `Config` 解析（**大小写敏感**），扩展名决定格式：`.yaml` / `.json`（推荐标准）/ `.plist`（已弃用，导入时明确提示转为 Config.yaml）/ `.js` / `.ts`（模块）/ 其他或无扩展名 → 按片段解析。
 
-> ⚠️ PopClip 文档未定义**多个 `Config.*` 并存时的优先级**，官方 217 个扩展里也没有实例。flyclip 明确规定：按上表顺序取第一个存在的，并在加载日志里告警。
+> ⚠️ PopClip 文档未定义**多个 `Config.*` 并存时的优先级**，官方 217 个扩展里也没有实例。mioclip 明确规定：按上表顺序取第一个存在的，并在加载日志里告警。
 
 ### 5.2 键名归一化
 
@@ -184,11 +184,11 @@ OLE 要求 STA，而捕获线程是 MTA（`uiautomation` 决定的，不可改�
 | 按键 | `key combo` / `key combos` | ✅ 具名形式可移植；`0xNN` 与 legacy plist 的 `key code` 是 Mac 虚拟键码，已重映射，见 §5.4.1 |
 | 脚本 | `shell script` / `shell script file` + `interpreter` | ⚠️ 需重新设计：默认 PowerShell，`interpreter` 指向可执行文件 |
 | JavaScript | `javascript` / `javascript file` | ✅ 最可移植——JS API 本身与平台无关 |
-| 内置 | `command`（flyclip 新增） | 复制/剪切/粘贴等 |
+| 内置 | `command`（mioclip 新增） | 复制/剪切/粘贴等 |
 | AppleScript | `applescript*` | ❌ 无对应，导入时跳过并报告 |
 | 服务 / 快捷指令 | `service name` / `shortcut name` | ❌ 无对应 |
 
-**URL 模板占位符**：`***` 与 `{flyclip text}`（兼容 `{popclip text}`、`{query}`）、`{url}`（兼容 `{flyclip url}`、`{flyclip raw text}` 原生未编码）、`{flyclip option <id>}`（兼容 `{popclip option <id>}`）。
+**URL 模板占位符**：`***` 与 `{mioclip text}`（兼容 `{popclip text}`、`{query}`）、`{url}`（兼容 `{mioclip url}`、`{mioclip raw text}` 原生未编码）、`{mioclip option <id>}`（兼容 `{popclip option <id>}`）。
 文本自动去首尾空白并 URL 编码；`clean query` 先把换行制表符归一成空格再编码；
 `spaces as plus` 把空格编成 `+`（字面的 `+` 仍要编码，否则会被读成空格）。
 按住 Alt 点击时文本加双引号，走精确短语搜索。
@@ -208,7 +208,7 @@ OLE 要求 STA，而捕获线程是 MTA（`uiautomation` 决定的，不可改�
 对应角色是 **Ctrl**，不是 Win 键。所以 `command` → Ctrl。这让 Mac 的 ⌃ 无处可去，
 只能同样映射到 Ctrl；一条组合里两者同时出现就会塌陷成一个 Ctrl，此时**必须告警**。
 语料里确有这种扩展（`Highlight.popclipext` 的 `control command H`）。
-flyclip 原生扩展可以直接写 `ctrl` / `alt` / `win` / `shift`，不必绕 Mac 语义。
+mioclip 原生扩展可以直接写 `ctrl` / `alt` / `win` / `shift`，不必绕 Mac 语义。
 
 **键位。** Apple 自己的文档说得很清楚：`kVK_ANSI_*` 标识的是**物理键**，
 命名依据是它在 US 键盘上印的字符，换个布局同一个键可能印着别的字。
@@ -230,7 +230,7 @@ Mac 的 `delete` 是退格键（`kVK_Delete`），PC 上的 Delete 是它的 `fo
 
 `before` 仅接受前四项，`after` 全部接受：
 
-`cut` · `copy` · `paste` · `paste-plain` | `copy-result` · `paste-result` · `preview-result` · `show-result` · `show-status` · `flyclip-appear` · `copy-selection`
+`cut` · `copy` · `paste` · `paste-plain` | `copy-result` · `paste-result` · `preview-result` · `show-result` · `show-status` · `mioclipear` · `copy-selection`
 
 配合 `restore pasteboard` 在 `paste-result` 后还原剪贴板。
 
@@ -263,7 +263,7 @@ Mac 的 `delete` 是退格键（`kVK_Delete`），PC 上的 Delete 是它的 `fo
 
 ### 5.8 脚本变量
 
-环境变量名 `FLYCLIP_*`，**同时注入 `POPCLIP_*` 同名别名**，让导入的扩展无需改动即可运行。
+环境变量名 `MIOCLIP_*`，**同时注入 `POPCLIP_*` 同名别名**，让导入的扩展无需改动即可运行。
 
 `text`（收窄后）· `full text` · `html` · `raw html` · `markdown` · `urlencoded text` · `urls` · `emails` · `paths` · `modifier flags` · `app name` · `process name`(新增，替代 bundle identifier) · `browser title` · `browser url` · `option <id>` · `extension identifier` · `action identifier`
 
@@ -331,9 +331,9 @@ Mac 的 `delete` 是退格键（`kVK_Delete`），PC 上的 Delete 是它的 `fo
 
 ### 7.2 扩展管理
 
-- 扫描 `%APPDATA%\\flyclip\\extensions` 和用户选择的扩展目录
-- 支持安装 `.flyclipext` 目录与 `.flyclipextz` 压缩包
-- 支持从选中文本安装 `#flyclip` / `#popclip` YAML 片段
+- 扫描 `%LOCALAPPDATA%\\com.unifan.mioclip\\extensions` 和用户选择的扩展目录
+- 支持安装 `.mioclipext` 目录与 `.mioclipextz` 压缩包
+- 支持从选中文本安装 `#mioclip` / `#popclip` YAML 片段
 - 支持导入 `.popclipext` 目录或 `.popclipextz` 压缩包
 - 每个扩展显示：名称、图标、描述、动作数量、启用状态、来源、警告数量
 - 脚本、JS、模块扩展首次启用前显示安全警告；用户明确确认后才能启用
@@ -344,7 +344,7 @@ Mac 的 `delete` 是退格键（`kVK_Delete`），PC 上的 Delete 是它的 `fo
 
 ### 7.3 设置持久化
 
-- 配置文件：`%APPDATA%\\flyclip\\settings.json`
+- 配置文件：`%LOCALAPPDATA%\\com.unifan.mioclip\\settings.json`
 - 写入采用临时文件 + 替换，避免程序中断留下半个 JSON
 - 未知设置字段保留，便于未来版本降级运行
 - 配置版本号用于迁移；迁移失败时备份原文件并恢复默认值
@@ -363,15 +363,15 @@ Mac 的 `delete` 是退格键（`kVK_Delete`），PC 上的 Delete 是它的 `fo
 ### 8.1 crate 划分
 
 ```
-flyclip          托盘常驻的可执行程序：装配、设置、单实例、热键、开机自启
-flyclip-core     选区引擎：钩子、手势、UIA/MSAA/剪贴板捕获
-flyclip-ext      扩展模型：配置解析、匹配管线、动作定义、URL 模板、按键翻译
-flyclip-exec     动作执行：ShellExecute、SendInput、剪贴板、before/after 步骤
-flyclip-script   脚本宿主：PowerShell 子进程、JS 引擎（待做，挂在 exec 下面）
-flyclip-ui       Slint 界面、托盘、热键、装配
+mioclip          托盘常驻的可执行程序：装配、设置、单实例、热键、开机自启
+mioclip-core     选区引擎：钩子、手势、UIA/MSAA/剪贴板捕获
+mioclip-ext      扩展模型：配置解析、匹配管线、动作定义、URL 模板、按键翻译
+mioclip-exec     动作执行：ShellExecute、SendInput、剪贴板、before/after 步骤
+mioclip-script   脚本宿主：PowerShell 子进程、JS 引擎（待做，挂在 exec 下面）
+mioclip-ui       Slint 界面、托盘、热键、装配
 ```
 
-依赖单向：`flyclip → ui → exec → ext → core`。`core` 不知道扩展存在，`ext` 不知道 UI 存在。
+依赖单向：`mioclip → ui → exec → ext → core`。`core` 不知道扩展存在，`ext` 不知道 UI 存在。
 
 **`ext` 与 `exec` 的分界线是"有没有副作用"**，不是"是不是 Windows 相关"。
 URL 模板展开、按键组合翻译、Mac 键码表——这些全是纯函数，留在 `ext` 里，
@@ -410,7 +410,7 @@ Slint 未暴露「不抢焦点」，对策是穿透到 HWND 自行设置扩展�
 
 ### 实测数据
 
-以下不是估计，是 `cargo run -p flyclip-ext --example corpus` 跑 217 个官方扩展的结果
+以下不是估计，是 `cargo run -p mioclip-ext --example corpus` 跑 217 个官方扩展的结果
 （171 个非模块头配置全部解析成功，共 199 个动作）：
 
 | 动作类型 | 数量 | 占比 | 现状 |

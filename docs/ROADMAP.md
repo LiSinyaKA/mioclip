@@ -1,4 +1,4 @@
-# flyclip 开发计划与进度
+# mioclip 开发计划与进度
 
 > 状态口径：**已完成** = 代码写完 + 测试通过 + 实机验证过；**部分完成** = 主路径可用但有明确缺口；**未开始** = 尚无代码。
 > 最后更新：2026-08-11
@@ -189,8 +189,8 @@
       六个一级页面：概览 / 扩展 / 常规 / 触发 / 应用过滤 / 关于
 - [x] **扩展列表模型** —— 名称、动作数、启用状态、失败状态、警告摘要
       失败的扩展显示为红色条目并给出原因，不影响其他扩展
-- [x] **扩展扫描** `flyclip-ext/src/registry.rs` —— 3 个测试
-      扫描 `*.flyclipext` / `*.popclipext` 目录，按名称排序；
+- [x] **扩展扫描** `mioclip-ext/src/registry.rs` —— 3 个测试
+      扫描 `*.mioclipext` / `*.popclipext` 目录，按名称排序；
       **解析失败变成一条失败条目，绝不让主程序启动失败**
 - [x] `examples/main_probe.rs` 独立预览，可脱离托盘和捕获引擎迭代 UI
 
@@ -226,7 +226,7 @@
       不加区分的话按钮还没吃到这次点击，条子就先把自己关了
 - [ ] 结果窗（`show-result` / `preview-result` 类动作用）
 - [ ] 托盘图标与菜单，主窗口的显示/隐藏生命周期
-- [ ] 设置持久化到 `%APPDATA%/flyclip/settings.json`（临时文件 + 替换）
+- [ ] 设置持久化到 `%LOCALAPPDATA%/com.unifan.mioclip/settings.json`（临时文件 + 替换）
 - [ ] 扩展导入的文件选择对话框，导入报告界面
 - [ ] 应用过滤名单的编辑界面
 - [ ] 选项界面：按 `OptionType` 生成控件，`secret` 走凭据管理器
@@ -282,7 +282,7 @@
 - [x] **运行时编译边界** `runtime.rs`
       typed Action → CompiledAction + Matcher，UI 不直接依赖配置字段
 - [x] **URL 模板展开** `url.rs` —— 13 个测试
-      `***` / `{flyclip text}` / `{popclip text}` / `{flyclip option <id>}`（两种拼法都吃）
+      `***` / `{mioclip text}` / `{popclip text}` / `{mioclip option <id>}`（两种拼法都吃）
       `clean query`（换行与制表符变空格、连续空格塌陷）、`spaces as plus`
       按住 Alt 点击 → 文本加引号，走精确短语搜索
       **选项值原样插入，不做百分号编码** —— 语料里所有 `{popclip option ...}` 都是结构性的：
@@ -297,7 +297,7 @@
       `kVK_ANSI_*` 是"键帽上印的那个字符"（Apple 自己的文档这么说），因此翻译成
       `Key::Char` 留给发送端按**用户当前键盘布局**解析，而不是硬编码成 US 布局的 VK
       Mac 的 `delete` 是退格键，`del` 才是 Delete；0x47/0x51 等 PC 上不存在的键明确报告
-- [x] **动作执行层** `flyclip-exec` —— 12 个测试
+- [x] **动作执行层** `mioclip-exec` —— 12 个测试
       `run()` = before 步骤 → 动作本体 → after 步骤，中途失败就停，不留半套副作用
       URL：展开后 `ShellExecuteW`，自定义协议、`mailto:`、本地路径同一条路
       按键：`SendInput`；字符先用 `VkKeyScanW` 按当前布局解析，失败才退回 US 表
@@ -305,9 +305,9 @@
       发送前松开用户正按着的无关修饰键，**且不再按回去**——补一个用户没按的 keydown 没人能撤销
       内置动作：`copy` / `cut` / `paste` / `open` / `mail` + `upper` / `lower` / `title` / `trim`
       before/after 全部 11 个步骤；`restore pasteboard` 复用 core 的全格式备份还原
-      需要开窗的步骤（show-result / preview-result / show-status / flyclip-appear）
+      需要开窗的步骤（show-result / preview-result / show-status / mioclipear）
       回传 `Effect` 交给 UI 线程 —— 执行层自己跑在工作线程上
-- [x] **端到端 demo** `flyclip-ui/examples/demo.rs`
+- [x] **端到端 demo** `mioclip-ui/examples/demo.rs`
       core 选区线程 → UI 线程消息队列 → ext 匹配 → Slint 动作条 → **exec 工作线程执行**；
       六个动作全部由 Extension 模型生成，走的就是扩展包将来会走的那条路
       点击后动作**离开 UI 线程**执行：`restore pasteboard` 会 sleep，粘贴要等目标程序，
@@ -325,7 +325,7 @@
 
 - [ ] 配置包路径与资源安全校验
 - [ ] PowerShell 脚本宿主与超时
-- [ ] JS 引擎与 `POPCLIP_*` / `FLYCLIP_*` 变量（`Invocation` 已备好全部输入）
+- [ ] JS 引擎与 `POPCLIP_*` / `MIOCLIP_*` 变量（`Invocation` 已备好全部输入）
 - [ ] 结果窗：`Effect::ShowResult` / `ShowStatus` / `Reappear` 目前只打印，需要真窗口
 - [ ] `can_paste` 目前恒为 true —— 捕获层还报不出来，代价是 `paste-result` 可能只复制
 - [ ] 图标 DSL 解析
@@ -356,7 +356,7 @@
 ## M5 托盘与系统集成 🟡
 
 > 设置界面本身属于 M2；这里只管系统层面的集成。
-> 到这一步 flyclip 才第一次是个**程序**而不是一堆 example：`crates/flyclip` 是真正的
+> 到这一步 mioclip 才第一次是个**程序**而不是一堆 example：`crates/mioclip` 是真正的
 > 常驻托盘二进制，release 单文件 9.2 MB。
 
 ### 已完成

@@ -91,7 +91,7 @@ export function systemControls(prefs:()=>Preferences, change:Change, invoke:()=>
     return <AppleCard title={t('系统与快捷键')} icon="settings" bodyClass="gap-2">
       <Setting label={t('全局快捷键')} detail={registered()?`${prefs().hotkey} · ${t('暂停自动划词时也能唤起工具条。')}`:t('快捷键尚未启用')} checked={!!registered()} onChange={v=>void bind(v?draft():prefs().hotkey,v)}/>
       <View class="flex-row items-center gap-2"><Input accessibilityLabel={t('全局快捷键')} value={draft()} onChange={({value})=>draft.set(value)} class="flex-1 h-9 px-3 text-foreground rounded-md bg-background border border-border"/><Choice label={t('应用')} selected onPress={()=>void bind(draft(),true)}/><Choice label={t('重置')} selected={false} onPress={()=>draft.set('Ctrl+Alt+Q')}/></View>
-      {loginAvailable()&&<Setting label={t('登录时启动')} detail={t('登录 Windows 时自动启动 FlyClip。')} checked={login()} onChange={v=>{void Application.setLaunchAtLogin(v).then(()=>login.set(v)).catch(()=>failure.set('使用系统设置失败'));}}/>}
+      {loginAvailable()&&<Setting label={t('登录时启动')} detail={t('登录 Windows 时自动启动 MioClip。')} checked={login()} onChange={v=>{void Application.setLaunchAtLogin(v).then(()=>login.set(v)).catch(()=>failure.set('使用系统设置失败'));}}/>}
       <View class="h-px bg-border"/>
       <Setting label={t('静默启动')} detail={t('启动时不打开主窗口，仅在后台托盘运行并显示轻提示。')} checked={!!prefs().silentStart} onChange={v=>change('silentStart','',v)}/>
       {!!failure() && <Text class="text-destructive text-[12px]">{t(failure())}</Text>}

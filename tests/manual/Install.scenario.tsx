@@ -1,5 +1,5 @@
 import {open,test,expect} from 'nsh/test';
-import {Toolbar} from 'flyclip-native';
+import {Toolbar} from 'mioclip-native';
 test('install optional-version archive only after confirmation',async()=>{
  const app=await open('../../App.tsx',{width:960,height:760,locale:'zh-CN'});
  const installed=()=>JSON.parse(Toolbar.snapshot()).extensions.some((e:{id:string})=>e.id==='test.unversioned');

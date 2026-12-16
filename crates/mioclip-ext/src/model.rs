@@ -1,0 +1,993 @@
+//! The typed extension model.
+//!
+//! Built by walking the normalised value tree by hand rather than deriving
+//! `Deserialize`. Three things make that worth the extra code: top-level action
+//! fields cascade as defaults into every action, unrecognised fields must be
+//! tolerated rather than rejected, and every compromise needs to surface as a
+//! warning so an import can report what it could not bring across.
+
+use serde_json::Value;
+
+use crate::requirement::Requirements;
+
+/// Action fields that, set at the top level, become defaults for every entry in
+/// `actions`.
+///
+/// Deliberately an allow-list. An unknown top-level key cascading into every
+/// action could silently turn a whole extension into something else.
+const CASCADING: &[&str] = &[
+    "title",
+    "icon",
+    "identifier",
+    "requirements",
+    "regex",
+    "excluded apps",
+    "required apps",
+    "before",
+    "after",
+    "app",
+    "apps",
+    "stay visible",
+    "capture html",
+    "capture rtf",
+    "restore pasteboard",
+    "interpreter",
+    "stdin",
+    "clean query",
+    "spaces as plus",
+];
+
+/// Steps run around an action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Cut,
+    Copy,
+    Paste,
+    PastePlain,
+    CopyResult,
+    PasteResult,
+    PreviewResult,
+    ShowResult,
+    ShowStatus,
+    Appear,
+    CopySelection,
+}
+
+impl Step {
+    fn parse(raw: &str) -> Option<Self> {
+        Some(match raw.trim().to_ascii_lowercase().as_str() {
+            "cut" => Self::Cut,
+            "copy" => Self::Copy,
+            "paste" => Self::Paste,
+            "paste-plain" => Self::PastePlain,
+            "copy-result" => Self::CopyResult,
+            "paste-result" => Self::PasteResult,
+            "preview-result" => Self::PreviewResult,
+            "show-result" => Self::ShowResult,
+            "show-status" => Self::ShowStatus,
+            // Accepted under both spellings so imported configs keep working.
+            "popclip-appear" | "mioclipear" => Self::Appear,
+            "copy-selection" => Self::CopySelection,
+            _ => return None,
+        })
+    }
+
+    /// Whether this step is valid in the `before` position.
+    ///
+    /// Only the four clipboard commands are: the rest act on a result that does
+    /// not exist until the action has run.
+    fn valid_before(self) -> bool {
+        matches!(
+            self,
+            Self::Cut | Self::Copy | Self::Paste | Self::PastePlain
+        )
+    }
+}
+
+/// Where a script's source comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptSource {
+    Inline(String),
+    File(String),
+}
+
+/// One key combination to synthesise.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyCombo {
+    /// The named form, e.g. `command b`. Modifier names port to Windows
+    /// directly; only the meaning of `command` has to be reinterpreted.
+    Named(String),
+    /// The legacy plist form: a raw macOS virtual key code plus a Cocoa
+    /// modifier mask. Kept verbatim rather than guessed at, because the codes
+    /// are Apple-specific and remapping them needs a real table.
+    MacKeyCode { key_code: i64, modifiers: i64 },
+}
+
+/// What an action actually does. Determined by which key is present.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionKind {
+    Url {
+        url: String,
+        clean_query: bool,
+        spaces_as_plus: bool,
+    },
+    KeyCombo {
+        combos: Vec<KeyCombo>,
+    },
+    Shell {
+        source: ScriptSource,
+        interpreter: Option<String>,
+        stdin: Option<String>,
+    },
+    JavaScript {
+        source: ScriptSource,
+    },
+    /// A mioclip-native command, resolved by name.
+    Builtin {
+        command: String,
+    },
+    /// The action lives in a JavaScript module the config points at. Loading it
+    /// needs a JS engine, so for now this records the dependency rather than
+    /// pretending the extension is broken.
+    Module {
+        path: String,
+    },
+    /// Shows a label and does nothing when clicked. Legitimate: several
+    /// official extensions exist only to display a computed value.
+    Display,
+    /// Recognised but not runnable on Windows. Kept rather than dropped so the
+    /// import report can say what was lost and why.
+    Unsupported {
+        kind: &'static str,
+        reason: &'static str,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Action {
+    pub title: Option<String>,
+    pub icon: Option<String>,
+    pub identifier: Option<String>,
+    pub requirements: Requirements,
+    pub regex: Option<String>,
+    pub required_apps: Vec<String>,
+    pub excluded_apps: Vec<String>,
+    pub before: Option<Step>,
+    pub after: Option<Step>,
+    pub stay_visible: bool,
+    pub restore_pasteboard: bool,
+    pub kind: ActionKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OptionType {
+    String {
+        multiline: bool,
+    },
+    Boolean,
+    Multiple {
+        values: Vec<String>,
+        labels: Vec<String>,
+    },
+    /// Persisted in the Windows credential manager, never in the config file.
+    Secret,
+    /// Display only.
+    Heading,
+}
+
+#[derive(Debug, Clone)]
+pub struct OptionDef {
+    pub identifier: String,
+    pub label: Option<String>,
+    pub description: Option<String>,
+    pub default_value: Option<String>,
+    pub kind: OptionType,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Platform {
+    Windows,
+    MacOS,
+    Linux,
+}
+
+impl Platform {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "windows" | "win" | "win32" => Some(Self::Windows),
+            "macos" | "mac" | "darwin" | "osx" => Some(Self::MacOS),
+            "linux" => Some(Self::Linux),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Extension {
+    pub version: Option<String>,
+    pub name: String,
+    pub identifier: Option<String>,
+    pub icon: Option<String>,
+    pub description: Option<String>,
+    pub platforms: Vec<Platform>,
+    pub options: Vec<OptionDef>,
+    pub actions: Vec<Action>,
+}
+
+impl Extension {
+    /// Whether this extension is supported on the current compiling / running OS.
+    /// If `platforms` is empty, it is considered universal (all platforms).
+    pub fn is_supported_on_current_os(&self) -> bool {
+        if self.platforms.is_empty() {
+            return true;
+        }
+        #[cfg(target_os = "windows")]
+        return self.platforms.contains(&Platform::Windows);
+        #[cfg(target_os = "macos")]
+        return self.platforms.contains(&Platform::MacOS);
+        #[cfg(target_os = "linux")]
+        return self.platforms.contains(&Platform::Linux);
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        return true;
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ModelError {
+    #[error("extension has no name")]
+    MissingName,
+    #[error("extension defines no runnable action")]
+    NoActions,
+}
+
+/// The outcome of building a model, including everything we had to compromise on.
+#[derive(Debug)]
+pub struct Built {
+    pub extension: Extension,
+    pub warnings: Vec<String>,
+}
+
+impl Extension {
+    /// Build from a key-normalised config tree.
+    pub fn from_value(root: &Value) -> Result<Built, ModelError> {
+        let mut warnings = Vec::new();
+
+        let name = localized(root.get("name")).ok_or(ModelError::MissingName)?;
+
+        let platforms = build_platforms(root.get("platforms"));
+
+        let action_values = collect_action_values(root, &mut warnings);
+        let mut actions = Vec::new();
+        for (index, value) in action_values.iter().enumerate() {
+            match build_action(value, &mut warnings) {
+                Some(action) => actions.push(action),
+                None => warnings.push(format!(
+                    "action {} has no recognised type; skipped",
+                    index + 1
+                )),
+            }
+        }
+
+        if actions.is_empty() {
+            return Err(ModelError::NoActions);
+        }
+
+        Ok(Built {
+            extension: Extension {
+                name,
+                version: root.get("version").and_then(as_string),
+                identifier: root.get("identifier").and_then(as_string),
+                icon: root.get("icon").and_then(as_string),
+                description: localized(root.get("description")),
+                platforms,
+                options: build_options(root, &mut warnings),
+                actions,
+            },
+            warnings,
+        })
+    }
+}
+
+fn build_platforms(val: Option<&Value>) -> Vec<Platform> {
+    match val {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(as_string)
+            .filter_map(|s| Platform::parse(&s))
+            .collect(),
+        Some(Value::String(s)) => Platform::parse(s).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Gather the action objects, applying the top-level cascade.
+///
+/// Three shapes are valid: an `actions` array, a single `action` object, or
+/// neither — in which case the config's own top level *is* the action.
+fn collect_action_values(root: &Value, warnings: &mut Vec<String>) -> Vec<Value> {
+    let raw: Vec<Value> = match (root.get("actions"), root.get("action")) {
+        (Some(Value::Array(items)), _) => items.clone(),
+        (Some(one @ Value::Object(_)), _) => vec![one.clone()],
+        (_, Some(Value::Array(items))) => items.clone(),
+        (_, Some(one @ Value::Object(_))) => vec![one.clone()],
+        _ => vec![root.clone()],
+    };
+
+    // Submenu entries are excluded from the cascade by the same rule PopClip
+    // documents; they are not handled yet, so flag rather than mis-handle.
+    if root.get("submenu").is_some() {
+        warnings.push("submenu is not supported yet; its entries were ignored".into());
+    }
+
+    raw.into_iter()
+        .map(|mut action| {
+            if let (Value::Object(target), Value::Object(source)) = (&mut action, root) {
+                for key in CASCADING {
+                    if !target.contains_key(*key)
+                        && let Some(inherited) = source.get(*key)
+                    {
+                        target.insert((*key).to_string(), inherited.clone());
+                    }
+                }
+            }
+            action
+        })
+        .collect()
+}
+
+fn build_action(value: &Value, warnings: &mut Vec<String>) -> Option<Action> {
+    let kind = action_kind(value, warnings)?;
+
+    let (requirements, requirement_warnings) = match value.get("requirements") {
+        Some(Value::Array(items)) => {
+            let strings: Vec<String> = items.iter().filter_map(as_string).collect();
+            Requirements::parse(&strings)
+        }
+        // PopClip also allows a single condition as a bare string
+        // (`"requirements": "url"`); one-element list is the same thing.
+        Some(one @ Value::String(_)) => {
+            let strings = vec![as_string(one).unwrap_or_default()];
+            Requirements::parse(&strings)
+        }
+        // Omitted means `[text]`; for paste commands, omitting requirements defaults to `[paste]`.
+        // An explicitly empty array means no conditions.
+        _ => {
+            if value.get("command").and_then(as_string).as_deref() == Some("paste") {
+                Requirements::parse(&["paste"])
+            } else {
+                (Requirements::default_text(), Vec::new())
+            }
+        }
+    };
+    warnings.extend(requirement_warnings);
+
+    Some(Action {
+        title: localized(value.get("title")),
+        icon: value.get("icon").and_then(as_string),
+        identifier: value.get("identifier").and_then(as_string),
+        requirements,
+        regex: value.get("regex").and_then(as_string),
+        required_apps: string_list(value.get("required apps")),
+        excluded_apps: string_list(value.get("excluded apps")),
+        before: parse_step(value.get("before"), true, warnings),
+        after: parse_step(value.get("after"), false, warnings),
+        stay_visible: value
+            .get("stay visible")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        restore_pasteboard: value
+            .get("restore pasteboard")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        kind,
+    })
+}
+
+/// Decide an action's type from which key is present.
+fn action_kind(value: &Value, warnings: &mut Vec<String>) -> Option<ActionKind> {
+    if let Some(url) = value.get("url").and_then(as_string) {
+        return Some(ActionKind::Url {
+            url,
+            clean_query: value
+                .get("clean query")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            spaces_as_plus: value
+                .get("spaces as plus")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        });
+    }
+
+    if let Some(combos) = key_combos(value) {
+        return Some(ActionKind::KeyCombo { combos });
+    }
+
+    if let Some(source) = script_source(value, "shell script", "shell script file") {
+        return Some(ActionKind::Shell {
+            source,
+            interpreter: value.get("interpreter").and_then(as_string),
+            stdin: value.get("stdin").and_then(as_string),
+        });
+    }
+
+    if let Some(source) = script_source(value, "javascript", "javascript file") {
+        return Some(ActionKind::JavaScript { source });
+    }
+
+    if let Some(command) = value.get("command").and_then(as_string) {
+        return Some(ActionKind::Builtin { command });
+    }
+
+    if let Some(path) = value.get("module").and_then(as_string) {
+        return Some(ActionKind::Module { path });
+    }
+
+    // Recognised macOS-only types. Named individually so the import report can
+    // explain each one rather than saying "unsupported".
+    for (keys, kind, reason) in [
+        (
+            // `applescript call` is the {file, handler, parameters} form; it
+            // names no script inline, so matching only the other two spellings
+            // would leave three real extensions looking empty.
+            ["applescript", "applescript file", "applescript call"].as_slice(),
+            "AppleScript",
+            "AppleScript has no Windows equivalent",
+        ),
+        (
+            ["service name"].as_slice(),
+            "macOS Service",
+            "macOS Services have no Windows equivalent",
+        ),
+        (
+            ["shortcut name"].as_slice(),
+            "Shortcuts",
+            "the Shortcuts app is macOS-only",
+        ),
+    ] {
+        if keys.iter().any(|k| value.get(*k).is_some()) {
+            warnings.push(format!("{kind} action skipped: {reason}"));
+            return Some(ActionKind::Unsupported { kind, reason });
+        }
+    }
+
+    // A title with no action type is a display-only entry, not a broken one.
+    // Checked last so it never masks a type we simply failed to recognise.
+    if value.get("title").is_some() {
+        return Some(ActionKind::Display);
+    }
+
+    None
+}
+
+fn key_combos(value: &Value) -> Option<Vec<KeyCombo>> {
+    let single = value.get("key combo").and_then(one_key_combo);
+    if let Some(combo) = single {
+        return Some(vec![combo]);
+    }
+
+    match value.get("key combos") {
+        Some(Value::Array(items)) => {
+            let combos: Vec<KeyCombo> = items.iter().filter_map(one_key_combo).collect();
+            (!combos.is_empty()).then_some(combos)
+        }
+        Some(other) => one_key_combo(other).map(|c| vec![c]),
+        None => None,
+    }
+}
+
+fn one_key_combo(value: &Value) -> Option<KeyCombo> {
+    match value {
+        Value::String(s) => Some(KeyCombo::Named(s.clone())),
+        // Older plists spell a combo out as {keyCode, modifiers}. Both keys
+        // normalise to lowercase-with-spaces on the way in.
+        Value::Object(map) => {
+            let key_code = map.get("key code")?.as_i64()?;
+            let modifiers = map.get("modifiers").and_then(Value::as_i64).unwrap_or(0);
+            Some(KeyCombo::MacKeyCode {
+                key_code,
+                modifiers,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn script_source(value: &Value, inline_key: &str, file_key: &str) -> Option<ScriptSource> {
+    if let Some(inline) = value.get(inline_key).and_then(as_string) {
+        return Some(ScriptSource::Inline(inline));
+    }
+    value
+        .get(file_key)
+        .and_then(as_string)
+        .map(ScriptSource::File)
+}
+
+fn parse_step(value: Option<&Value>, is_before: bool, warnings: &mut Vec<String>) -> Option<Step> {
+    let raw = value.and_then(as_string)?;
+    match Step::parse(&raw) {
+        Some(step) if is_before && !step.valid_before() => {
+            warnings.push(format!("{raw:?} is not valid as a `before` step; ignored"));
+            None
+        }
+        Some(step) => Some(step),
+        None => {
+            warnings.push(format!("unknown step {raw:?}; ignored"));
+            None
+        }
+    }
+}
+
+fn build_options(root: &Value, warnings: &mut Vec<String>) -> Vec<OptionDef> {
+    let Some(Value::Array(items)) = root.get("options") else {
+        return Vec::new();
+    };
+
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            let Some(identifier) = item.get("identifier").and_then(as_string) else {
+                warnings.push(format!("option {} has no identifier; skipped", i + 1));
+                return None;
+            };
+            let type_name = item
+                .get("type")
+                .and_then(as_string)
+                .unwrap_or_else(|| "string".into());
+
+            let kind = match type_name.to_ascii_lowercase().as_str() {
+                "boolean" => OptionType::Boolean,
+                "multiple" => OptionType::Multiple {
+                    values: string_list(item.get("values")),
+                    labels: string_list(item.get("value labels")),
+                },
+                // `password` is in PopClip's type definitions but not its config
+                // reference; treated as a secret, which is the safe reading.
+                "secret" | "password" => OptionType::Secret,
+                "heading" => OptionType::Heading,
+                "string" => OptionType::String {
+                    multiline: item
+                        .get("multiline")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                },
+                other => {
+                    warnings.push(format!(
+                        "option {identifier:?} has unknown type {other:?}; treated as text"
+                    ));
+                    OptionType::String { multiline: false }
+                }
+            };
+
+            let default_value = match item.get("default value") {
+                Some(Value::String(s)) => Some(s.clone()),
+                // Booleans reach scripts as "1"/"0", so they are stored that way
+                // from the start rather than converted at every use.
+                Some(Value::Bool(b)) => Some(if *b { "1" } else { "0" }.to_string()),
+                Some(Value::Number(n)) => Some(n.to_string()),
+                _ => None,
+            };
+
+            if matches!(kind, OptionType::Secret) && default_value.is_some() {
+                warnings.push(format!(
+                    "option {identifier:?} is a secret and cannot have a default value; ignored"
+                ));
+            }
+
+            Some(OptionDef {
+                identifier,
+                label: localized(item.get("label")),
+                description: localized(item.get("description")),
+                default_value: match kind {
+                    OptionType::Secret => None,
+                    _ => default_value,
+                },
+                kind,
+            })
+        })
+        .collect()
+}
+
+/// Read a possibly-localised string.
+///
+/// The value is either a plain string or a language map. Preference goes to the
+/// user's language (including dialect/region matches like zh-CN, zh-Hans, zh_CN),
+/// then English (which the format requires), then whatever is there.
+fn localized(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(s) => Some(s.clone()),
+        Value::Object(map) => {
+            let preferred = user_language();
+            let preferred_lower = preferred.to_ascii_lowercase();
+            let preferred_base = preferred_lower
+                .split(['-', '_', ' '])
+                .next()
+                .unwrap_or(&preferred_lower);
+
+            // 1. Exact match (case-insensitive & separator-agnostic, e.g. "zh-cn" == "zh cn" == "zh_CN")
+            let preferred_clean = preferred_lower.replace(['-', '_', ' '], "");
+            if let Some(val) = map.iter().find_map(|(k, v)| {
+                let k_clean = k.to_ascii_lowercase().replace(['-', '_', ' '], "");
+                if k_clean == preferred_clean {
+                    as_string(v)
+                } else {
+                    None
+                }
+            }) {
+                return Some(val);
+            }
+
+            // 2. Base language prefix match (e.g. preferred is "zh", match "zh-CN", "zh-Hans", "zh_CN", "zh cn")
+            if let Some(val) = map.iter().find_map(|(k, v)| {
+                let k_lower = k.to_ascii_lowercase();
+                let k_base = k_lower.split(['-', '_', ' ']).next().unwrap_or(&k_lower);
+                if k_base == preferred_base {
+                    as_string(v)
+                } else {
+                    None
+                }
+            }) {
+                return Some(val);
+            }
+
+            // 3. Fallback to English ("en", "en-US", "en-GB", "en_US", "en us")
+            if let Some(val) = map.iter().find_map(|(k, v)| {
+                let k_lower = k.to_ascii_lowercase();
+                let k_base = k_lower.split(['-', '_', ' ']).next().unwrap_or(&k_lower);
+                if k_base == "en" { as_string(v) } else { None }
+            }) {
+                return Some(val);
+            }
+
+            // 4. Fallback to whatever first entry exists in the map
+            map.values().find_map(as_string)
+        }
+        _ => None,
+    }
+}
+
+static PREFERRED_LANGUAGE: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+pub fn set_preferred_language(lang: impl Into<String>) {
+    if let Ok(mut lock) = PREFERRED_LANGUAGE.write() {
+        *lock = Some(lang.into().to_ascii_lowercase());
+    }
+}
+
+pub fn user_language() -> String {
+    if let Ok(lock) = PREFERRED_LANGUAGE.read()
+        && let Some(lang) = lock.as_deref()
+    {
+        return lang.to_ascii_lowercase();
+    }
+    if let Ok(val) = std::env::var("MIOCLIP_LANG") {
+        return val.to_ascii_lowercase();
+    }
+    if mioclip_core::system_is_chinese() {
+        "zh".into()
+    } else {
+        "en".into()
+    }
+}
+
+fn as_string(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_string)
+}
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| localized(Some(item)).or_else(|| as_string(item)))
+            .collect(),
+        Some(Value::String(one)) => vec![one.clone()],
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn build(value: Value) -> Built {
+        Extension::from_value(&value).expect("should build")
+    }
+
+    #[test]
+    fn top_level_config_can_be_the_only_action() {
+        let built = build(json!({ "name": "Open", "url": "https://x.com/?q=***" }));
+        assert_eq!(built.extension.actions.len(), 1);
+        assert!(matches!(
+            built.extension.actions[0].kind,
+            ActionKind::Url { .. }
+        ));
+    }
+
+    /// The cascade: fields set once at the top level reach every action.
+    #[test]
+    fn top_level_action_fields_cascade() {
+        let built = build(json!({
+            "name": "Formatting",
+            "requirements": ["cut", "formatting"],
+            "stay visible": true,
+            "actions": [
+                { "title": "Bold", "key combo": "command b" },
+                { "title": "Italic", "key combo": "command i", "stay visible": false }
+            ]
+        }));
+
+        let actions = &built.extension.actions;
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0].requirements.specs().len(), 2);
+        assert_eq!(actions[1].requirements.specs().len(), 2);
+        assert!(actions[0].stay_visible);
+        // An action's own value wins over the inherited one.
+        assert!(!actions[1].stay_visible);
+    }
+
+    /// Only listed fields cascade — an extension's `name` must not become every
+    /// action's `name`, and unknown keys must not leak in either.
+    #[test]
+    fn non_action_fields_do_not_cascade() {
+        let built = build(json!({
+            "name": "Ext",
+            "description": "top level only",
+            "actions": [{ "url": "https://a.com" }]
+        }));
+        assert_eq!(built.extension.actions[0].title, None);
+    }
+
+    #[test]
+    fn action_type_is_chosen_by_which_key_is_present() {
+        let cases = [
+            (json!({ "name": "a", "url": "https://x" }), "url"),
+            (json!({ "name": "a", "key combo": "command b" }), "key"),
+            (json!({ "name": "a", "shell script": "echo hi" }), "shell"),
+            (json!({ "name": "a", "javascript": "return 1" }), "js"),
+            (json!({ "name": "a", "command": "copy" }), "builtin"),
+        ];
+        for (value, label) in cases {
+            let built = build(value);
+            let kind = &built.extension.actions[0].kind;
+            let matched = matches!(
+                (label, kind),
+                ("url", ActionKind::Url { .. })
+                    | ("key", ActionKind::KeyCombo { .. })
+                    | ("shell", ActionKind::Shell { .. })
+                    | ("js", ActionKind::JavaScript { .. })
+                    | ("builtin", ActionKind::Builtin { .. })
+            );
+            assert!(matched, "{label} action typed as {kind:?}");
+        }
+    }
+
+    #[test]
+    fn macos_only_actions_are_kept_and_explained() {
+        let built = build(json!({ "name": "a", "applescript": "say hi" }));
+        match &built.extension.actions[0].kind {
+            ActionKind::Unsupported { kind, .. } => assert_eq!(*kind, "AppleScript"),
+            other => panic!("expected Unsupported, got {other:?}"),
+        }
+        assert!(built.warnings.iter().any(|w| w.contains("AppleScript")));
+    }
+
+    #[test]
+    fn script_file_and_inline_are_distinguished() {
+        let inline = build(json!({ "name": "a", "shell script": "echo" }));
+        assert!(matches!(
+            &inline.extension.actions[0].kind,
+            ActionKind::Shell {
+                source: ScriptSource::Inline(_),
+                ..
+            }
+        ));
+
+        let file = build(json!({ "name": "a", "shell script file": "run.ps1" }));
+        assert!(matches!(
+            &file.extension.actions[0].kind,
+            ActionKind::Shell {
+                source: ScriptSource::File(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn key_combos_accepts_one_or_many() {
+        let one = build(json!({ "name": "a", "key combo": "command b" }));
+        assert!(matches!(&one.extension.actions[0].kind,
+            ActionKind::KeyCombo { combos } if combos.len() == 1));
+
+        let many = build(json!({ "name": "a", "key combos": ["command b", "command i"] }));
+        assert!(matches!(&many.extension.actions[0].kind,
+            ActionKind::KeyCombo { combos } if combos.len() == 2));
+    }
+
+    /// Older plists spell a combo as {keyCode, modifiers} with raw macOS
+    /// virtual key codes. Preserved verbatim so a remapping table can be
+    /// applied later; guessing here would silently bind the wrong key.
+    #[test]
+    fn legacy_dictionary_key_combo_is_preserved() {
+        let built = build(json!({
+            "name": "Delete",
+            "key combo": { "key code": 51, "modifiers": 0 }
+        }));
+        assert!(matches!(
+            &built.extension.actions[0].kind,
+            ActionKind::KeyCombo { combos }
+                if combos[0] == KeyCombo::MacKeyCode { key_code: 51, modifiers: 0 }
+        ));
+    }
+
+    /// An extension whose action lives in a JS module is not broken, it just
+    /// needs an engine we have not built yet.
+    #[test]
+    fn module_backed_extension_records_its_dependency() {
+        let built = build(json!({
+            "name": "Base64", "module": "base64.js",
+            "options": [{ "identifier": "variant", "type": "string" }]
+        }));
+        assert!(matches!(
+            &built.extension.actions[0].kind,
+            ActionKind::Module { path } if path == "base64.js"
+        ));
+    }
+
+    /// Several official extensions exist only to show a computed label.
+    #[test]
+    fn title_only_action_is_a_display() {
+        let built = build(json!({
+            "name": "Word Count",
+            "actions": [{ "title": "{popclip wordcount} Words" }]
+        }));
+        assert_eq!(built.extension.actions[0].kind, ActionKind::Display);
+    }
+
+    /// Display is the last resort, so it must not swallow a real type.
+    #[test]
+    fn display_does_not_mask_a_typed_action() {
+        let built = build(json!({
+            "name": "a",
+            "actions": [{ "title": "Open", "url": "https://x.com" }]
+        }));
+        assert!(matches!(
+            built.extension.actions[0].kind,
+            ActionKind::Url { .. }
+        ));
+    }
+
+    #[test]
+    fn requirements_default_to_text_when_omitted() {
+        let built = build(json!({ "name": "a", "url": "https://x" }));
+        assert_eq!(
+            built.extension.actions[0].requirements,
+            Requirements::default_text()
+        );
+    }
+
+    #[test]
+    fn steps_are_parsed_and_validated() {
+        let built = build(json!({
+            "name": "a", "shell script": "x",
+            "before": "paste-plain", "after": "copy-selection"
+        }));
+        assert_eq!(built.extension.actions[0].before, Some(Step::PastePlain));
+        assert_eq!(built.extension.actions[0].after, Some(Step::CopySelection));
+    }
+
+    /// `copy-result` acts on output that does not exist before the action runs.
+    #[test]
+    fn result_steps_are_rejected_in_the_before_position() {
+        let built = build(json!({
+            "name": "a", "shell script": "x", "before": "copy-result"
+        }));
+        assert_eq!(built.extension.actions[0].before, None);
+        assert!(built.warnings.iter().any(|w| w.contains("copy-result")));
+    }
+
+    #[test]
+    fn unknown_step_warns_rather_than_failing_the_extension() {
+        let built = build(json!({ "name": "a", "shell script": "x", "after": "explode" }));
+        assert_eq!(built.extension.actions[0].after, None);
+        assert!(built.warnings.iter().any(|w| w.contains("explode")));
+    }
+
+    #[test]
+    fn localized_strings_prefer_english_then_anything() {
+        set_preferred_language("en");
+        let built = build(json!({
+            "name": { "en": "Search", "zh-hans": "搜索" },
+            "url": "https://x"
+        }));
+        assert_eq!(built.extension.name, "Search");
+
+        set_preferred_language("zh");
+        let built_zh = build(json!({
+            "name": { "en": "Search", "zh cn": "搜索" },
+            "description": { "en": "Translate with tool", "zh-CN": "使用工具翻译" },
+            "url": "https://x"
+        }));
+        assert_eq!(built_zh.extension.name, "搜索");
+        assert_eq!(
+            built_zh.extension.description.as_deref(),
+            Some("使用工具翻译")
+        );
+
+        let only_other = build(json!({ "name": { "de": "Suche" }, "url": "https://x" }));
+        assert_eq!(only_other.extension.name, "Suche");
+    }
+
+    #[test]
+    fn options_are_typed() {
+        let built = build(json!({
+            "name": "a", "url": "https://x",
+            "options": [
+                { "identifier": "site", "type": "multiple",
+                  "values": ["a", "b"], "value labels": ["A", "B"] },
+                { "identifier": "bold", "type": "boolean", "default value": true },
+                { "identifier": "key", "type": "secret" },
+                { "identifier": "info", "type": "heading" }
+            ]
+        }));
+
+        let opts = &built.extension.options;
+        assert_eq!(opts.len(), 4);
+        assert!(matches!(&opts[0].kind, OptionType::Multiple { values, .. } if values.len() == 2));
+        assert_eq!(opts[1].default_value.as_deref(), Some("1"));
+        assert_eq!(opts[2].kind, OptionType::Secret);
+        assert_eq!(opts[3].kind, OptionType::Heading);
+    }
+
+    /// A secret with a default would end up written to the config file, which
+    /// is exactly what storing it in the credential manager avoids.
+    #[test]
+    fn secret_options_cannot_carry_a_default() {
+        let built = build(json!({
+            "name": "a", "url": "https://x",
+            "options": [{ "identifier": "k", "type": "secret", "default value": "hunter2" }]
+        }));
+        assert_eq!(built.extension.options[0].default_value, None);
+        assert!(built.warnings.iter().any(|w| w.contains("secret")));
+    }
+
+    #[test]
+    fn missing_name_is_an_error() {
+        assert!(matches!(
+            Extension::from_value(&json!({ "url": "https://x" })),
+            Err(ModelError::MissingName)
+        ));
+    }
+
+    #[test]
+    fn no_recognisable_action_is_an_error() {
+        assert!(matches!(
+            Extension::from_value(&json!({ "name": "a", "description": "nothing to do" })),
+            Err(ModelError::NoActions)
+        ));
+    }
+
+    #[test]
+    fn paste_command_defaults_to_paste_requirement() {
+        use crate::requirement::Requirement;
+
+        let built_paste = build(json!({
+            "name": "Paste Test",
+            "actions": [{ "title": "Paste", "command": "paste" }]
+        }));
+        assert_eq!(
+            built_paste.extension.actions[0].requirements.specs()[0].requirement,
+            Requirement::Paste
+        );
+
+        let built_copy = build(json!({
+            "name": "Copy Test",
+            "actions": [{ "title": "Copy", "command": "copy" }]
+        }));
+        assert_eq!(
+            built_copy.extension.actions[0].requirements.specs()[0].requirement,
+            Requirement::Text
+        );
+    }
+}

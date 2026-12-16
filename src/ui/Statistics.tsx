@@ -1,6 +1,6 @@
 import { signal, Text, View } from 'nsh';
 import { Bar, Grid, Plot, PlotAxis } from 'nsh/base/plot';
-import { Toolbar } from 'flyclip-native';
+import { Toolbar } from 'mioclip-native';
 import { AppleSegmented } from './controls';
 import { ExtensionGlyph, type Extension } from './ExtensionList';
 import { english, t } from './i18n';

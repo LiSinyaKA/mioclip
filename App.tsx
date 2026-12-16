@@ -15,7 +15,7 @@ import { Choice, Setting, AppleSelect, IconButton } from './src/ui/controls';
 import { ActionToolbar, BAR_HEIGHT, barWidth, type Action } from './src/ui/ActionButton';
 import { installer } from './src/ui/Installer';
 import { ExtensionGlyph, ExtensionList, type Extension } from './src/ui/ExtensionList';
-import { Toolbar } from 'flyclip-native';
+import { Toolbar } from 'mioclip-native';
 
 type State = Preferences & {
   updatePriority: 'mirror'|'official';
@@ -38,7 +38,7 @@ const panel = () => `rounded-[14px] ${cardSurfaceClass()}`;
 const heading = 'font-semibold text-[15px] text-foreground';
 const caption = 'text-[13px] text-muted-foreground';
 
-function FlyClip() {
+function MioClip() {
   const state = signal<State>(JSON.parse(Toolbar.snapshot()));
   const statsRev = signal(0);
   const trayAuto = signal(!!state().auto);
@@ -113,7 +113,7 @@ function FlyClip() {
         if (!Toolbar.run(actions().rev,index)) close();
         if (mainOpenRef) refreshState();
       }}/>
-    ), {id:'selection', title:'FlyClip Actions',kind:'overlay', focusable:false, pointerEvents:'auto', defaultPosition:origin,defaultSize:size});
+    ), {id:'selection', title:'MioClip Actions',kind:'overlay', focusable:false, pointerEvents:'auto', defaultPosition:origin,defaultSize:size});
     startActiveBarGuard();
     if (mainOpenRef) refreshState();
   }
@@ -159,8 +159,8 @@ function FlyClip() {
       const arg = raw.trim().replace(/^"|"$/g, '');
       if (!arg) continue;
       showMain();
-      if (arg.startsWith('flyclip://')) {
-        const body = arg.slice('flyclip://'.length);
+      if (arg.startsWith('mioclip://')) {
+        const body = arg.slice('mioclip://'.length);
         const [actionPart, queryPart = ''] = body.split('?', 2);
         const action = actionPart.replace(/^\/+|\/+$/g, '');
         if (action === 'subscribe-rules' || action === 'rules') {
@@ -183,7 +183,7 @@ function FlyClip() {
       } else if (/\.json$/i.test(arg)) {
         tab.set(2);
         void ruleSubs.probeSource('drop', arg);
-      } else if (/\.(flyclipextz|popclipextz)$/i.test(arg)) {
+      } else if (/\.(mioclipextz|popclipextz)$/i.test(arg)) {
         tab.set(1);
         void install.prepare('drop', `file:///${arg.replace(/\\/g, '/')}`);
       }
@@ -219,7 +219,7 @@ function FlyClip() {
     effect(() => {
       Tray.set({
         icon: logo,
-        tooltip: 'FlyClip',
+        tooltip: 'MioClip',
         onClick: () => showMain(),
         menu: [
           { label: t('显示主界面'), onSelect: () => showMain() },
@@ -266,7 +266,7 @@ function FlyClip() {
     for (const entry of state().extensions) {
       if (entry.separator) { separator = fallback.length > 0; continue; }
       if (!entry.enabled || entry.error) continue;
-      const icon = entry.id === 'flyclip.open-link' ? 'link' : entry.id.startsWith('flyclip.') ? entry.id.slice(8) : null;
+      const icon = entry.id === 'mioclip.open-link' ? 'link' : entry.id.startsWith('mioclip.') ? entry.id.slice(8) : null;
       fallback.push({ title: t(entry.name), icon, separator });
       separator = false;
     }
@@ -284,7 +284,7 @@ function FlyClip() {
       .map((entry, idx) => ({ entry, idx, count: counts[entry.id] ?? 0 }))
       .sort((a, b) => b.count - a.count || a.idx - b.idx);
   };
-  return <Window id="main" open={mainOpen()} onOpenChange={({open})=>{mainOpenRef=open;mainOpen.set(open);if(open){clearTrimTimer();refreshState();}else{scheduleTrim(500);}}} onFocusChange={({focused})=>{if(focused){refreshState();void updates.check();void ruleSubs.sync('',false);}}} title="FlyClip" titleBar={{style:'hidden',height:42}} defaultSize={{width:960,height:650}} minSize={{width:780,height:510}} defaultPosition="center" backdrop={material()}>
+  return <Window id="main" open={mainOpen()} onOpenChange={({open})=>{mainOpenRef=open;mainOpen.set(open);if(open){clearTrimTimer();refreshState();}else{scheduleTrim(500);}}} onFocusChange={({focused})=>{if(focused){refreshState();void updates.check();void ruleSubs.sync('',false);}}} title="MioClip" titleBar={{style:'hidden',height:42}} defaultSize={{width:960,height:650}} minSize={{width:780,height:510}} defaultPosition="center" backdrop={material()}>
     <View class={`flex-1 flex-row min-w-0 min-h-0 ${material()==='none'?'bg-background':material()==='hud'?'bg-[#F4F5F7]/[0.48] dark:bg-[#1A1A1E]/[0.48]':'bg-transparent'}`}>
       <Sidebar hasUpdate={!!updates.available()} tab={tab()} auto={!!state().auto} hold={!!state().hold} counts={[0,active().length,rules()]} onSelect={i=>{tab.set(i);error.set('');}} onToggle={(k,v)=>{change(k,'',v);}}/>
       <View class="flex-1 min-w-0 min-h-0">
@@ -371,7 +371,7 @@ function FlyClip() {
               <Choice icon="folder" label={english()?'Open folder':'打开扩展目录'} selected={false} onPress={()=>{if(!Toolbar.openFolder())error.set(english()?'Could not open folder':'无法打开扩展目录');}}/>
               <IconButton icon="rotateCcw" label={english()?'Refresh':'刷新'} onPress={()=>change('refresh','',true)}/>
               <View class="flex-1"/>
-              <View role="button" accessible accessibilityLabel={english()?'Extension marketplace':'打开扩展市场'} onPress={()=>void openExternal(english()?'https://flyclip-app.github.io/extensions/':'https://flyclip-app.github.io/zh/extensions/')} class="flex-row items-center gap-1.5 h-8 px-3 rounded-lg bg-primary hover:opacity-90 active:opacity-80">
+              <View role="button" accessible accessibilityLabel={english()?'Extension marketplace':'打开扩展市场'} onPress={()=>void openExternal(english()?'https://mioclip.github.io/extensions/':'https://mioclip.github.io/zh/extensions/')} class="flex-row items-center gap-1.5 h-8 px-3 rounded-lg bg-primary hover:opacity-90 active:opacity-80">
                 <Icon name="layers" size={14} tone="primary-foreground"/><Text class="font-semibold text-[13px] text-primary-foreground">{english()?'Extension marketplace':'打开扩展市场'}</Text>
               </View>
             </View>
@@ -403,12 +403,12 @@ function FlyClip() {
           {tab()===5 && <View class="gap-3">
             <View class={`p-6 flex-row items-center gap-2 ${panel()}`}>
               <View class="flex-1 gap-1">
-                <Text class="font-semibold text-[22px] text-foreground">FlyClip</Text>
+                <Text class="font-semibold text-[22px] text-foreground">MioClip</Text>
                 <Text class={caption}>v{updates.info.version??"0.1.0"} · Windows</Text>
               </View>
               {[
-                {label: english()?'GitHub repository':'GitHub 仓库', icon:'github' as IconName, url:'https://github.com/flyclip-app/flyclip'},
-                {label: english()?'FlyClip website':'FlyClip 官网', icon:'globe' as IconName, url:english()?'https://flyclip-app.github.io/':'https://flyclip-app.github.io/zh/'},
+                {label: english()?'GitHub repository':'GitHub 仓库', icon:'github' as IconName, url:'https://github.com/mioclip/mioclip'},
+                {label: english()?'MioClip website':'MioClip 官网', icon:'globe' as IconName, url:english()?'https://mioclip.github.io/':'https://mioclip.github.io/zh/'},
               ].map(link => <Button accessibilityLabel={link.label} tooltip={<ButtonTooltip label={link.label}/>}
                 class="w-9 h-9 items-center justify-center rounded-full bg-muted hover:bg-sidebar-accent active:opacity-70 focus-visible:border focus-visible:border-primary"
                 onPress={()=>void openExternal(link.url)}>
@@ -422,4 +422,4 @@ function FlyClip() {
     </View>
   </Window>;
 }
-mount(FlyClip);
+mount(MioClip);

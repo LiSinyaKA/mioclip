@@ -1,4 +1,4 @@
-name: Release FlyClip
+name: Release MioClip
 on:
   push:
     tags: ['v*']
@@ -31,17 +31,17 @@ jobs:
         run: |
           New-Item -ItemType Directory release
           $config = Get-Content -Raw nsh.json | ConvertFrom-Json
-          $embedded = Get-Content -Raw dist/FlyClip/nsh/assets/nsh-updater.json | ConvertFrom-Json
+          $embedded = Get-Content -Raw dist/MioClip/nsh/assets/nsh-updater.json | ConvertFrom-Json
           if ($embedded.id -cne $config.id -or $embedded.version -cne $config.version -or $embedded.publicKey -cne $config.updater.publicKey) { throw 'Unexpected updater identity' }
-          Copy-Item dist/FlyClip-setup.exe "release/flyclip-$env:GITHUB_REF_NAME-windows-x86_64-setup.exe"
-          Copy-Item dist/FlyClip.zip "release/flyclip-$env:GITHUB_REF_NAME-windows-x86_64-portable.zip"
+          Copy-Item dist/MioClip-setup.exe "release/mioclip-$env:GITHUB_REF_NAME-windows-x86_64-setup.exe"
+          Copy-Item dist/MioClip.zip "release/mioclip-$env:GITHUB_REF_NAME-windows-x86_64-portable.zip"
       - name: Sign release manifest
         env:
           SIGNING_KEY: ${{ secrets.NSH_UPDATER_PRIVATE_KEY }}
         run: |
           if (!$env:SIGNING_KEY) { throw 'Missing NSH_UPDATER_PRIVATE_KEY' }
-          $key = Join-Path $env:RUNNER_TEMP 'flyclip.secret'
-          $archive = "flyclip-$env:GITHUB_REF_NAME-windows-x86_64-portable.zip"
+          $key = Join-Path $env:RUNNER_TEMP 'mioclip.secret'
+          $archive = "mioclip-$env:GITHUB_REF_NAME-windows-x86_64-portable.zip"
           try {
             Set-Content -LiteralPath $key -Value $env:SIGNING_KEY.Trim() -Encoding ascii -NoNewline
             nsh update-manifest "release/$archive" --entry . --key $key -o release

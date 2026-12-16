@@ -1,0 +1,15 @@
+[package]
+name = "mioclip-runtime"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+mioclip-core.workspace = true
+mioclip-exec.workspace = true
+mioclip-ext.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+ureq.workspace = true
+windows = {version="0.62.2",features=["Win32_UI_WindowsAndMessaging"]}

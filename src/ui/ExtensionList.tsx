@@ -11,7 +11,7 @@ export type Extension = {version?:string; online:boolean; id:string; name:string
 export type Change = (key:string, value:string, enabled:boolean)=>boolean;
 
 export function ExtensionGlyph(props:{entry:Extension; active?:boolean; sizeClass?:string}) {
-  const key = () => (props.entry.icon || (props.entry.id==='flyclip.open-link'?'link':props.entry.id.replace(/^flyclip\./,''))).toLowerCase();
+  const key = () => (props.entry.icon || (props.entry.id==='mioclip.open-link'?'link':props.entry.id.replace(/^mioclip\./,''))).toLowerCase();
   const icon = () => icons.get(key());
   const tone = () => (props.active ?? props.entry.enabled)?'primary':'muted-foreground';
   return <>{icon()

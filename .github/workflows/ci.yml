@@ -37,5 +37,5 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace
 
-      - name: Run flyclip-native tests
-        run: cargo test --manifest-path ext/flyclip-native/Cargo.toml --lib
+      - name: Run mioclip-native tests
+        run: cargo test --manifest-path ext/mioclip-native/Cargo.toml --lib

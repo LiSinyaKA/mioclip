@@ -1,25 +1,25 @@
 import {expect, open, test} from 'nsh/test';
-import {Toolbar} from 'flyclip-native';
+import {Toolbar} from 'mioclip-native';
 
 test('Search options and reorder stay attached to the extension', async () => {
   const app = await open('../../App.tsx', {width:900,height:760,locale:'zh-CN'});
   await app.press('text:扩展中心');
   const original=JSON.parse(Toolbar.snapshot());
   expect(original.auto).toBe(true);
-  expect(original.extensions.some((e:{id:string})=>e.id==='flyclip.mail')).toBe(false);
-  await app.drag('id:grip-flyclip.copy',{y:-116});
-  expect(JSON.parse(Toolbar.snapshot()).extensions[0].id).toBe('flyclip.copy');
-  await app.drag('id:grip-flyclip.copy',{y:116});
-  expect(JSON.parse(Toolbar.snapshot()).extensions[2].id).toBe('flyclip.copy');
+  expect(original.extensions.some((e:{id:string})=>e.id==='mioclip.mail')).toBe(false);
+  await app.drag('id:grip-mioclip.copy',{y:-116});
+  expect(JSON.parse(Toolbar.snapshot()).extensions[0].id).toBe('mioclip.copy');
+  await app.drag('id:grip-mioclip.copy',{y:116});
+  expect(JSON.parse(Toolbar.snapshot()).extensions[2].id).toBe('mioclip.copy');
   await app.waitFor('搜索');
   await app.press('label:说明与设置 搜索');
   await app.waitFor('搜索引擎');
   await app.press('text:DuckDuckGo');
   await app.press('text:保存设置');
   await app.press('label:收起 搜索');
-  await app.drag('id:grip-flyclip.search',{y:-60});
+  await app.drag('id:grip-mioclip.search',{y:-60});
   const first = JSON.parse(Toolbar.snapshot()).extensions[0];
-  expect(first.id).toBe('flyclip.search');
+  expect(first.id).toBe('mioclip.search');
   expect(first.fields[0].value).toBe('https://duckduckgo.com/?q=');
 });
 
@@ -27,7 +27,7 @@ test('Marketplace, divider and per-application capture mode', async () => {
   const app = await open('../../App.tsx', {width:960,height:760,locale:'zh-CN'});
   await app.press('text:扩展中心');
   await app.press('label:打开扩展市场');
-  expect(app.openedUrls()[0]).toBe('https://flyclip-app.github.io/zh/extensions/');
+  expect(app.openedUrls()[0]).toBe('https://mioclip.github.io/zh/extensions/');
   const before = JSON.parse(Toolbar.snapshot());
   await app.press('text:添加分隔线');
   const entries = JSON.parse(Toolbar.snapshot()).extensions;

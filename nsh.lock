@@ -2,10 +2,10 @@
   "version": 2,
   "packages": [
     {
-      "name": "flyclip-native",
+      "name": "mioclip-native",
       "version": "0.1.0",
-      "path": "ext/flyclip-native",
-      "module": "flyclip-native"
+      "path": "ext/mioclip-native",
+      "module": "mioclip-native"
     }
   ]
 }

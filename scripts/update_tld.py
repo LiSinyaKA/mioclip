@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Script to fetch the latest IANA Top-Level Domains (TLDs) list and update
-crates/flyclip-ext/src/tld.rs with a sorted array for binary search.
+crates/mioclip-ext/src/tld.rs with a sorted array for binary search.
 
 Source: https://data.iana.org/TLD/tlds-alpha-by-domain.txt
 """
@@ -11,13 +11,13 @@ import re
 import os
 
 URL = "https://data.iana.org/TLD/tlds-alpha-by-domain.txt"
-OUTPUT_FILE = os.path.join(os.path.dirname(__file__), "..", "crates", "flyclip-ext", "src", "tld.rs")
+OUTPUT_FILE = os.path.join(os.path.dirname(__file__), "..", "crates", "mioclip-ext", "src", "tld.rs")
 
 def fetch_and_generate():
     print(f"Fetching TLD list from {URL}...")
     req = urllib.request.Request(
         URL,
-        headers={"User-Agent": "FlyClip-TLD-Updater/1.0"}
+        headers={"User-Agent": "MioClip-TLD-Updater/1.0"}
     )
     with urllib.request.urlopen(req) as resp:
         content = resp.read().decode("utf-8")

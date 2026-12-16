@@ -1,6 +1,6 @@
 import {expect,test} from 'nsh/test';
 import {createUpdater,type Driver} from '../src/updater';
-const direct='https://github.com/flyclip-app/flyclip/releases/latest/download/latest.json';
+const direct='https://github.com/mioclip/mioclip/releases/latest/download/latest.json';
 const mirrors=['https://gh-proxy.com/'+direct,'https://gh-proxy.org/'+direct,direct];
 const release={version:'0.2.0',canInstall:true,shell:false,url:'https://example.org/update.zip'};
 function mock(overrides:Partial<Driver>):Driver {

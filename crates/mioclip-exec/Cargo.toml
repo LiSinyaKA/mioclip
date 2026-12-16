@@ -1,0 +1,27 @@
+[package]
+name = "mioclip-exec"
+description = "mioclip action execution: URL templates, key presses, built-in commands"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mioclip-core.workspace = true
+mioclip-ext.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+rquickjs = { package = "quickjs-jit", version = "=0.14.2", default-features = false, features = ["std"] }
+ureq.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+] }
+

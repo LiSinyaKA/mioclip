@@ -1,6 +1,6 @@
-# FlyClip 扩展开发规范与参考手册 (Extension Developer Guide)
+# MioClip 扩展开发规范与参考手册 (Extension Developer Guide)
 
-本文档是 FlyClip 扩展生态的完整规范与开发参考手册，详细说明扩展的清单格式、支持的动作类型、JavaScript 运行时 API、多维配置选项（Options）、前置条件与分发协议。
+本文档是 MioClip 扩展生态的完整规范与开发参考手册，详细说明扩展的清单格式、支持的动作类型、JavaScript 运行时 API、多维配置选项（Options）、前置条件与分发协议。
 
 ---
 
@@ -13,27 +13,27 @@
 6. [前置条件与正则匹配 (Requirements & Regex)](#6-前置条件与正则匹配-requirements--regex)
 7. [动作执行后处理 (After Actions)](#7-动作执行后处理-after-actions)
 8. [实战开发范例](#8-实战开发范例)
-9. [扩展分发与 `flyclip://` 协议](#9-扩展分发与-flyclip-协议)
+9. [扩展分发与 `mioclip://` 协议](#9-扩展分发与-mioclip-协议)
 
 ---
 
 ## 1. 扩展架构与文件规范
 
-FlyClip 原生兼容多种扩展组织形式，开发者可根据实际需求选择最便捷的方式：
+MioClip 原生兼容多种扩展组织形式，开发者可根据实际需求选择最便捷的方式：
 
 ### 1.1 目录型扩展包（推荐）
 适用于包含多个文件、图标或复杂 JS 脚本的扩展：
 ```
-MyExtension.flyclipext/ (或 MyExtension.popclipext/)
+MyExtension.mioclipext/ (或 MyExtension.popclipext/)
 ├── Config.yaml          # 核心清单文件（也支持 Config.json / extension.yaml）
 ├── icon.svg             # 扩展自定义图标
 └── script.js            # 外置 JavaScript 脚本（可选）
 ```
 
 ### 1.2 单文件 Snippet（免打包快捷分享）
-以 `# flyclip` 或 `# popclip` 开头的 YAML 代码段，复制后或通过协议调用可直接识别并安装：
+以 `# mioclip` 或 `# popclip` 开头的 YAML 代码段，复制后或通过协议调用可直接识别并安装：
 ```yaml
-# flyclip
+# mioclip
 name: 百度搜索
 icon: 🔍
 actions:
@@ -43,9 +43,9 @@ actions:
 ```
 
 ### 1.3 扩展安装目录
-FlyClip 在启动时会自动扫描并加载用户扩展目录：
-* **Windows**：`%APPDATA%\flyclip\extensions\` (通常为 `C:\Users\<User>\AppData\Roaming\flyclip\extensions\`)
-* **macOS / Linux**：`~/.config/flyclip/extensions/`
+MioClip 在启动时会自动扫描并加载用户扩展目录：
+* **Windows**：`%LOCALAPPDATA%\com.unifan.mioclip\extensions\` (通常为 `C:\Users\<User>\AppData\Local\com.unifan.mioclip\extensions\`)
+* **macOS / Linux**：`~/.config/mioclip/extensions/`
 
 ---
 
@@ -56,7 +56,7 @@ FlyClip 在启动时会自动扫描并加载用户扩展目录：
 | 字段 | 类型 | 必填 | 说明 |
 | :--- | :--- | :---: | :--- |
 | `name` | `string` | ✅ | 扩展显示名称（如 `Google 翻译`） |
-| `identifier` | `string` | 推荐 | 扩展唯一标识符（反向域名规范，如 `com.flyclip.extension.translate`），用于配置持久化与在线更新 |
+| `identifier` | `string` | 推荐 | 扩展唯一标识符（反向域名规范，如 `com.mioclip.extension.translate`），用于配置持久化与在线更新 |
 | `description` | `string` | 否 | 扩展的功能描述，在设置页信息弹窗中展示 |
 | `icon` | `string` | 否 | 扩展图标。支持纯文本（如 `Aa`, `🔍`）、SVG 路径、或 Iconify 格式（如 `iconify:simple-icons:github`） |
 | `version` | `string \| number` | 否 | 扩展版本号（如 `1.0.2`） |
@@ -73,9 +73,9 @@ FlyClip 在启动时会自动扫描并加载用户扩展目录：
 ### 3.1 URL 动作 (`url`)
 用于打开网页、调用在线搜索引擎或触发第三方应用的 URL Scheme。
 * **支持的占位符**：
-  * `***`、`{query}`、`{flyclip text}` 或 `{flyclip query}`：当前选中的文本（自动进行 URL 编码）。
-  * `{url}`、`{flyclip url}` 或 `{flyclip raw text}`：选中的原始文本或 URL（保持未编码，建议配合 `requirements: [url]` 使用）。
-  * `{flyclip option <id>}`：获取用户配置选项的参数值。
+  * `***`、`{query}`、`{mioclip text}` 或 `{mioclip query}`：当前选中的文本（自动进行 URL 编码）。
+  * `{url}`、`{mioclip url}` 或 `{mioclip raw text}`：选中的原始文本或 URL（保持未编码，建议配合 `requirements: [url]` 使用）。
+  * `{mioclip option <id>}`：获取用户配置选项的参数值。
 * **示例**：
   ```yaml
   actions:
@@ -85,13 +85,13 @@ FlyClip 在启动时会自动扫描并加载用户扩展目录：
   ```
 
 ### 3.2 JavaScript 动作 (`javascript`)
-FlyClip 内置极速轻量 QuickJS 引擎，亚毫秒级冷启动，支持现代 ES6+ 语法及 `async/await` 异步调用。
+MioClip 内置极速轻量 QuickJS 引擎，亚毫秒级冷启动，支持现代 ES6+ 语法及 `async/await` 异步调用。
 * **支持内联脚本或外置脚本文件**：
   ```yaml
   actions:
     - title: 转换为大写
       javascript: |
-        return flyclip.input.text.toUpperCase();
+        return mioclip.input.text.toUpperCase();
       requirements: [text]
       after: paste-result
   ```
@@ -129,44 +129,44 @@ FlyClip 内置极速轻量 QuickJS 引擎，亚毫秒级冷启动，支持现代
 
 ## 4. JavaScript 宿主 API 参考 (Host & Runtime APIs)
 
-在 JavaScript 动作中，系统注入了全局 `flyclip` 命名空间及常用的内置辅助函数：
+在 JavaScript 动作中，系统注入了全局 `mioclip` 命名空间及常用的内置辅助函数：
 
-### 4.1 输入与选项 (`flyclip.*`)
+### 4.1 输入与选项 (`mioclip.*`)
 
 | API 属性/方法 | 类型 | 说明 |
 | :--- | :--- | :--- |
-| `flyclip.input.text` | `string` | 当前选中文本（经过正则收窄后的文本） |
-| `flyclip.input.fullText` | `string` | 原始未收窄的完整选中文本 |
-| `flyclip.options.<id>` | `string \| boolean` | 获取用户在设置界面配置的对应选项值 |
-| `flyclip.readClipboard()` | `function(): string` | 读取系统剪贴板当前纯文本内容 |
-| `flyclip.copy(text)` | `function(text: string)` | 将文本写入系统剪贴板 |
-| `flyclip.paste(text?)` | `function(text?: string)` | 写入剪贴板并模拟粘贴快捷键输出到焦点光标处 |
-| `flyclip.openUrl(url)` | `function(url: string)` | 调用系统默认浏览器打开指定 URL |
-| `flyclip.pressKey(combo)` | `function(combo: string)` | 模拟硬件按键（如 `flyclip.pressKey("ctrl c")`） |
-| `flyclip.showText(text)` | `function(text: string)` | 在悬浮条上方弹出临时提示文本气泡 |
+| `mioclip.input.text` | `string` | 当前选中文本（经过正则收窄后的文本） |
+| `mioclip.input.fullText` | `string` | 原始未收窄的完整选中文本 |
+| `mioclip.options.<id>` | `string \| boolean` | 获取用户在设置界面配置的对应选项值 |
+| `mioclip.readClipboard()` | `function(): string` | 读取系统剪贴板当前纯文本内容 |
+| `mioclip.copy(text)` | `function(text: string)` | 将文本写入系统剪贴板 |
+| `mioclip.paste(text?)` | `function(text?: string)` | 写入剪贴板并模拟粘贴快捷键输出到焦点光标处 |
+| `mioclip.openUrl(url)` | `function(url: string)` | 调用系统默认浏览器打开指定 URL |
+| `mioclip.pressKey(combo)` | `function(combo: string)` | 模拟硬件按键（如 `mioclip.pressKey("ctrl c")`） |
+| `mioclip.showText(text)` | `function(text: string)` | 在悬浮条上方弹出临时提示文本气泡 |
 
 ### 4.2 外部进程与网络请求
 
-#### `flyclip.run(command, args)`
+#### `mioclip.run(command, args)`
 派生并同步执行本地命令行子进程，返回运行结果：
 ```javascript
-const res = flyclip.run("git", ["status", "--short"]);
+const res = mioclip.run("git", ["status", "--short"]);
 // res 对象结构: { stdout: string, stderr: string, code: number }
 if (res.code === 0) {
   return res.stdout.trim() || "Worktree clean";
 }
 ```
 
-#### `flyclip.fetch(url, options)`
+#### `mioclip.fetch(url, options)`
 异步发起 HTTP/HTTPS 网络请求（底层基于高性能 Rust Reqwest 封装）：
 ```javascript
-const response = await flyclip.fetch("https://api.example.com/v1/translate", {
+const response = await mioclip.fetch("https://api.example.com/v1/translate", {
   method: "POST",
   headers: {
     "Content-Type": "application/json",
-    "Authorization": `Bearer ${flyclip.options.api_key}`
+    "Authorization": `Bearer ${mioclip.options.api_key}`
   },
-  body: JSON.stringify({ q: flyclip.input.text })
+  body: JSON.stringify({ q: mioclip.input.text })
 });
 
 // response 对象提供: .ok (boolean), .status (number), .text() (async), .json() (async)
@@ -190,7 +190,7 @@ if (response.ok) {
 
 ## 5. 多维配置选项系统 (Options)
 
-扩展可通过声明 `options` 字段，在 FlyClip 设置界面自动生成可视化的配置面板：
+扩展可通过声明 `options` 字段，在 MioClip 设置界面自动生成可视化的配置面板：
 
 ### 5.1 支持的字段类型
 
@@ -227,7 +227,7 @@ options:
 
 ## 6. 前置条件与正则匹配 (Requirements & Regex)
 
-FlyClip 仅在满足特定条件时才会激活并显示动作，避免干扰用户正常操作。
+MioClip 仅在满足特定条件时才会激活并显示动作，避免干扰用户正常操作。
 
 ### 6.1 `requirements` 条件列表
 * `text`：当选中文本非空时匹配（默认缺省值）。
@@ -237,7 +237,7 @@ FlyClip 仅在满足特定条件时才会激活并显示动作，避免干扰用
 * `cut` / `copy` / `paste`：基于当前目标应用的剪贴板操作支持情况匹配。
 
 ### 6.2 正则收窄 (`regex`)
-可使用正则表达式提取选中文本中的特定模式，`flyclip.input.text` 会自动收窄为匹配捕获到的文本：
+可使用正则表达式提取选中文本中的特定模式，`mioclip.input.text` 会自动收窄为匹配捕获到的文本：
 ```yaml
 actions:
   - title: 打开 IP 详情
@@ -273,19 +273,19 @@ excluded apps: [notepad.exe]                   # 在记事本中忽略
 ### 示例 1：中英文驼峰与下划线转换 (纯 JavaScript)
 ```yaml
 name: 命名风格转换
-identifier: com.flyclip.extension.naming-style
+identifier: com.mioclip.extension.naming-style
 icon: Aa
 actions:
   - title: 转换为 camelCase
     javascript: |
-      const text = flyclip.input.text.trim();
+      const text = mioclip.input.text.trim();
       return text.replace(/[-_\s]+(.)?/g, (_, c) => c ? c.toUpperCase() : "");
     requirements: [text]
     after: paste-result
 
   - title: 转换为 snake_case
     javascript: |
-      const text = flyclip.input.text.trim();
+      const text = mioclip.input.text.trim();
       return text.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().replace(/[-\s]+/g, "_");
     requirements: [text]
     after: paste-result
@@ -296,7 +296,7 @@ actions:
 ### 示例 2：大模型润色助手 (带 Secret API Key 与 Model 选项)
 ```yaml
 name: AI 文本润色
-identifier: com.flyclip.extension.ai-polish
+identifier: com.mioclip.extension.ai-polish
 icon: 🤖
 description: 调用大语言模型 API 润色并修正选中的英文或中文文本
 options:
@@ -313,16 +313,16 @@ options:
 actions:
   - title: AI 润色
     javascript: |
-      const apiKey = flyclip.options.api_key;
+      const apiKey = mioclip.options.api_key;
       if (!apiKey) {
-        flyclip.showText("请先在设置中填写 API Key");
+        mioclip.showText("请先在设置中填写 API Key");
         return;
       }
       
-      const model = flyclip.options.model || "gpt-4o-mini";
-      const text = flyclip.input.text;
+      const model = mioclip.options.model || "gpt-4o-mini";
+      const text = mioclip.input.text;
 
-      const res = await flyclip.fetch("https://api.openai.com/v1/chat/completions", {
+      const res = await mioclip.fetch("https://api.openai.com/v1/chat/completions", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -338,7 +338,7 @@ actions:
       });
 
       if (!res.ok) {
-        flyclip.showText(`API 错误 (${res.status})`);
+        mioclip.showText(`API 错误 (${res.status})`);
         return;
       }
 
@@ -353,17 +353,17 @@ actions:
 ### 示例 3：本地 Git 状态与分支检测 (CLI 调用)
 ```yaml
 name: Git 状态速览
-identifier: com.flyclip.extension.git-status
+identifier: com.mioclip.extension.git-status
 icon: 🌿
 actions:
   - title: Git 状态
     javascript: |
-      const branchRes = flyclip.run("git", ["branch", "--show-current"]);
+      const branchRes = mioclip.run("git", ["branch", "--show-current"]);
       if (branchRes.code !== 0) {
         return "当前目录非 Git 仓库";
       }
       const branch = branchRes.stdout.trim();
-      const statusRes = flyclip.run("git", ["status", "--short"]);
+      const statusRes = mioclip.run("git", ["status", "--short"]);
       const diffCount = statusRes.stdout.trim().split("\n").filter(Boolean).length;
       return `分支: ${branch} (${diffCount} 个修改文件)`;
     requirements: [text]
@@ -372,23 +372,23 @@ actions:
 
 ---
 
-## 9. 扩展分发与 `flyclip://` 协议
+## 9. 扩展分发与 `mioclip://` 协议
 
-FlyClip 内置注册了系统级自定义协议 `flyclip://`，支持用户在网页、文档中一键点击安装扩展：
+MioClip 内置注册了系统级自定义协议 `mioclip://`，支持用户在网页、文档中一键点击安装扩展：
 
 ### 9.1 远程 URL 一键安装（自动绑定在线更新源）
 ```
-flyclip://install-extension?url=<ENCODED_URL>&id=<EXT_ID>&name=<EXT_NAME>
+mioclip://install-extension?url=<ENCODED_URL>&id=<EXT_ID>&name=<EXT_NAME>
 ```
 * **参数说明**：
   * `url`：远程 `.zip` 扩展包或 `Config.yaml` 的直链地址。
-  * `id`：扩展唯一标识符（如 `com.flyclip.extension.translator`）。
+  * `id`：扩展唯一标识符（如 `com.mioclip.extension.translator`）。
   * `name`：扩展显示名称。
 * **行为**：客户端下载注册扩展后，将 `url` 记录为该扩展的更新源。用户在扩展面板点击 `🔄` 更新按钮时，客户端会自动拉取最新版本进行无感平滑升级。
 
 ### 9.2 内联 Snippet 直接安装
 ```
-flyclip://install-extension?name=<NAME>&data=<ENCODED_YAML_SNIPPET>
+mioclip://install-extension?name=<NAME>&data=<ENCODED_YAML_SNIPPET>
 ```
 * **参数说明**：
   * `data`：经过 URL 编码的完整 YAML 扩展配置文本。

@@ -7,12 +7,12 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
 license = "GPL-3.0-only"
-repository = "https://github.com/flyclip-app/flyclip"
+repository = "https://github.com/mioclip/mioclip"
 
 [workspace.dependencies]
-flyclip-core = { path = "crates/flyclip-core" }
-flyclip-exec = { path = "crates/flyclip-exec" }
-flyclip-ext = { path = "crates/flyclip-ext" }
+mioclip-core = { path = "crates/mioclip-core" }
+mioclip-exec = { path = "crates/mioclip-exec" }
+mioclip-ext = { path = "crates/mioclip-ext" }
 
 anyhow = "1"
 thiserror = "2"

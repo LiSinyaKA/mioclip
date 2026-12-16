@@ -1,12 +1,12 @@
-# FlyClip 图标设计规范与图标库指南
+# MioClip 图标设计规范与图标库指南
 
-本文档规定了 FlyClip 划词动作栏（Action Bar）与设置面板中的图标设计规范、图标库目录，以及为系统添加新图标的完整开发流程。
+本文档规定了 MioClip 划词动作栏（Action Bar）与设置面板中的图标设计规范、图标库目录，以及为系统添加新图标的完整开发流程。
 
 ---
 
 ## 1. 设计规范与视觉标准
 
-为了确保 FlyClip 在各种屏幕分辨率、缩放比例（DPI Scaling）以及深浅色主题下都呈现出极其精致、统一、锐利的现代视觉质感，所有图标必须严格遵循以下规范：
+为了确保 MioClip 在各种屏幕分辨率、缩放比例（DPI Scaling）以及深浅色主题下都呈现出极其精致、统一、锐利的现代视觉质感，所有图标必须严格遵循以下规范：
 
 | 属性维度 | 规范标准 | 详细要求与说明 |
 | :--- | :--- | :--- |
@@ -29,7 +29,7 @@
 
 ## 2. 内置精选图标库索引与分类
 
-FlyClip 内置了 45+ 款高频扩展图标，覆盖翻译、AI、文本编辑、代码开发、日常工具与快捷动作等场景：
+MioClip 内置了 45+ 款高频扩展图标，覆盖翻译、AI、文本编辑、代码开发、日常工具与快捷动作等场景：
 
 ### 2.1 翻译与词典 (Translation & Reference)
 | 图标 ID | 中文名 | 英文名 | 常见用途 / 别名 |
@@ -107,24 +107,24 @@ FlyClip 内置了 45+ 款高频扩展图标，覆盖翻译、AI、文本编辑�
 
 ---
 
-## 3. 如何为 FlyClip 新增图标（开发者指南）
+## 3. 如何为 MioClip 新增图标（开发者指南）
 
 若需引入新的图标支持，仅需按照以下 5 个步骤操作：
 
 ### 步骤 1：获取符合规范的 SVG 文件
 从 [Lucide](https://lucide.dev/icons/)、[Tabler](https://tabler.io/icons) 下载所需图标，保存至：
-`crates/flyclip-ui/assets/icons/<icon_id>.svg`
+`crates/mioclip-ui/assets/icons/<icon_id>.svg`
 
 > 确认 `<svg>` 标签属性为 `width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"`。
 
 ### 步骤 2：在 `assets.rs` 中注册二进制资源
-在 `crates/flyclip-ui/src/assets.rs` 的 `ICONS` 数组中添加：
+在 `crates/mioclip-ui/src/assets.rs` 的 `ICONS` 数组中添加：
 ```rust
 ("icons/<icon_id>.svg", include_bytes!("../assets/icons/<icon_id>.svg")),
 ```
 
 ### 步骤 3：在 `bar_view.rs` 中扩展 `Icon` 枚举
-在 `crates/flyclip-ui/src/bar_view.rs` 中：
+在 `crates/mioclip-ui/src/bar_view.rs` 中：
 1. 在 `pub enum Icon` 添加变体：
    ```rust
    pub enum Icon {
@@ -138,7 +138,7 @@ FlyClip 内置了 45+ 款高频扩展图标，覆盖翻译、AI、文本编辑�
    ```
 
 ### 步骤 4：在 `LIBRARY_ICONS` 列表中添加图标元数据
-在 `crates/flyclip-ui/src/bar_view.rs` 的 `LIBRARY_ICONS` 常量中添加：
+在 `crates/mioclip-ui/src/bar_view.rs` 的 `LIBRARY_ICONS` 常量中添加：
 ```rust
 LibraryIconInfo {
     id: "<icon_id>",

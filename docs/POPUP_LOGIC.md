@@ -1,6 +1,6 @@
-# FlyClip 选区捕获与核心弹出机制深度设计文档 (POPUP_LOGIC.md)
+# MioClip 选区捕获与核心弹出机制深度设计文档 (POPUP_LOGIC.md)
 
-本文档系统阐述 **FlyClip** 的完整底层非界面核心引擎：从 Windows 底层鼠标钩子事件分发、防抖动与手势状态机、四阶抓词流水线、智能可编辑性判定、全自动浏览器 URL 提取与歧义消解、动作匹配与文本收窄，到几何避让与多屏翻转算法。
+本文档系统阐述 **MioClip** 的完整底层非界面核心引擎：从 Windows 底层鼠标钩子事件分发、防抖动与手势状态机、四阶抓词流水线、智能可编辑性判定、全自动浏览器 URL 提取与歧义消解、动作匹配与文本收窄，到几何避让与多屏翻转算法。
 
 ---
 
@@ -44,7 +44,7 @@
 
 ## 1. 系统整体架构与分层设计
 
-FlyClip 采用纯异步、非阻塞、高容错的流水线架构。为了确保在 Windows 各种高负载与复杂窗口环境下实现 **120 FPS 零卡顿**，系统对各层级执行严格的线程隔离：
+MioClip 采用纯异步、非阻塞、高容错的流水线架构。为了确保在 Windows 各种高负载与复杂窗口环境下实现 **120 FPS 零卡顿**，系统对各层级执行严格的线程隔离：
 
 ```mermaid
 graph TD
@@ -92,9 +92,9 @@ graph TD
 ## 2. 底层钩子与手势状态机 (Gesture Detector)
 
 ### 2.1 物理事件与时间回环安全 (Tick Rollover & Injected Filter)
-* **钩子超时规避 (`LowLevelHooksTimeout`)**：Windows 系统在低级鼠标钩子（`WH_MOUSE_LL`）处理超时（默认 300ms）时会静默注销该钩子。因此，FlyClip 的钩子回调函数**绝不执行任何耗时查询、IPC 或 COM 调用**，仅在微秒内读取 `MSLLHOOKSTRUCT` 快照并通过轻量 Channel 投递给状态机。
+* **钩子超时规避 (`LowLevelHooksTimeout`)**：Windows 系统在低级鼠标钩子（`WH_MOUSE_LL`）处理超时（默认 300ms）时会静默注销该钩子。因此，MioClip 的钩子回调函数**绝不执行任何耗时查询、IPC 或 COM 调用**，仅在微秒内读取 `MSLLHOOKSTRUCT` 快照并通过轻量 Channel 投递给状态机。
 * **时钟回环安全性 (`time_ms` Rollover)**：Windows 开机时间计时器每 ~49.7 天发生一次 `u32` 整数溢出回环。状态机内部的所有时间差值计算必须强制使用 `wrapping_sub`，确保在回环前后手势识别依然精准无误。
-* **程序合成事件过滤 (`LLMHF_INJECTED`)**：过滤掉由 FlyClip 自身或自动化脚本生成的模拟鼠标事件，防止自激死循环。
+* **程序合成事件过滤 (`LLMHF_INJECTED`)**：过滤掉由 MioClip 自身或自动化脚本生成的模拟鼠标事件，防止自激死循环。
 
 ### 2.2 防误触与抖动过滤 (Jitter, Drag Tolerance & Titlebar Avoidance)
 * **最小移动阈值 (`MIN_DRAG_DISTANCE = 8px`)**：用户点按鼠标时的手部生理抖动（$\sqrt{\Delta x^2 + \Delta y^2} < 8\text{px}$）不会被误判为划词。
@@ -116,7 +116,7 @@ graph TD
 
 ### 2.4 历史点击时序保护 (Stale Click Dismissal)
 在 UIA 抓词或系统卡顿时，用户在动作条出现之前产生的排队点击，若直接被当作“关闭动作条”的点击处理，会导致动作条**闪现即逝（秒关）**。
-FlyClip 记录动作条渲染生效的时间戳 `bar_shown_at`：
+MioClip 记录动作条渲染生效的时间戳 `bar_shown_at`：
 $$\text{Event.time\_ms} - \text{bar\_shown\_at} < 0 \implies \text{判定为过期点击，自动忽略关闭请求}$$
 
 ### 2.5 跨线程事件投递与 Win32 消息循环瞬时唤醒 (`WM_NULL` Wake-up)
@@ -135,7 +135,7 @@ $$\text{Event.time\_ms} - \text{bar\_shown\_at} < 0 \implies \text{判定为过�
 
 ### 2.6 非文本拖拽与特殊系统区域抑制体系 (Non-Text Drag & System Zone Suppression)
 
-用户在日常使用 Windows 时，存在大量**位移显著但完全不属于文本选区**的鼠标拖拽行为（如桌面框选图标、文件移动、拖拽滚动条/进度条等）。若不对这些场景进行精确过滤，会导致浮动动作条频繁误弹。FlyClip 构建了三重非文本拖拽抑制防线：
+用户在日常使用 Windows 时，存在大量**位移显著但完全不属于文本选区**的鼠标拖拽行为（如桌面框选图标、文件移动、拖拽滚动条/进度条等）。若不对这些场景进行精确过滤，会导致浮动动作条频繁误弹。MioClip 构建了三重非文本拖拽抑制防线：
 
 #### 2.6.1 桌面壁纸与任务栏抑制 (`is_desktop_or_taskbar_window` / `is_point_desktop_or_taskbar`)
 * **痛点场景**：用户在 Windows 桌面空白处拖拽框选图标（Lasso Selection）、双击空白处、长按桌面，或在任务栏区域点击/拖拽；
@@ -179,7 +179,7 @@ $$\text{Event.time\_ms} - \text{bar\_shown\_at} < 0 \implies \text{判定为过�
 
 ## 3. 四阶文本捕获体系与历史排坑 (Capture Hierarchy)
 
-FlyClip 坚决摈弃无脑合成按键复制的落后做法，构建了多梯队渐进式抓词流水线：
+MioClip 坚决摈弃无脑合成按键复制的落后做法，构建了多梯队渐进式抓词流水线：
 
 ```mermaid
 graph TD
@@ -259,7 +259,7 @@ graph TD
 * **微信等 DirectUI 软件的特殊困境**：微信 Windows 版（WeChat 3.x / 4.x）采用腾讯自研 DirectUI 自绘引擎，**完全没有接入 Windows UIA 辅助功能树**。若仅依赖 UIA，微信输入框会被误判为不可编辑，导致长按无法唤起粘贴。
 
 ### 4.2 四梯队超快短路判定网络 (Short-Circuit Editability Evaluation)
-在长按触发时，FlyClip 按照**耗时从微秒级到毫秒级渐进短路求值**，在 0.0001ms ~ 1ms 内精准确定是否可输入：
+在长按触发时，MioClip 按照**耗时从微秒级到毫秒级渐进短路求值**，在 0.0001ms ~ 1ms 内精准确定是否可输入：
 
 ```
                           ┌──────────────────────────┐
@@ -353,7 +353,7 @@ pub fn is_element_editable(element: &UIElement) -> bool {
 
 ## 5. 活动浏览器真实 URL 提取引擎 (Browser URL Extraction)
 
-FlyClip 拥有 Windows 平台上最完善的无干扰活动浏览器 URL 提取引擎，用于驱动精确的网址排除规则（如 `*.github.com`）：
+MioClip 拥有 Windows 平台上最完善的无干扰活动浏览器 URL 提取引擎，用于驱动精确的网址排除规则（如 `*.github.com`）：
 
 ```mermaid
 graph TD
@@ -380,7 +380,7 @@ graph TD
 
 ### 5.1 Chromium 无障碍休眠唤醒
 Chromium 内核浏览器为了节能，在后台或无辅助工具接入时会关闭内部 UIA 树。
-FlyClip 在查询前向窗口根句柄发送 `AccessibleObjectFromWindow(OBJID_CLIENT)` 探测指令，强制唤醒 Chromium 的无障碍提供程序。
+MioClip 在查询前向窗口根句柄发送 `AccessibleObjectFromWindow(OBJID_CLIENT)` 探测指令，强制唤醒 Chromium 的无障碍提供程序。
 
 ### 5.2 核心性能突破：冷启动全网页 DOM 深度遍历的排坑与解决 (ToolBar-Scoped Search)
 
@@ -414,7 +414,7 @@ FlyClip 在查询前向窗口根句柄发送 `AccessibleObjectFromWindow(OBJID_C
 
 ## 6. 动作匹配引擎与文本自动收窄 (Matcher & Text Narrowing)
 
-选区构建完毕后，[`Matcher`](file:///D:/program/my/flyclip-ext/src/matching.rs) 依据每个扩展的规则声明对候选动作进行过滤与文本收窄（Narrowing）：
+选区构建完毕后，[`Matcher`](file:///D:/program/my/mioclip-ext/src/matching.rs) 依据每个扩展的规则声明对候选动作进行过滤与文本收窄（Narrowing）：
 
 ```mermaid
 graph LR
@@ -435,7 +435,7 @@ graph LR
 
 ### 6.2 文本收窄技术 (Narrowing Pipeline)
 在将选中文本传递给动作执行器（JavaScript / URL 模板）前，引擎会自动完成精细提取：
-* **URL 提取与补齐**：从 `请访问 github.com/flyclip 获取代码` 中精准截取 `github.com/flyclip` 并自动补齐为 `https://github.com/flyclip`。
+* **URL 提取与补齐**：从 `请访问 github.com/mioclip 获取代码` 中精准截取 `github.com/mioclip` 并自动补齐为 `https://github.com/mioclip`。
 * **路径环境变量展开**：自动展开 `%APPDATA%` 或 `~`，并解析为绝对规范化路径。
 * **用户配置过滤 (`option-<id>=<val>`)**：依据用户在设置面板中的扩展个性化选项进行动态显隐。
 
@@ -455,7 +455,7 @@ graph LR
 * **逆向拖拽（从右下向左上）**：用户视线和光标落在文本开头，动作条默认悬浮在上方（`Place::Above`），水平居中对齐 `start_top.x`。
 
 ### 7.3 多屏幕负坐标系与边缘翻转算法 (Flip Logic)
-FlyClip 完整适配跨显示器虚拟桌面（包括主屏左侧/上方的负坐标显示器）：
+MioClip 完整适配跨显示器虚拟桌面（包括主屏左侧/上方的负坐标显示器）：
 1. **工作区边界裁剪 (Clamping)**：读取当前坐标所在的显示器 `MONITORINFO::rcWork` 工作区（排除 Windows 任务栏占据的区域）；
 2. **垂直翻转逻辑**：
    * 若计算出的下方停靠位置 `avoid_bottom + bar_height > rcWork.bottom`，自动翻转至上方 `Place::Above`；

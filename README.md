@@ -1,12 +1,12 @@
 <div align="center">
-  <p><img src="icon.png" width="96" alt="FlyClip Logo" /></p>
-  <h1>FlyClip</h1>
+  <p><img src="icon.png" width="96" alt="MioClip Logo" /></p>
+  <h1>MioClip</h1>
   <p><strong>A High-Performance Native Text Selection Toolbar &amp; Action Bar for Windows</strong></p>
-  <p>Powered by Rust + <a href="https://github.com/longbridge/nsh"><code>NSH</code></a> Direct2D · 0% Idle CPU · ~1.6 MB Tray Memory · Zero Electron or WebView Overhead</p>
+  <p>Powered by Rust + <a href="https://github.com/longbridge/nsh"><code>NSH</code></a> Direct2D · 0% Idle CPU · Tray Memory · Zero Electron or WebView Overhead</p>
 
   <p>
-    <a href="https://github.com/flyclip-app/flyclip/releases/latest"><img src="https://img.shields.io/github/v/release/flyclip-app/flyclip?style=flat-square&logo=github&logoColor=white&label=Release&labelColor=18181b&color=007AFF" alt="Latest Release" /></a>
-    <a href="https://github.com/flyclip-app/flyclip/releases"><img src="https://img.shields.io/github/downloads/flyclip-app/flyclip/total?style=flat-square&label=Downloads&labelColor=18181b&color=248A3D" alt="Downloads" /></a>
+    <a href="https://github.com/mioclip/mioclip/releases/latest"><img src="https://img.shields.io/github/v/release/mioclip/mioclip?style=flat-square&logo=github&logoColor=white&label=Release&labelColor=18181b&color=007AFF" alt="Latest Release" /></a>
+    <a href="https://github.com/mioclip/mioclip/releases"><img src="https://img.shields.io/github/downloads/mioclip/mioclip/total?style=flat-square&label=Downloads&labelColor=18181b&color=248A3D" alt="Downloads" /></a>
     <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024%20(1.92+)-ea580c?style=flat-square&logo=rust&logoColor=white&labelColor=18181b" alt="Rust 2024" /></a>
     <a href="https://github.com/longbridge/nsh"><img src="https://img.shields.io/badge/UI-NSH%20Native-6366f1?style=flat-square&labelColor=18181b" alt="UI: NSH Native" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-0ea5e9?style=flat-square&labelColor=18181b" alt="License: GPL-3.0" /></a>
@@ -15,7 +15,7 @@
   <p>
     <strong>English</strong> ·
     <a href="./README_ZH.md">简体中文</a> ·
-    <a href="https://flyclip-app.github.io/">Website</a> ·
+    <a href="https://mioclip.github.io/">Website</a> ·
     <a href="#installation">Installation</a> ·
     <a href="#screenshots">Screenshots</a> ·
     <a href="#key-features">Key Features</a> ·
@@ -25,14 +25,14 @@
   <p>
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/banner-en-dark.png" />
-      <img src="docs/screenshots/banner-en.png" width="860" alt="FlyClip Overview Banner" />
+      <img src="docs/screenshots/banner-en.png" width="860" alt="MioClip Overview Banner" />
     </picture>
   </p>
 </div>
 
-`FlyClip` brings the PopClip workflow natively to Windows: select text in any application and a lightweight action bar appears beside your cursor—ready to search, translate, copy, open links, format code, or trigger your own QuickJS / shell scripts.
+`MioClip` brings the PopClip workflow natively to Windows: select text in any application and a lightweight action bar appears beside your cursor—ready to search, translate, copy, open links, format code, or trigger your own QuickJS / shell scripts.
 
-Built with **pure Rust** and the **NSH (`nsh` 0.9.0)** Direct2D native UI runtime, FlyClip eliminates Electron/WebView bloat completely, achieving **0 idle wakeups/sec**, **0% idle CPU**, and **~1.6 MB working set** in the background tray.
+Built with **pure Rust** and the **NSH (`nsh` 0.9.0)** Direct2D native UI runtime, MioClip eliminates Electron/WebView bloat completely, achieving **0 idle wakeups/sec**, **0% idle CPU**, and **working set** in the background tray.
 
 ---
 
@@ -40,19 +40,19 @@ Built with **pure Rust** and the **NSH (`nsh` 0.9.0)** Direct2D native UI runtim
 
 1. **Zero Focus Stealing.** Activating the source window must never happen when showing the action bar—otherwise the user's text selection collapses and actions fail.
 2. **Zero Intrusion.** Never pop up when nothing is selected; stay silent in full-screen games, presentations, and remote-desktop windows; yield whenever the user presses shortcuts themselves.
-3. **Lossless Clipboard Preservation.** When falling back to clipboard capture, FlyClip backs up and restores every clipboard format—including rich text, images, metafiles, and custom formats.
+3. **Lossless Clipboard Preservation.** When falling back to clipboard capture, MioClip backs up and restores every clipboard format—including rich text, images, metafiles, and custom formats.
 
 ---
 
 ## Installation
 
-Visit the [Official Website](https://flyclip-app.github.io/) or [GitHub Releases](https://github.com/flyclip-app/flyclip/releases/latest) to download:
+Visit the [Official Website](https://mioclip.github.io/) or [GitHub Releases](https://github.com/mioclip/mioclip/releases/latest) to download:
 
 - **Windows Installer (`*-setup.exe`)**: Standard installer with start-menu shortcut and clean uninstall.
-- **Portable Archive (`*-portable.zip`)**: Extract anywhere and run `FlyClip.exe` alongside its `nsh/` resource folder.
+- **Portable Archive (`*-portable.zip`)**: Extract anywhere and run `MioClip.exe` alongside its `nsh/` resource folder.
 - **Built-in Signed Updater**: Automatic update checks with priority mirror switching and signature verification.
 
-User settings are stored under `%APPDATA%\flyclip\` (with clean split between syncable `settings.json` and machine-local `locals.json`).
+User settings are stored under `%LOCALAPPDATA%\com.unifan.mioclip\` (with clean split between syncable `settings.json` and machine-local `locals.json`).
 
 ---
 
@@ -76,12 +76,12 @@ User settings are stored under `%APPDATA%\flyclip\` (with clean split between sy
 - **Four-Stage Capture Chain**: UI Automation (`TextPattern` / `TextPattern2` with real selection line bounds) → cursor-point accessibility → OLE clipboard → lossless Win32 clipboard fallback with format-complete backup and background contention restore.
 - **Smart Input-Field Detection**: Long-press or double-click inside editable inputs offers one-click Paste; image viewers, file managers, and terminals are accurately distinguished.
 
-### 🛡️ Declarative Rule Subscriptions (`flyclip.rules/v1`)
-- Subscribe to the [Official FlyClip Ruleset](https://github.com/flyclip-app/flyclip-rules) or third-party HTTP/local `.json` manifests for per-app strategies (Pure UIA, Clipboard Fallback, Disabled), Office/WPS adapters, terminal auto-copy adapters (`Ctrl+Insert` / `Shift+Insert`), browser URL filters (`!` whitelist, `*` wildcards, `regex:`), and automatic mirror failover.
+### 🛡️ Declarative Rule Subscriptions (`mioclip.rules/v1`)
+- Subscribe to the [Official MioClip Ruleset](https://github.com/mioclip/mioclip-rules) or third-party HTTP/local `.json` manifests for per-app strategies (Pure UIA, Clipboard Fallback, Disabled), Office/WPS adapters, terminal auto-copy adapters (`Ctrl+Insert` / `Shift+Insert`), browser URL filters (`!` whitelist, `*` wildcards, `regex:`), and automatic mirror failover.
 - User-defined local rules always override subscribed rules cleanly.
 
 ### 🧩 PopClip-Compatible Extensions & Embedded QuickJS
-- Supports `.flyclipextz` / `.popclipextz` packages (YAML / JSON configs), URL templates, keystroke sequences, Shell/PowerShell actions, and sandboxed JavaScript powered by **QuickJS** (`flyclip.fetch`, clipboard helpers, multi-step chains).
+- Supports `.mioclipextz` / `.popclipextz` packages (YAML / JSON configs), URL templates, keystroke sequences, Shell/PowerShell actions, and sandboxed JavaScript powered by **QuickJS** (`mioclip.fetch`, clipboard helpers, multi-step chains).
 - Drag-to-reorder extensions, toggle per-action dividers, and configure extension options right inside the Extension Center.
 
 ### 📊 Local Usage Analytics & Native System Tray
@@ -105,7 +105,7 @@ User settings are stored under `%APPDATA%\flyclip\` (with clean split between sy
 Requires **Rust 1.92+** and **NSH CLI (`nsh` 0.9.0)**.
 
 ```powershell
-# Launch FlyClip in development hot-reload mode (uses real %APPDATA%\flyclip config)
+# Launch MioClip in development hot-reload mode (uses real %LOCALAPPDATA%\com.unifan.mioclip config)
 nsh run
 
 # Typecheck TypeScript + compile native bridge crate
@@ -117,14 +117,14 @@ nsh test tests/Updater.test.tsx
 
 # Run all Rust workspace tests and clippy checks
 cargo test --workspace
-cargo test --manifest-path ext/flyclip-native/Cargo.toml --lib
+cargo test --manifest-path ext/mioclip-native/Cargo.toml --lib
 cargo clippy --workspace --all-targets -- -D warnings
 
-# Build standalone local Windows executable (.nsh/out/FlyClip/FlyClip.exe)
+# Build standalone local Windows executable (.nsh/out/MioClip/MioClip.exe)
 pwsh -NoProfile -File scripts/build-exe.ps1
 ```
 
-Diagnostic probes in [`crates/flyclip-core`](crates/flyclip-core/examples) & [`crates/flyclip-ext`](crates/flyclip-ext/examples):
+Diagnostic probes in [`crates/mioclip-core`](crates/mioclip-core/examples) & [`crates/mioclip-ext`](crates/mioclip-ext/examples):
 
 ```powershell
 scripts\dev.bat -Example clipprobe   # Inspect clipboard contention & lock holder

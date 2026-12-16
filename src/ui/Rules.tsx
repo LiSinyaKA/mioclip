@@ -1,6 +1,6 @@
 import { Scroll, Picker, Text, View, signal } from 'nsh';
 import { Button, Input, Dialog, Popover } from 'nsh/base';
-import { Toolbar } from 'flyclip-native';
+import { Toolbar } from 'mioclip-native';
 import { Icon } from './Icon';
 import { AppleCard, inputSurfaceClass } from './Surface';
 import { Choice, AppleSegmented, AppleSelect, IconButton } from './controls';

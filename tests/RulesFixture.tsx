@@ -11,13 +11,13 @@ function RulesFixture() {
   const sites = signal<string[]>([]);
   const subscriptions = signal<RuleSubscriptionView[]>([
     {
-      id: 'flyclip-official',
-      name: 'FlyClip 官方规则集',
+      id: 'mioclip-official',
+      name: 'MioClip 官方规则集',
       description: '官方规则集',
-      author: 'FlyClip Team',
-      homepage: 'https://github.com/flyclip-app/flyclip-rules',
+      author: 'MioClip Team',
+      homepage: 'https://github.com/mioclip/mioclip-rules',
       version: '1.0.0',
-      url: 'https://raw.githubusercontent.com/flyclip-app/flyclip-rules/main/rules/official.json',
+      url: 'https://raw.githubusercontent.com/mioclip/mioclip-rules/main/rules/official.json',
       isLocal: false,
       enabled: true,
       lastSyncedMs: null,

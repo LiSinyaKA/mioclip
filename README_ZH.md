@@ -1,12 +1,12 @@
 <div align="center">
-  <p><img src="icon.png" width="96" alt="FlyClip Logo" /></p>
-  <h1>FlyClip</h1>
+  <p><img src="icon.png" width="96" alt="MioClip Logo" /></p>
+  <h1>MioClip</h1>
   <p><strong>基于 Rust + NSH 的高性能 Windows 原生划词工具条与效率动作中心</strong></p>
-  <p>原生 Direct2D 渲染 · 后台 0% 空闲 CPU · ~1.6 MB 极低常驻内存 · 零 Electron 与 WebView 开销</p>
+  <p>原生 Direct2D 渲染 · 后台 0% 空闲 CPU · 极低常驻内存 · 零 Electron 与 WebView 开销</p>
 
   <p>
-    <a href="https://github.com/flyclip-app/flyclip/releases/latest"><img src="https://img.shields.io/github/v/release/flyclip-app/flyclip?style=flat-square&logo=github&logoColor=white&label=Release&labelColor=18181b&color=007AFF" alt="Latest Release" /></a>
-    <a href="https://github.com/flyclip-app/flyclip/releases"><img src="https://img.shields.io/github/downloads/flyclip-app/flyclip/total?style=flat-square&label=Downloads&labelColor=18181b&color=248A3D" alt="Downloads" /></a>
+    <a href="https://github.com/mioclip/mioclip/releases/latest"><img src="https://img.shields.io/github/v/release/mioclip/mioclip?style=flat-square&logo=github&logoColor=white&label=Release&labelColor=18181b&color=007AFF" alt="Latest Release" /></a>
+    <a href="https://github.com/mioclip/mioclip/releases"><img src="https://img.shields.io/github/downloads/mioclip/mioclip/total?style=flat-square&label=Downloads&labelColor=18181b&color=248A3D" alt="Downloads" /></a>
     <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024%20(1.92+)-ea580c?style=flat-square&logo=rust&logoColor=white&labelColor=18181b" alt="Rust 2024" /></a>
     <a href="https://github.com/longbridge/nsh"><img src="https://img.shields.io/badge/UI-NSH%20Native-6366f1?style=flat-square&labelColor=18181b" alt="UI: NSH Native" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-0ea5e9?style=flat-square&labelColor=18181b" alt="License: GPL-3.0" /></a>
@@ -15,7 +15,7 @@
   <p>
     <a href="./README.md">English</a> ·
     <strong>简体中文</strong> ·
-    <a href="https://flyclip-app.github.io/zh/">官方网站</a> ·
+    <a href="https://mioclip.github.io/zh/">官方网站</a> ·
     <a href="#安装与下载">安装与下载</a> ·
     <a href="#界面预览">界面预览</a> ·
     <a href="#核心特性">核心特性</a> ·
@@ -25,14 +25,14 @@
   <p>
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/banner-zh-dark.png" />
-      <img src="docs/screenshots/banner-zh.png" width="860" alt="FlyClip 主界面概览" />
+      <img src="docs/screenshots/banner-zh.png" width="860" alt="MioClip 主界面概览" />
     </picture>
   </p>
 </div>
 
-`FlyClip` 是专为 Windows 打造的高性能原生划词效率工具条（灵感源自 PopClip）：在任意应用程序中选中文本，光标旁即刻浮出轻量工具条，一键完成搜索、翻译、复制、打开链接、格式化或自定义 QuickJS / Shell 工作流。
+`MioClip` 是专为 Windows 打造的高性能原生划词效率工具条（灵感源自 PopClip）：在任意应用程序中选中文本，光标旁即刻浮出轻量工具条，一键完成搜索、翻译、复制、打开链接、格式化或自定义 QuickJS / Shell 工作流。
 
-底层全部采用 **纯 Rust** 与 **NSH (`nsh` 0.9.0)** Direct2D 原生渲染打造，彻底摒弃 Electron 与 WebView 运行时。后台托盘静默常驻时可达 **每秒 0 次唤醒**、**0% 空闲 CPU 占用** 与 **~1.6 MB 极低常驻内存**。
+底层全部采用 **纯 Rust** 与 **NSH (`nsh` 0.9.0)** Direct2D 原生渲染打造，彻底摒弃 Electron 与 WebView 运行时。后台托盘静默常驻时可达 **每秒 0 次唤醒**、**0% 空闲 CPU 占用** 与 **极低常驻内存**。
 
 ---
 
@@ -46,13 +46,13 @@
 
 ## 安装与下载
 
-前往 [FlyClip 官网](https://flyclip-app.github.io/zh/) 或 [GitHub Releases 最新发布页](https://github.com/flyclip-app/flyclip/releases/latest) 下载：
+前往 [MioClip 官网](https://mioclip.github.io/zh/) 或 [GitHub Releases 最新发布页](https://github.com/mioclip/mioclip/releases/latest) 下载：
 
 - **Windows 安装包（`*-setup.exe`）**：支持开始菜单快捷方式与规范卸载。
-- **免安装便携版（`*-portable.zip`）**：解压后保持 `FlyClip.exe` 与同级 `nsh/` 目录完整即可直接运行。
+- **免安装便携版（`*-portable.zip`）**：解压后保持 `MioClip.exe` 与同级 `nsh/` 目录完整即可直接运行。
 - **应用内签名热更新**：内置国内镜像优先级切换与签名校验，检查、下载与重启更新一键完成。
 
-配置保存在 `%APPDATA%\flyclip\`（其中通用偏好 `settings.json` 与本机隐私规则/密钥 `locals.json` 严格分离）。
+配置保存在 `%LOCALAPPDATA%\com.unifan.mioclip\`（其中通用偏好 `settings.json` 与本机隐私规则/密钥 `locals.json` 严格分离）。
 
 ---
 
@@ -76,12 +76,12 @@
 - **渐进捕获管线**：UI Automation（支持 `TextPattern` / `TextPattern2` 真实选区换行矩形）→ 光标悬停树解析 → OLE 无锁剪贴板 → 带冲突防丢保护的 Win32 剪贴板回退。
 - **输入区长按/双击粘贴**：精准区分图片查看器、文件列表、富文本输入框、专业编辑器与终端。
 
-### 🛡️ 声明式规则订阅系统 (`flyclip.rules/v1`)
-- 默认内置并自动同步 [FlyClip 官方规则集](https://github.com/flyclip-app/flyclip-rules)，支持远程 HTTPS / `flyclip://` 一键订阅与本地 JSON 规则导入。
+### 🛡️ 声明式规则订阅系统 (`mioclip.rules/v1`)
+- 默认内置并自动同步 [MioClip 官方规则集](https://github.com/mioclip/mioclip-rules)，支持远程 HTTPS / `mioclip://` 一键订阅与本地 JSON 规则导入。
 - 深度覆盖 Office / WPS、Herdr 与 SSH 终端（自动复制 + `Ctrl+Insert`/`Shift+Insert`）、UU 远程静默、浏览器网址规则（`!` 白名单 / 通配符 / `regex:`）；**用户本地手写规则优先级始终高于订阅规则**。
 
 ### 🧩 PopClip 扩展生态与内置 QuickJS
-- 兼容 `.flyclipextz` / `.popclipextz` 扩展包（YAML / JSON），支持 URL 模板、模拟组合键、Shell / PowerShell 脚本及内置 **QuickJS** 异步脚本引擎（`flyclip.fetch`、剪贴板 API、多步动作编排）。
+- 兼容 `.mioclipextz` / `.popclipextz` 扩展包（YAML / JSON），支持 URL 模板、模拟组合键、Shell / PowerShell 脚本及内置 **QuickJS** 异步脚本引擎（`mioclip.fetch`、剪贴板 API、多步动作编排）。
 - 支持扩展中心一键开关、拖拽排序、插入分隔线与参数面板实时配置。
 
 ### 📊 轻量本地用量统计与原生系统托盘
@@ -105,7 +105,7 @@
 需要 **Rust 1.92+** 与 **NSH CLI (`nsh` 0.9.0)**。
 
 ```powershell
-# 启动开发热重载模式（读取当前 %APPDATA%\flyclip 配置）
+# 启动开发热重载模式（读取当前 %LOCALAPPDATA%\com.unifan.mioclip 配置）
 nsh run
 
 # 类型检查与原生扩展 crate 编译检查
@@ -117,14 +117,14 @@ nsh test tests/Updater.test.tsx
 
 # 运行全部 Rust 工作区测试与 Clippy 静态检查
 cargo test --workspace
-cargo test --manifest-path ext/flyclip-native/Cargo.toml --lib
+cargo test --manifest-path ext/mioclip-native/Cargo.toml --lib
 cargo clippy --workspace --all-targets -- -D warnings
 
-# 构建本地可独立运行的 Windows 可执行文件 (.nsh/out/FlyClip/FlyClip.exe)
+# 构建本地可独立运行的 Windows 可执行文件 (.nsh/out/MioClip/MioClip.exe)
 pwsh -NoProfile -File scripts/build-exe.ps1
 ```
 
-诊断探针与工具（位于 [`crates/flyclip-core`](crates/flyclip-core/examples) 与 [`crates/flyclip-ext`](crates/flyclip-ext/examples)）：
+诊断探针与工具（位于 [`crates/mioclip-core`](crates/mioclip-core/examples) 与 [`crates/mioclip-ext`](crates/mioclip-ext/examples)）：
 
 ```powershell
 scripts\dev.bat -Example clipprobe   # 诊断剪贴板占用程序与耗时
