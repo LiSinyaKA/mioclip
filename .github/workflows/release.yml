@@ -103,13 +103,22 @@ jobs:
           $config = Get-Content -Raw nsh.json | ConvertFrom-Json
           $archive = "$($config.name)-$($config.version)-windows-x86_64.zip"
           $installer = "$($config.name)-$($config.version)-windows-x86_64-setup.exe"
-          $setupSource = "dist/$($config.name)-setup.exe"
-          $embedded = Get-Content -Raw "dist/$($config.name)/nsh/assets/nsh-updater.json" | ConvertFrom-Json
+          $stagePath = "dist/$($config.name)"
+          $embedded = Get-Content -Raw "$stagePath/nsh/assets/nsh-updater.json" | ConvertFrom-Json
           if ($embedded.id -cne $config.id -or $embedded.version -cne $config.version -or $embedded.publicKey -cne $config.updater.publicKey) { throw 'Unexpected updater identity' }
-          if (!(Test-Path $setupSource)) { throw "Missing installer: $setupSource" }
           if (!(Test-Path "dist/$archive")) { throw "Missing native NSH update archive: dist/$archive" }
-          Copy-Item $setupSource "release/$installer"
           Copy-Item "dist/$archive" "release/$archive"
+          $iscc = @(
+            (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe'
+          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $iscc) { throw 'Inno Setup compiler (ISCC.exe) not found' }
+          $stageDir = (Resolve-Path $stagePath).Path
+          $releaseDir = (Resolve-Path 'release').Path
+          & $iscc '/Qp' "/DMyAppVersion=$($config.version)" "/DSourceDir=$stageDir" "/DOutputDir=$releaseDir" 'installer\MioClip.iss'
+          if ($LASTEXITCODE) { throw "ISCC.exe failed with exit code $LASTEXITCODE" }
+          if (!(Test-Path "release/$installer")) { throw "Missing bilingual installer: release/$installer" }
 
       - name: Sign release manifest
         if: startsWith(github.ref, 'refs/tags/v')
