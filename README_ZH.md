@@ -49,7 +49,7 @@
 前往 [MioClip 官网](https://mioclip.github.io/zh/) 或 [GitHub Releases 最新发布页](https://github.com/mioclip/mioclip/releases/latest) 下载：
 
 - **Windows 安装包（`*-setup.exe`）**：支持开始菜单快捷方式与规范卸载。
-- **免安装便携版（`*-portable.zip`）**：解压后保持 `MioClip.exe` 与同级 `nsh/` 目录完整即可直接运行。
+- **免安装便携版（`*-windows-x86_64.zip`）**：解压后保持 `MioClip.exe` 与同级 `nsh/` 目录完整即可直接运行。
 - **应用内签名热更新**：内置国内镜像优先级切换与签名校验，检查、下载与重启更新一键完成。
 
 配置保存在 `%LOCALAPPDATA%\com.unifan.mioclip\`（其中通用偏好 `settings.json` 与本机隐私规则/密钥 `locals.json` 严格分离）。

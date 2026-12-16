@@ -49,7 +49,7 @@ Built with **pure Rust** and the **NSH (`nsh` 0.10.0)** Direct2D native UI runti
 Visit the [Official Website](https://mioclip.github.io/) or [GitHub Releases](https://github.com/mioclip/mioclip/releases/latest) to download:
 
 - **Windows Installer (`*-setup.exe`)**: Standard installer with start-menu shortcut and clean uninstall.
-- **Portable Archive (`*-portable.zip`)**: Extract anywhere and run `MioClip.exe` alongside its `nsh/` resource folder.
+- **Portable Archive (`*-windows-x86_64.zip`)**: Extract anywhere and run `MioClip.exe` alongside its `nsh/` resource folder.
 - **Built-in Signed Updater**: Automatic update checks with priority mirror switching and signature verification.
 
 User settings are stored under `%LOCALAPPDATA%\com.unifan.mioclip\` (with clean split between syncable `settings.json` and machine-local `locals.json`).
