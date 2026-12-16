@@ -2,7 +2,7 @@
   <p><img src="icon.png" width="96" alt="MioClip Logo" /></p>
   <h1>MioClip</h1>
   <p><strong>对标 macOS PopClip 的 Windows 原生高性能划词工具条与效率动作中心</strong></p>
-  <p>Rust + NSH 原生 Direct2D 渲染 · 兼容 PopClip 扩展生态 · 后台 0% 空闲 CPU · 极低常驻内存</p>
+  <p>Rust + NSH 原生 Direct2D 渲染 · 无 Electron / WebView · 兼容 PopClip 扩展 · 后台 0% 空闲 CPU · 极低常驻内存</p>
 
   <p>
     <a href="https://github.com/mioclip/mioclip/releases/latest"><img src="https://img.shields.io/github/v/release/mioclip/mioclip?style=flat-square&logo=github&logoColor=white&label=Release&labelColor=18181b&color=007AFF" alt="Latest Release" /></a>

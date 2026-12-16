@@ -2,7 +2,7 @@
   <p><img src="icon.png" width="96" alt="MioClip Logo" /></p>
   <h1>MioClip</h1>
   <p><strong>The PopClip Experience, Built Natively for Windows — High-Performance Selection Toolbar</strong></p>
-  <p>Powered by Rust + <a href="https://github.com/longbridge/nsh"><code>NSH</code></a> Direct2D · PopClip-Compatible Extensions · 0% Idle CPU · Ultra-Low Tray Memory</p>
+  <p>Powered by Rust + <a href="https://github.com/longbridge/nsh"><code>NSH</code></a> Direct2D · Zero Electron / WebView · PopClip-Compatible · 0% Idle CPU · Ultra-Low Tray Memory</p>
 
   <p>
     <a href="https://github.com/mioclip/mioclip/releases/latest"><img src="https://img.shields.io/github/v/release/mioclip/mioclip?style=flat-square&logo=github&logoColor=white&label=Release&labelColor=18181b&color=007AFF" alt="Latest Release" /></a>
