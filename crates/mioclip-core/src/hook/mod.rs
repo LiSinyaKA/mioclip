@@ -18,10 +18,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CURSORINFO, CallNextHookEx, GetCursorInfo, GetForegroundWindow, GetMessageW, GetWindowRect,
-    HC_ACTION, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-    WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_USER, WM_XBUTTONDOWN, WindowFromPoint,
+    CURSORINFO, CallNextHookEx, GA_ROOT, GetAncestor, GetCursorInfo, GetForegroundWindow,
+    GetMessageW, GetWindowRect, HC_ACTION, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_USER,
+    WM_XBUTTONDOWN, WindowFromPoint,
 };
 
 use crate::types::{Point, Rect};
@@ -205,7 +206,8 @@ fn snapshot(message: u32, info: &MSLLHOOKSTRUCT) -> Option<RawMouseEvent> {
     // for it; restricting them to the left button keeps the hot path cheap.
     let is_left_button = matches!(kind, MouseEventKind::LeftDown | MouseEventKind::LeftUp);
 
-    let (cursor, hwnd, window_rect) = if is_left_button {
+    let (cursor, hwnd, root_hwnd, window_rect, foreground_hwnd, foreground_rect) = if is_left_button
+    {
         let mut ci = CURSORINFO {
             cbSize: size_of::<CURSORINFO>() as u32,
             ..Default::default()
@@ -214,11 +216,28 @@ fn snapshot(message: u32, info: &MSLLHOOKSTRUCT) -> Option<RawMouseEvent> {
             .map(|()| ci.hCursor.0 as isize)
             .unwrap_or(0);
 
+        let fg = unsafe { GetForegroundWindow() };
+        let mut fg_rect = RECT::default();
+        let (foreground_hwnd, foreground_rect) =
+            if !fg.is_invalid() && unsafe { GetWindowRect(fg, &mut fg_rect) }.is_ok() {
+                (
+                    fg.0 as isize,
+                    Rect {
+                        left: fg_rect.left,
+                        top: fg_rect.top,
+                        right: fg_rect.right,
+                        bottom: fg_rect.bottom,
+                    },
+                )
+            } else {
+                (0, Rect::default())
+            };
+
         // WindowFromPoint sees floating tool windows that GetForegroundWindow
         // misses, so it goes first.
         let mut hwnd = unsafe { WindowFromPoint(info.pt) };
         if hwnd.is_invalid() {
-            hwnd = unsafe { GetForegroundWindow() };
+            hwnd = fg;
         }
 
         let mut rect = RECT::default();
@@ -237,9 +256,27 @@ fn snapshot(message: u32, info: &MSLLHOOKSTRUCT) -> Option<RawMouseEvent> {
             Rect::default()
         };
 
-        (cursor, hwnd.0 as isize, window_rect)
+        let root_hwnd = if !hwnd.is_invalid() && !hwnd.0.is_null() {
+            let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+            if root.is_invalid() || root.0.is_null() {
+                hwnd.0 as isize
+            } else {
+                root.0 as isize
+            }
+        } else {
+            0
+        };
+
+        (
+            cursor,
+            hwnd.0 as isize,
+            root_hwnd,
+            window_rect,
+            foreground_hwnd,
+            foreground_rect,
+        )
     } else {
-        (0, 0, Rect::default())
+        (0, 0, 0, Rect::default(), 0, Rect::default())
     };
 
     Some(RawMouseEvent {
@@ -252,7 +289,10 @@ fn snapshot(message: u32, info: &MSLLHOOKSTRUCT) -> Option<RawMouseEvent> {
         ctrl: is_left_button && key_down(VK_CONTROL.0),
         alt: is_left_button && key_down(VK_MENU.0),
         hwnd,
+        root_hwnd,
         window_rect,
+        foreground_hwnd,
+        foreground_rect,
         cursor,
         clipboard_sequence: if kind == MouseEventKind::LeftUp {
             unsafe { GetClipboardSequenceNumber() }

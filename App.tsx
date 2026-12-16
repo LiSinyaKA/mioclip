@@ -286,7 +286,7 @@ function MioClip() {
       .map((entry, idx) => ({ entry, idx, count: counts[entry.id] ?? 0 }))
       .sort((a, b) => b.count - a.count || a.idx - b.idx);
   };
-  return <Window id="main" open={mainOpen()} onOpenChange={({open})=>{mainOpenRef=open;mainOpen.set(open);if(open){clearTrimTimer();refreshState();}else{scheduleTrim(500);}}} onFocusChange={({focused})=>{if(focused){refreshState();void updates.check();void ruleSubs.sync('',false);}}} title="MioClip" titleBar={{style:'hidden',height:42}} defaultSize={{width:880,height:600}} minSize={{width:760,height:500}} defaultPosition="center" backdrop={material()}>
+  return <Window id="main" open={mainOpen()} onOpenChange={({open})=>{mainOpenRef=open;mainOpen.set(open);if(open){clearTrimTimer();refreshState();}else{scheduleTrim(500);}}} onFocusChange={({focused})=>{if(focused){refreshState();void updates.check();void ruleSubs.sync('',false);}}} title="MioClip" titleBar={{style:'hidden',height:42}} defaultSize={{width:920,height:625}} minSize={{width:760,height:500}} defaultPosition="center" backdrop={material()}>
     <View class={`flex-1 flex-row min-w-0 min-h-0 ${material()==='none'?'bg-background':material()==='hud'?'bg-[#F4F5F7]/[0.48] dark:bg-[#1A1A1E]/[0.48]':'bg-transparent'}`}>
       <Sidebar hasUpdate={!!updates.available()} tab={tab()} auto={!!state().auto} hold={!!state().hold} counts={[0,active().length,rules()]} onSelect={i=>{tab.set(i);error.set('');}} onToggle={(k,v)=>{change(k,'',v);}}/>
       <View class="flex-1 min-w-0 min-h-0">

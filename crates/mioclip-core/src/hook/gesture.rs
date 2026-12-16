@@ -48,8 +48,14 @@ pub struct RawMouseEvent {
     pub alt: bool,
     /// `WindowFromPoint`, falling back to `GetForegroundWindow`.
     pub hwnd: isize,
+    /// Top-level `GA_ROOT` window of `hwnd`.
+    pub root_hwnd: isize,
     /// That window's screen rect.
     pub window_rect: Rect,
+    /// `GetForegroundWindow()` sampled at the instant the hook fired.
+    pub foreground_hwnd: isize,
+    /// That foreground window's screen rect.
+    pub foreground_rect: Rect,
     /// `CURSORINFO.hCursor`. Only sampled on left button down/up; the clipboard
     /// tier uses it to tell an I-beam (text) from an arrow (not text).
     pub cursor: isize,
@@ -68,7 +74,10 @@ impl RawMouseEvent {
             ctrl: false,
             alt: false,
             hwnd: 0,
+            root_hwnd: 0,
             window_rect: Rect::default(),
+            foreground_hwnd: 0,
+            foreground_rect: Rect::default(),
             cursor: 0,
             clipboard_sequence: 0,
         }
@@ -136,7 +145,10 @@ pub struct GestureDetector {
     prev_up_pos: Point,
 
     last_hwnd: isize,
+    last_root_hwnd: isize,
     last_window_rect: Rect,
+    last_foreground_hwnd: isize,
+    last_foreground_rect: Rect,
 
     /// Whether the previous click was a quick press rather than a long hold.
     last_click_was_quick: bool,
@@ -165,7 +177,10 @@ impl GestureDetector {
             last_up_pos: Point::new(0, 0),
             prev_up_pos: Point::new(0, 0),
             last_hwnd: 0,
+            last_root_hwnd: 0,
             last_window_rect: Rect::default(),
+            last_foreground_hwnd: 0,
+            last_foreground_rect: Rect::default(),
             last_click_was_quick: false,
             down_cursor: 0,
             button_down: false,
@@ -180,7 +195,10 @@ impl GestureDetector {
                 self.last_down_time = ev.time_ms;
                 self.last_down_pos = ev.point;
                 self.last_hwnd = ev.hwnd;
+                self.last_root_hwnd = ev.root_hwnd;
                 self.last_window_rect = ev.window_rect;
+                self.last_foreground_hwnd = ev.foreground_hwnd;
+                self.last_foreground_rect = ev.foreground_rect;
                 self.down_cursor = ev.cursor;
                 self.button_down = true;
                 self.hold_fired = false;
@@ -287,7 +305,7 @@ impl GestureDetector {
             // outside this ladder.
             None
         } else if travel_sq >= (MIN_DRAG_DISTANCE as i64).pow(2) {
-            self.same_unmoved_window(ev).then_some(TriggerKind::Drag)
+            self.drag_window_allowed(ev).then_some(TriggerKind::Drag)
         } else if self.last_click_was_quick
             && this_click_quick
             && travel_sq <= (DOUBLE_CLICK_MAX_DISTANCE as i64).pow(2)
@@ -326,6 +344,7 @@ impl GestureDetector {
                 travel_px = (travel_sq as f64).sqrt() as i32,
                 min_travel_px = MIN_DRAG_DISTANCE,
                 same_window = self.same_unmoved_window(ev),
+                drag_window_ok = self.drag_window_allowed(ev),
                 quick = this_click_quick,
                 prev_quick = self.last_click_was_quick,
                 "release did not look like a selection"
@@ -333,6 +352,25 @@ impl GestureDetector {
         }
 
         detected
+    }
+
+    fn drag_window_allowed(&self, ev: &RawMouseEvent) -> bool {
+        if self.same_unmoved_window(ev) {
+            return true;
+        }
+        let same_unmoved_fg = ev.foreground_hwnd != 0
+            && ev.foreground_hwnd == self.last_foreground_hwnd
+            && !ev
+                .foreground_rect
+                .moved_beyond(self.last_foreground_rect, WINDOW_MOVE_TOLERANCE);
+        if !same_unmoved_fg {
+            return false;
+        }
+        let same_root = ev.root_hwnd != 0 && ev.root_hwnd == self.last_root_hwnd;
+        let overshot_from_fg = self.last_hwnd != 0
+            && self.last_root_hwnd != 0
+            && self.last_root_hwnd == self.last_foreground_hwnd;
+        same_root || overshot_from_fg
     }
 
     fn same_unmoved_window(&self, ev: &RawMouseEvent) -> bool {
@@ -365,7 +403,11 @@ impl GestureDetector {
             mouse_start,
             mouse_end,
             fallback_pos_level,
-            hwnd: ev.hwnd,
+            hwnd: if kind == TriggerKind::Drag {
+                self.last_hwnd
+            } else {
+                ev.hwnd
+            },
             down_cursor: self.down_cursor,
             up_cursor: ev.cursor,
             release_ms: ev.time_ms,
@@ -386,6 +428,12 @@ mod tests {
     }
 
     fn ev(kind: MouseEventKind, x: i32, y: i32, time_ms: u32) -> RawMouseEvent {
+        let window_rect = Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        };
         RawMouseEvent {
             kind,
             point: Point::new(x, y),
@@ -394,12 +442,10 @@ mod tests {
             ctrl: false,
             alt: false,
             hwnd: HWND,
-            window_rect: Rect {
-                left: 0,
-                top: 0,
-                right: 800,
-                bottom: 600,
-            },
+            root_hwnd: HWND,
+            window_rect,
+            foreground_hwnd: HWND,
+            foreground_rect: window_rect,
             cursor: 0,
             clipboard_sequence: 0,
         }
@@ -680,6 +726,54 @@ mod tests {
         let mut d = detector();
         let mut up = ev(MouseEventKind::LeftUp, 300, 100, 1400);
         up.hwnd = 0x9999;
+        up.root_hwnd = 0x9999;
+        up.foreground_hwnd = 0x9999;
+        assert_eq!(
+            click(&mut d, ev(MouseEventKind::LeftDown, 100, 100, 1000), up),
+            None
+        );
+    }
+
+    #[test]
+    fn drag_into_sibling_child_control_same_root_still_selects() {
+        let mut d = detector();
+        let mut down = ev(MouseEventKind::LeftDown, 100, 100, 1000);
+        down.hwnd = 0x2001;
+        down.root_hwnd = HWND;
+        let mut up = ev(MouseEventKind::LeftUp, 780, 100, 1400);
+        up.hwnd = 0x2002;
+        up.root_hwnd = HWND;
+        let t = click(&mut d, down, up).expect("same top-level window should select");
+        assert_eq!(t.kind, TriggerKind::Drag);
+        assert_eq!(t.hwnd, 0x2001);
+    }
+
+    #[test]
+    fn drag_overshoot_outside_window_same_unmoved_foreground_still_selects() {
+        let mut d = detector();
+        let mut up = ev(MouseEventKind::LeftUp, 2200, 900, 1400);
+        up.hwnd = 0x9999;
+        up.root_hwnd = 0x9999;
+        up.foreground_hwnd = HWND;
+        let t = click(&mut d, ev(MouseEventKind::LeftDown, 100, 100, 1000), up)
+            .expect("overshoot with unchanged foreground window should still select");
+        assert_eq!(t.kind, TriggerKind::Drag);
+        assert_eq!(t.hwnd, HWND);
+    }
+
+    #[test]
+    fn drag_outside_window_when_foreground_moved_is_rejected() {
+        let mut d = detector();
+        let mut up = ev(MouseEventKind::LeftUp, 2200, 900, 1400);
+        up.hwnd = 0x9999;
+        up.root_hwnd = 0x9999;
+        up.foreground_hwnd = HWND;
+        up.foreground_rect = Rect {
+            left: 120,
+            top: 40,
+            right: 920,
+            bottom: 640,
+        };
         assert_eq!(
             click(&mut d, ev(MouseEventKind::LeftDown, 100, 100, 1000), up),
             None
@@ -696,6 +790,7 @@ mod tests {
             right: 1000,
             bottom: 600,
         };
+        up.foreground_rect = up.window_rect;
         assert_eq!(
             click(&mut d, ev(MouseEventKind::LeftDown, 100, 100, 1000), up),
             None
@@ -714,6 +809,7 @@ mod tests {
             right: 1200,
             bottom: 900,
         };
+        up.foreground_rect = up.window_rect;
         assert_eq!(
             click(&mut d, ev(MouseEventKind::LeftDown, 100, 100, 1000), up),
             None

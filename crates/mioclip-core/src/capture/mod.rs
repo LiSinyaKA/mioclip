@@ -81,6 +81,9 @@ impl Engine {
         let trigger_hwnd = win::to_hwnd(trigger.hwnd);
         let point_hwnd = win::window_from_point(trigger.mouse_end);
         let start_hwnd = win::window_from_point(trigger.mouse_start);
+        let drag_overshot_window = trigger.kind == crate::hook::gesture::TriggerKind::Drag
+            && !point_hwnd.is_invalid()
+            && !win::same_root_window(point_hwnd, hwnd);
 
         let fg_snap = win::window_snapshot(hwnd, Some(&process));
         let snap_other = |h: windows::Win32::Foundation::HWND| {
@@ -93,20 +96,27 @@ impl Engine {
         } else {
             snap_other(start_hwnd)
         };
+        let effective_point_snap = if drag_overshot_window {
+            start_snap.as_ref()
+        } else {
+            point_snap.as_ref()
+        };
 
         let profile = self.rules.resolve_capture_profile(
             &fg_snap,
             trigger_snap.as_ref(),
-            point_snap.as_ref(),
+            effective_point_snap,
             start_snap.as_ref(),
-            point_snap.as_ref(),
+            effective_point_snap,
         );
 
         // When triggered by user hotkey, bypass gesture heuristics and proceed to capture.
         if !triggered_by_user && !is_ibeam {
             if win::is_desktop_or_taskbar_window(hwnd)
                 || (!start_hwnd.is_invalid() && win::is_desktop_or_taskbar_window(start_hwnd))
-                || (!point_hwnd.is_invalid() && win::is_desktop_or_taskbar_window(point_hwnd))
+                || (!drag_overshot_window
+                    && !point_hwnd.is_invalid()
+                    && win::is_desktop_or_taskbar_window(point_hwnd))
                 || (trigger.hwnd != 0 && win::is_desktop_or_taskbar_window(trigger_hwnd))
             {
                 tracing::debug!(
@@ -246,8 +256,13 @@ impl Engine {
         let attempt = if profile.uia_skip {
             uia::UiaAttempt::default()
         } else {
+            let uia_point = if drag_overshot_window {
+                trigger.mouse_start
+            } else {
+                trigger.mouse_end
+            };
             match &self.uia {
-                Some(uia) => uia.capture(trigger.mouse_end),
+                Some(uia) => uia.capture(uia_point),
                 None => uia::UiaAttempt::default(),
             }
         };
