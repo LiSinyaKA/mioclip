@@ -25,7 +25,7 @@ jobs:
           Add-Content $env:GITHUB_PATH "$env:NSH_INSTALL_DIR\bin"
           choco install innosetup -y --no-progress
       - run: nsh check
-      - run: nsh test Updater.test.tsx
+      - run: nsh test tests/Updater.test.tsx
       - run: nsh package --target windows -o dist
       - name: Assemble installer and portable update archive
         run: |

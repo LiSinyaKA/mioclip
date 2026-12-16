@@ -209,16 +209,11 @@ pub(crate) fn has_scheme_or_path(target: &str) -> bool {
     }
 
     // Common non-hierarchical schemes
-    if starts_with_ci(target, "mailto:")
+    starts_with_ci(target, "mailto:")
         || starts_with_ci(target, "magnet:")
         || starts_with_ci(target, "tel:")
         || starts_with_ci(target, "urn:")
         || starts_with_ci(target, "geo:")
-    {
-        return true;
-    }
-
-    false
 }
 
 /// Give a pre-validated URL an explicit scheme if missing.

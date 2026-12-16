@@ -21,4 +21,4 @@ FlyClip 默认开启自动划词。安装版和便携版共用 `%APPDATA%\flycli
 
 ## 本地验证
 
-在仓库根目录运行 `nsh check` 和 `nsh test Updater.test.tsx`。使用 `nsh run` 启动 FlyClip，按当前 Windows 用户的正式配置运行。
+在仓库根目录运行 `nsh check` 和 `nsh test tests/Updater.test.tsx`。使用 `nsh run` 启动 FlyClip，按当前 Windows 用户的正式配置运行。

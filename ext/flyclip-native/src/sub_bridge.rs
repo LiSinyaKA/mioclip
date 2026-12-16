@@ -162,7 +162,7 @@ pub async fn mutate(
             };
             let mut m = MODEL.lock().unwrap();
             m.subs
-                .update_url(&id, &clean_url, raw_json, manifest, etag)?;
+                .update_url(&id, &clean_url, raw_json, *manifest, etag)?;
             m.refresh_rules();
             Ok(String::new())
         }

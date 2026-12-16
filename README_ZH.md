@@ -1,0 +1,154 @@
+<div align="center">
+  <p><img src="icon.png" width="96" alt="FlyClip Logo" /></p>
+  <h1>FlyClip</h1>
+  <p><strong>基于 Rust + NSH 的高性能 Windows 原生划词工具条与效率动作中心</strong></p>
+  <p>原生 Direct2D 渲染 · 后台 0% 空闲 CPU · ~1.6 MB 极低常驻内存 · 零 Electron 与 WebView 开销</p>
+
+  <p>
+    <a href="https://github.com/flyclip-app/flyclip/releases/latest"><img src="https://img.shields.io/github/v/release/flyclip-app/flyclip?style=flat-square&logo=github&logoColor=white&label=Release&labelColor=18181b&color=007AFF" alt="Latest Release" /></a>
+    <a href="https://github.com/flyclip-app/flyclip/releases"><img src="https://img.shields.io/github/downloads/flyclip-app/flyclip/total?style=flat-square&label=Downloads&labelColor=18181b&color=248A3D" alt="Downloads" /></a>
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024%20(1.92+)-ea580c?style=flat-square&logo=rust&logoColor=white&labelColor=18181b" alt="Rust 2024" /></a>
+    <a href="https://github.com/longbridge/nsh"><img src="https://img.shields.io/badge/UI-NSH%20Native-6366f1?style=flat-square&labelColor=18181b" alt="UI: NSH Native" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-0ea5e9?style=flat-square&labelColor=18181b" alt="License: GPL-3.0" /></a>
+  </p>
+
+  <p>
+    <a href="./README.md">English</a> ·
+    <strong>简体中文</strong> ·
+    <a href="https://flyclip-app.github.io/zh/">官方网站</a> ·
+    <a href="#安装与下载">安装与下载</a> ·
+    <a href="#界面预览">界面预览</a> ·
+    <a href="#核心特性">核心特性</a> ·
+    <a href="#开发与构建">开发与构建</a>
+  </p>
+
+  <p>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/banner-zh-dark.png" />
+      <img src="docs/screenshots/banner-zh.png" width="860" alt="FlyClip 主界面概览" />
+    </picture>
+  </p>
+</div>
+
+`FlyClip` 是专为 Windows 打造的高性能原生划词效率工具条（灵感源自 PopClip）：在任意应用程序中选中文本，光标旁即刻浮出轻量工具条，一键完成搜索、翻译、复制、打开链接、格式化或自定义 QuickJS / Shell 工作流。
+
+底层全部采用 **纯 Rust** 与 **NSH (`nsh` 0.9.0)** Direct2D 原生渲染打造，彻底摒弃 Electron 与 WebView 运行时。后台托盘静默常驻时可达 **每秒 0 次唤醒**、**0% 空闲 CPU 占用** 与 **~1.6 MB 极低常驻内存**。
+
+---
+
+## 三条不可妥协的原则
+
+1. **绝不抢焦点**：弹出工具条时绝不激活或夺取前台窗口焦点，避免源程序选区消失导致动作失效。
+2. **绝不打扰**：未选中文本不误弹；全屏游戏、演示模式与远程控制软件中自动静默；用户主动快捷键操作时自动让路。
+3. **绝不破坏**：剪贴板取词回退时会备份并完整还原所有格式（包括富文本、图片、图元与自定义剪贴板格式）。
+
+---
+
+## 安装与下载
+
+前往 [FlyClip 官网](https://flyclip-app.github.io/zh/) 或 [GitHub Releases 最新发布页](https://github.com/flyclip-app/flyclip/releases/latest) 下载：
+
+- **Windows 安装包（`*-setup.exe`）**：支持开始菜单快捷方式与规范卸载。
+- **免安装便携版（`*-portable.zip`）**：解压后保持 `FlyClip.exe` 与同级 `nsh/` 目录完整即可直接运行。
+- **应用内签名热更新**：内置国内镜像优先级切换与签名校验，检查、下载与重启更新一键完成。
+
+配置保存在 `%APPDATA%\flyclip\`（其中通用偏好 `settings.json` 与本机隐私规则/密钥 `locals.json` 严格分离）。
+
+---
+
+## 界面预览
+
+| 概览面板与实时工具条预览 | 扩展中心与拖拽排序 |
+| :---: | :---: |
+| ![概览与工具条预览](docs/screenshots/readme-overview.png) | ![扩展中心](docs/screenshots/readme-extensions.png) |
+| **应用 / 网址规则与官方规则订阅** | **使用统计与近 6 个月趋势分析** |
+| ![规则订阅与过滤](docs/screenshots/readme-rules.png) | ![使用统计与趋势分析](docs/screenshots/readme-stats.png) |
+
+---
+
+## 核心特性
+
+### ⚡ 极致高性能架构与后台零消耗
+- **Rust + NSH Direct2D 原生绘制**：无 Chromium、无 WebView2，矢量图标与窗口渲染轻快顺滑。
+- **零轮询事件驱动**：底层鼠标钩子空闲移动直接滤除（`0 Hz` 空闲唤醒），前后端通过 `EventWaiter` 零线程阻塞通信，收起至托盘后自动压缩工作集，实现 **0% 空闲 CPU** 与 **~1.6–4 MB 常驻内存**。
+
+### 🎯 四阶无感划词与智能可编辑探测
+- **渐进捕获管线**：UI Automation（支持 `TextPattern` / `TextPattern2` 真实选区换行矩形）→ 光标悬停树解析 → OLE 无锁剪贴板 → 带冲突防丢保护的 Win32 剪贴板回退。
+- **输入区长按/双击粘贴**：精准区分图片查看器、文件列表、富文本输入框、专业编辑器与终端。
+
+### 🛡️ 声明式规则订阅系统 (`flyclip.rules/v1`)
+- 默认内置并自动同步 [FlyClip 官方规则集](https://github.com/flyclip-app/flyclip-rules)，支持远程 HTTPS / `flyclip://` 一键订阅与本地 JSON 规则导入。
+- 深度覆盖 Office / WPS、Herdr 与 SSH 终端（自动复制 + `Ctrl+Insert`/`Shift+Insert`）、UU 远程静默、浏览器网址规则（`!` 白名单 / 通配符 / `regex:`）；**用户本地手写规则优先级始终高于订阅规则**。
+
+### 🧩 PopClip 扩展生态与内置 QuickJS
+- 兼容 `.flyclipextz` / `.popclipextz` 扩展包（YAML / JSON），支持 URL 模板、模拟组合键、Shell / PowerShell 脚本及内置 **QuickJS** 异步脚本引擎（`flyclip.fetch`、剪贴板 API、多步动作编排）。
+- 支持扩展中心一键开关、拖拽排序、插入分隔线与参数面板实时配置。
+
+### 📊 轻量本地用量统计与原生系统托盘
+- 按小时/天轻量存储弹出次数、调用转化率与扩展排行，支持 **今天 / 近 7 天 / 近 30 天 / 近 6 个月** 查看并自动低开销滚动清理超过 6 个月的历史记录。
+- 集成原生 Windows 托盘菜单（`显示主界面`、`打开扩展中心`、`划词弹出`、`长按粘贴`、`退出`），支持 **静默启动** 并在屏幕底部展示 Apple Design 风格就绪轻提示。
+
+---
+
+## 技术栈
+
+- **核心语言**：[Rust 2024 Edition](https://www.rust-lang.org/) (MSRV 1.92+)
+- **桌面框架**：[NSH (`nsh` 0.9.0)](https://github.com/longbridge/nsh)（Direct2D 原生渲染 + TypeScript JSX）
+- **脚本运行时**：内嵌 [QuickJS](https://bellard.org/quickjs/)（`quickjs-jit`，NSH 与扩展动作共享单一引擎）
+- **Windows 底层集成**：Win32 鼠标/键盘钩子、UI Automation (`TextPattern2`)、COM/OLE 数据对象、原生托盘与全局热键
+- **网络与序列化**：`ureq`（`rustls` + 系统根证书校验）、`serde`、`serde_json`、`yaml_serde`
+
+---
+
+## 开发与构建
+
+需要 **Rust 1.92+** 与 **NSH CLI (`nsh` 0.9.0)**。
+
+```powershell
+# 启动开发热重载模式（读取当前 %APPDATA%\flyclip 配置）
+nsh run
+
+# 类型检查与原生扩展 crate 编译检查
+nsh check
+
+# 运行 NSH UI 集成测试与单元测试
+nsh test tests/App.test.tsx
+nsh test tests/Updater.test.tsx
+
+# 运行全部 Rust 工作区测试与 Clippy 静态检查
+cargo test --workspace
+cargo test --manifest-path ext/flyclip-native/Cargo.toml --lib
+cargo clippy --workspace --all-targets -- -D warnings
+
+# 构建本地可独立运行的 Windows 可执行文件 (.nsh/out/FlyClip/FlyClip.exe)
+pwsh -NoProfile -File scripts/build-exe.ps1
+```
+
+诊断探针与工具（位于 [`crates/flyclip-core`](crates/flyclip-core/examples) 与 [`crates/flyclip-ext`](crates/flyclip-ext/examples)）：
+
+```powershell
+scripts\dev.bat -Example clipprobe   # 诊断剪贴板占用程序与耗时
+scripts\dev.bat -Example spike       # 实测单次划词链路每一层耗时与结果
+scripts\dev.bat -Example hooktest    # 底层全局鼠标钩子事件自检
+scripts\dev.bat -Example corpus      # 批量解析验证扩展配置语料
+python scripts\update_tld.py         # 从 IANA 同步最新顶级域名表
+```
+
+---
+
+## 文档导航
+
+- [NSH 桌面架构与配置同步边界](docs/NSH.md)
+- [产品需求与行为定义](docs/REQUIREMENTS.md)
+- [选区捕获与弹出逻辑设计](docs/POPUP_LOGIC.md)
+- [应用/网址过滤与规则订阅规范](docs/RULES.md)
+- [扩展开发与 QuickJS API 指南](docs/EXTENSIONS.md)
+- [工程工具](docs/TOOLS.md) · [图标规范](docs/ICONS.md) · [演进路线图](docs/ROADMAP.md)
+
+---
+
+## 致谢与开源许可
+
+遵循 [GPL-3.0](LICENSE) 开源许可协议。
+
+选区捕获启发与部分 Win32 适配逻辑移植自 [selection-hook](https://github.com/0xfullex/selection-hook)（MIT），详情见 [NOTICE](NOTICE)；扩展配置语义参考并兼容 [PopClip](https://www.popclip.app)。

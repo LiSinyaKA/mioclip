@@ -15,7 +15,7 @@ type Bucket = {
   runs: number;
 };
 
-type UsageReport = {
+export type UsageReport = {
   range: StatsRange;
   daysSpan: number;
   activeDays: number;
@@ -39,7 +39,11 @@ const EMPTY_REPORT = (range: StatsRange): UsageReport => ({
   extensions: {},
 });
 
-export function Statistics(props: { extensions: Extension[]; revision: number }) {
+export function Statistics(props: {
+  extensions: Extension[];
+  revision: number;
+  loadReport?: (range: StatsRange) => UsageReport;
+}) {
   const range = signal<StatsRange>('today');
   const metric = signal<'popups' | 'runs'>('popups');
   const hovered = signal<number | null>(null);
@@ -47,6 +51,9 @@ export function Statistics(props: { extensions: Extension[]; revision: number })
   const report = (): UsageReport => {
     void props.revision;
     const currentRange = range();
+    if (props.loadReport) {
+      return props.loadReport(currentRange);
+    }
     try {
       const raw = Toolbar.usageStats(currentRange);
       if (typeof raw === 'string' && raw) {

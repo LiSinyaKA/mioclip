@@ -208,12 +208,11 @@ impl Settings {
         string_list("extension order", &mut settings.extension_order);
         string_list("disabled extensions", &mut settings.disabled_extensions);
 
-        if let Some(rules_val) = map.get("app rules") {
-            if let Ok(rules) =
+        if let Some(rules_val) = map.get("app rules")
+            && let Ok(rules) =
                 serde_json::from_value::<Vec<flyclip_core::AppRule>>(rules_val.clone())
-            {
-                settings.app_rules = rules;
-            }
+        {
+            settings.app_rules = rules;
         }
         string_list("excluded urls", &mut settings.excluded_urls);
 
@@ -526,17 +525,16 @@ pub fn is_portable() -> bool {
     if std::env::args().any(|arg| arg == "--portable") {
         return true;
     }
-    if let Ok(val) = std::env::var("FLYCLIP_PORTABLE") {
-        if matches!(val.as_str(), "1" | "true" | "TRUE" | "True")
-            || val.eq_ignore_ascii_case("true")
-        {
-            return true;
-        }
+    if let Ok(val) = std::env::var("FLYCLIP_PORTABLE")
+        && (matches!(val.as_str(), "1" | "true" | "TRUE" | "True")
+            || val.eq_ignore_ascii_case("true"))
+    {
+        return true;
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            return exe_dir.join(PORTABLE_MARKER_FILE).is_file() || exe_dir.join("data").is_dir();
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        return exe_dir.join(PORTABLE_MARKER_FILE).is_file() || exe_dir.join("data").is_dir();
     }
     false
 }

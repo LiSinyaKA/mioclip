@@ -2,19 +2,16 @@
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\dev.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\dev.ps1 -Log debug
-#   powershell -ExecutionPolicy Bypass -File scripts\dev.ps1 -Example demo
+#   powershell -ExecutionPolicy Bypass -File scripts\dev.ps1 -Example spike
 #
-# The release build hides its console (`windows_subsystem = "windows"`), which
-# is right for a tray app and useless for watching what it does. Debug builds
-# keep the console, so this is the way to see the log.
+# Launch FlyClip via `nsh run`, or run a Rust diagnostic example with `-Example`.
 
 [CmdletBinding()]
 param(
     # Tracing filter, in RUST_LOG syntax. `debug` turns on the capture chain's
     # per-selection reporting.
     [string]$Log = 'flyclip=debug,flyclip_core=debug,flyclip_ext=info,flyclip_exec=debug',
-    # Run one of the examples instead of the app: demo, spike, hooktest,
-    # main_probe, focus_probe, corpus, clipprobe.
+    # Run one of the examples instead of the app: spike, hooktest, corpus, clipprobe.
     [string]$Example = ''
 )
 
@@ -36,9 +33,6 @@ try {
     if ($Example) {
         # Each example lives in the crate that owns what it exercises.
         $crate = switch ($Example) {
-            'demo'        { 'flyclip-ui' }
-            'main_probe'  { 'flyclip-ui' }
-            'focus_probe' { 'flyclip-ui' }
             'spike'       { 'flyclip-core' }
             'hooktest'    { 'flyclip-core' }
             'corpus'      { 'flyclip-ext' }
@@ -47,15 +41,15 @@ try {
         }
         if (-not $crate) {
             Write-Host "!!  unknown example '$Example'" -ForegroundColor Red
-            Write-Host '    try: demo, main_probe, focus_probe, spike, hooktest, corpus, clipprobe'
+            Write-Host '    try: spike, hooktest, corpus, clipprobe'
             exit 1
         }
         Write-Host "==> cargo run -p $crate --example $Example" -ForegroundColor Cyan
         cargo run -p $crate --example $Example
     } else {
-        Write-Host '==> cargo run -p flyclip' -ForegroundColor Cyan
+        Write-Host '==> nsh run' -ForegroundColor Cyan
         Write-Host '    Ctrl+C here to quit, or use the tray menu.' -ForegroundColor DarkGray
-        cargo run -p flyclip
+        nsh run
     }
 } finally {
     Pop-Location

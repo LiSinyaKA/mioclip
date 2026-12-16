@@ -8,12 +8,13 @@
 
 | Crate / 目录 | 职责与定位 | 关键文件 |
 | :--- | :--- | :--- |
-| **`crates/flyclip`** | 程序入口、选区抓词状态机、系统托盘、热键、配置持久化 | [`src/app.rs`](crates/flyclip/src/app.rs), [`src/settings.rs`](crates/flyclip/src/settings.rs) |
-| **`crates/flyclip-ui`** | GPUI 界面（Action Bar、设置面板）、主题系统、内置图标库、i18n | [`src/bar_view.rs`](crates/flyclip-ui/src/bar_view.rs), [`src/settings_view.rs`](crates/flyclip-ui/src/settings_view.rs) |
+| **`App.tsx` / `src/ui/`** | NSH 桌面界面（Action Bar、主界面、托盘、规则订阅、用量统计、i18n） | [`App.tsx`](App.tsx), [`src/ui/i18n.ts`](src/ui/i18n.ts) |
+| **`ext/flyclip-native`** | NSH 原生桥接扩展（窗口生命周期、快捷键、统计、安装与订阅桥接） | [`src/lib.rs`](ext/flyclip-native/src/lib.rs), [`src/stats.rs`](ext/flyclip-native/src/stats.rs) |
+| **`crates/flyclip-runtime`** | 选区抓词后台线程、配置持久化、规则订阅管理、动作目录与调度 | [`src/capture.rs`](crates/flyclip-runtime/src/capture.rs), [`src/settings.rs`](crates/flyclip-runtime/src/settings.rs) |
 | **`crates/flyclip-ext`** | PopClip 扩展清单解析、Matcher 匹配引擎、动作编译器 | [`src/matching.rs`](crates/flyclip-ext/src/matching.rs), [`src/runtime.rs`](crates/flyclip-ext/src/runtime.rs) |
-| **`crates/flyclip-exec`** | 扩展执行引擎（Node.js, Python, PowerShell, Shell, URL 模板） | [`src/lib.rs`](crates/flyclip-exec/src/lib.rs) |
-| **`crates/flyclip-core`** | 基础模型、URL 规则双遍匹配、进程检测与字符串工具 | [`src/url_rules.rs`](crates/flyclip-core/src/url_rules.rs) |
-| **`docs/`** | 架构设计、交互规范、图标标准与规则文档目录 | 详见下方文档索引 |
+| **`crates/flyclip-exec`** | 扩展执行引擎（QuickJS、PowerShell、Shell、URL 模板、按键操作） | [`src/lib.rs`](crates/flyclip-exec/src/lib.rs) |
+| **`crates/flyclip-core`** | 基础模型、选区捕获、规则引擎与规则清单校验 | [`src/rules.rs`](crates/flyclip-core/src/rules.rs), [`src/manifest/mod.rs`](crates/flyclip-core/src/manifest/mod.rs) |
+| **`docs/`** | 架构设计、交互规范、NSH 开发与规则文档目录 | 详见下方文档索引 |
 
 ---
 
@@ -23,8 +24,8 @@
 
 - 🎯 **选区捕获与弹出机制设计**：[`docs/POPUP_LOGIC.md`](docs/POPUP_LOGIC.md)
   - 鼠标手势状态机、UIA 四阶抓词流水线、智能可编辑性探测、避让与翻转布局算法。
-- 🖥️ **GPUI 界面与交互指南**：[`docs/GPUI_UI_GUIDELINES.md`](docs/GPUI_UI_GUIDELINES.md)
-  - Theme Token 色彩、深浅色模式切换、卡片间距、120 FPS 性能规范。
+- 🖥️ **NSH 桌面架构与配置规范**：[`docs/NSH.md`](docs/NSH.md)
+  - `settings.json` / `locals.json` 同步边界、NSH 测试与构建方式。
 - 🧩 **扩展系统规范**：[`docs/EXTENSIONS.md`](docs/EXTENSIONS.md)
   - PopClip 兼容模型、Extension Manifest 字段、脚本与选项定义。
 - 🚫 **应用与网址排除规则系统**：[`docs/RULES.md`](docs/RULES.md)
@@ -65,9 +66,9 @@
 ## 5. AI Agent 核心开发军规
 
 1. 🚨 **Git 提交红线**：**严禁在未经用户明确指令允许时执行 `git commit`**。
-2. ⚡ **UI 异步原则**：UI 线程禁止执行同步 IO、扫描大目录或阻塞等待，一律放后台线程并通过 `cx.defer` / `cx.notify` 回调。
-3. 🌐 **国际化规范**：禁止硬编码中文，修改 UI 文案须在 [`zh-CN.yml`](crates/flyclip-ui/locales/zh-CN.yml) 与 [`en.yml`](crates/flyclip-ui/locales/en.yml) 同步添加并在 `i18n.rs` 封装。
+2. ⚡ **UI 异步原则**：前端渲染与交互循环禁止阻塞或高频轮询，耗时 IO/抓词任务留在 Rust 后台线程处理。
+3. 🌐 **国际化规范**：禁止硬编码单一语言业务文案，UI 文案须使用 [`src/ui/i18n.ts`](src/ui/i18n.ts) 的 `t(...)` / `english()` 映射中英文。
 4. 🧪 **验证标准**：任务完成前必须依次执行验证：
-   - `cargo check --workspace`（0 警告，0 错误）
-   - `cargo test --workspace`（100% 通过）
-   - `cargo fmt --check`（代码格式统一）
+   - `cargo test --workspace` 与 `cargo test --manifest-path ext/flyclip-native/Cargo.toml --lib`
+   - `cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo fmt --check`
+   - `nsh check` 与 `nsh test tests/App.test.tsx`

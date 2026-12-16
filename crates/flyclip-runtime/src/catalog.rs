@@ -334,7 +334,7 @@ pub fn option_value(
     stored: Option<&HashMap<String, String>>,
 ) -> String {
     use flyclip_ext::model::OptionType;
-    let current = stored
+    stored
         .and_then(|m| m.get(&def.identifier))
         .cloned()
         .or_else(|| def.default_value.clone())
@@ -343,8 +343,7 @@ pub fn option_value(
             OptionType::Boolean => Some("0".to_string()),
             _ => None,
         })
-        .unwrap_or_default();
-    current
+        .unwrap_or_default()
 }
 /// The flat options map the matcher and the URL tier see: every option of
 /// every enabled extension, stored value or declared default.

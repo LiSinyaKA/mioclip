@@ -37,5 +37,5 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace
 
-      - name: Verify release build
-        run: cargo build --release --bin flyclip
+      - name: Run flyclip-native tests
+        run: cargo test --manifest-path ext/flyclip-native/Cargo.toml --lib

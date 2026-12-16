@@ -336,25 +336,24 @@ impl Engine {
             }
         };
 
-        if allow_synthetic_keys {
-            if let Some(text) = self
+        if allow_synthetic_keys
+            && let Some(text) = self
                 .clipboard
                 .fetch_on_demand_with(profile.staged_write_ms, profile.copy_shortcut)
-                && !text.trim().is_empty()
-            {
-                tracing::debug!(
-                    process = %process,
-                    chars = text.chars().count(),
-                    "captured text via clipboard fallback"
-                );
-                return Some(Selection {
-                    text,
-                    deferred: false,
-                    method: CaptureMethod::Clipboard,
-                    pos_level: trigger.fallback_pos_level,
-                    ..base
-                });
-            }
+            && !text.trim().is_empty()
+        {
+            tracing::debug!(
+                process = %process,
+                chars = text.chars().count(),
+                "captured text via clipboard fallback"
+            );
+            return Some(Selection {
+                text,
+                deferred: false,
+                method: CaptureMethod::Clipboard,
+                pos_level: trigger.fallback_pos_level,
+                ..base
+            });
         }
 
         if trigger.kind == crate::hook::gesture::TriggerKind::DoubleClick {
