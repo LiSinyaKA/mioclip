@@ -4,7 +4,7 @@ const direct='https://github.com/mioclip/mioclip/releases/latest/download/latest
 const mirrors=['https://gh-proxy.com/'+direct,'https://gh-proxy.org/'+direct,direct];
 const release={version:'0.2.0',canInstall:true,shell:false,url:'https://example.org/update.zip'};
 function mock(overrides:Partial<Driver>):Driver {
-  return {shellInfo:()=>({version:'0.1.0',nshVersion:'0.9.0',packages:false}),checkForUpdate:async()=>release,
+  return {shellInfo:()=>({version:'0.1.0',nshVersion:'0.10.0',packages:false}),checkForUpdate:async()=>release,
     downloadUpdate:async()=>{},installAndRestart:async()=>{},...overrides};
 }
 test('startup, foreground cooldown and manual bypass',async()=>{

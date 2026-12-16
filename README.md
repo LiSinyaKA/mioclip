@@ -32,7 +32,7 @@
 
 `MioClip` brings the PopClip workflow natively to Windows: select text in any application and a lightweight action bar appears beside your cursor—ready to search, translate, copy, open links, format code, or trigger your own QuickJS / shell scripts.
 
-Built with **pure Rust** and the **NSH (`nsh` 0.9.0)** Direct2D native UI runtime, MioClip eliminates Electron/WebView bloat completely, achieving **0 idle wakeups/sec**, **0% idle CPU**, and **ultra-low memory footprint** in the background tray.
+Built with **pure Rust** and the **NSH (`nsh` 0.10.0)** Direct2D native UI runtime, MioClip eliminates Electron/WebView bloat completely, achieving **0 idle wakeups/sec**, **0% idle CPU**, and **ultra-low memory footprint** in the background tray.
 
 ---
 
@@ -93,7 +93,7 @@ User settings are stored under `%LOCALAPPDATA%\com.unifan.mioclip\` (with clean 
 ## Tech Stack
 
 - **Language**: [Rust 2024 Edition](https://www.rust-lang.org/) (MSRV 1.92+)
-- **UI Runtime**: [NSH (`nsh` 0.9.0)](https://github.com/longbridge/nsh) (Direct2D native rendering + TypeScript JSX)
+- **UI Runtime**: [NSH (`nsh` 0.10.0)](https://github.com/longbridge/nsh) (Direct2D native rendering + TypeScript JSX)
 - **Script Engine**: Embedded [QuickJS](https://bellard.org/quickjs/) (`quickjs-jit`) shared across NSH and extension actions
 - **Windows Integration**: Raw Win32 Hooks, UI Automation (`TextPattern2`), COM/OLE DataObject, Native Tray & Global Hotkeys
 - **Networking & Serialization**: `ureq` (`rustls` + platform verifier), `serde`, `serde_json`, `yaml_serde`
@@ -102,7 +102,7 @@ User settings are stored under `%LOCALAPPDATA%\com.unifan.mioclip\` (with clean 
 
 ## Development & Build
 
-Requires **Rust 1.92+** and **NSH CLI (`nsh` 0.9.0)**.
+Requires **Rust 1.92+** and **NSH CLI (`nsh` 0.10.0)**.
 
 ```powershell
 # Launch MioClip in development hot-reload mode (uses real %LOCALAPPDATA%\com.unifan.mioclip config)

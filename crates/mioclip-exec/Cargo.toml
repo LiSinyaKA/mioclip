@@ -13,7 +13,7 @@ mioclip-ext.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-rquickjs = { package = "quickjs-jit", version = "=0.14.2", default-features = false, features = ["std"] }
+rquickjs = { package = "quickjs-jit", version = "=0.15.0", default-features = false, features = ["std"] }
 ureq.workspace = true
 serde_json.workspace = true
 

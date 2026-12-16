@@ -17,10 +17,10 @@ jobs:
         run: |
           $config = Get-Content -Raw nsh.json | ConvertFrom-Json
           if ($env:GITHUB_REF_NAME -cnotmatch '^v\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -cne "v$($config.version)") { throw 'Tag must match nsh.json' }
-          $env:NSH_VERSION = 'v0.9.0'
+          $env:NSH_VERSION = 'v0.10.0'
           $env:NSH_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'nsh'
           $installer = Join-Path $env:RUNNER_TEMP 'install-nsh.ps1'
-          Invoke-WebRequest 'https://github.com/longbridge/nsh/releases/download/v0.9.0/install.ps1' -OutFile $installer
+          Invoke-WebRequest 'https://github.com/longbridge/nsh/releases/download/v0.10.0/install.ps1' -OutFile $installer
           & $installer
           Add-Content $env:GITHUB_PATH "$env:NSH_INSTALL_DIR\bin"
           choco install innosetup -y --no-progress
