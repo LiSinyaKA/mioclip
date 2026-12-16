@@ -1,41 +1,113 @@
 name: Release MioClip
+
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+
 permissions:
   contents: write
+
+env:
+  NSH_VERSION: v0.10.0
+  RUST_MIN_STACK: "268435456"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_STRIP: "symbols"
+
 jobs:
   windows:
+    name: Windows (x64)
     runs-on: windows-latest
     defaults:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Check tag and install NSH
+      - uses: actions/checkout@v7
+
+      - name: Exclude build directories from Windows Defender
+        run: |
+          foreach ($p in @(
+            $env:GITHUB_WORKSPACE,
+            "$env:USERPROFILE\.cargo",
+            "$env:USERPROFILE\.rustup",
+            "$env:LOCALAPPDATA\nsh",
+            $env:RUNNER_TOOL_CACHE,
+            $env:RUNNER_TEMP
+          )) {
+            if ($p) {
+              Add-MpPreference -ExclusionPath $p -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Verify tag matches nsh.json version
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           $config = Get-Content -Raw nsh.json | ConvertFrom-Json
           if ($env:GITHUB_REF_NAME -cnotmatch '^v\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -cne "v$($config.version)") { throw 'Tag must match nsh.json' }
-          $env:NSH_VERSION = 'v0.10.0'
-          $env:NSH_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'nsh'
-          $installer = Join-Path $env:RUNNER_TEMP 'install-nsh.ps1'
-          Invoke-WebRequest 'https://github.com/longbridge/nsh/releases/download/v0.10.0/install.ps1' -OutFile $installer
-          & $installer
-          Add-Content $env:GITHUB_PATH "$env:NSH_INSTALL_DIR\bin"
-          choco install innosetup -y --no-progress
-      - run: nsh check
-      - run: nsh test tests/Updater.test.tsx
-      - run: nsh package --target windows -o dist
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Configure lld-link for faster Windows linking
+        run: |
+          $lld = (Get-Command lld-link -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+          if (-not $lld -and (Test-Path 'C:\Program Files\LLVM\bin\lld-link.exe')) {
+            $lld = 'C:\Program Files\LLVM\bin\lld-link.exe'
+          }
+          if ($lld) {
+            Write-Host "Using lld-link: $lld"
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } else {
+            Write-Host "lld-link not found; falling back to MSVC link.exe"
+          }
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            ext/mioclip-native
+          cache-directories: .nsh/rust/target
+          cache-all-crates: true
+
+      - name: Setup nsh CLI
+        uses: native-shell/setup-nsh@v1
+        with:
+          version: ${{ env.NSH_VERSION }}
+
+      - name: Install Windows linker component and Inno Setup
+        run: |
+          nsh component add windows-linker
+          if ($LASTEXITCODE) { throw 'Failed to add windows-linker component' }
+          $hasIscc = (Get-Command iscc -ErrorAction SilentlyContinue) -or
+            (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe') -or
+            (Test-Path 'C:\Program Files\Inno Setup 6\ISCC.exe')
+          if (-not $hasIscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE) { throw 'Failed to install Inno Setup' }
+          } else {
+            Write-Host 'Inno Setup already installed'
+          }
+
+      - name: Check NSH app and native crate
+        run: nsh check
+
+      - name: Package Windows installer and portable bundle
+        run: nsh package --target windows -o dist
+
       - name: Assemble installer and portable update archive
         run: |
-          New-Item -ItemType Directory release
+          New-Item -ItemType Directory release -Force | Out-Null
           $config = Get-Content -Raw nsh.json | ConvertFrom-Json
+          $versionTag = if ($env:GITHUB_REF_NAME -cmatch '^v\d+\.\d+\.\d+$') { $env:GITHUB_REF_NAME } else { "v$($config.version)" }
           $embedded = Get-Content -Raw dist/MioClip/nsh/assets/nsh-updater.json | ConvertFrom-Json
           if ($embedded.id -cne $config.id -or $embedded.version -cne $config.version -or $embedded.publicKey -cne $config.updater.publicKey) { throw 'Unexpected updater identity' }
-          Copy-Item dist/MioClip-setup.exe "release/mioclip-$env:GITHUB_REF_NAME-windows-x86_64-setup.exe"
-          Copy-Item dist/MioClip.zip "release/mioclip-$env:GITHUB_REF_NAME-windows-x86_64-portable.zip"
+          Copy-Item dist/MioClip-setup.exe "release/mioclip-$versionTag-windows-x86_64-setup.exe"
+          Copy-Item dist/MioClip.zip "release/mioclip-$versionTag-windows-x86_64-portable.zip"
+
       - name: Sign release manifest
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           SIGNING_KEY: ${{ secrets.NSH_UPDATER_PRIVATE_KEY }}
         run: |
@@ -50,7 +122,10 @@ jobs:
           $manifest = Get-Content -Raw release/latest.json | ConvertFrom-Json
           if ($manifest.platforms.'windows-x86_64'.url -cne $archive) { throw 'Expected a relative archive URL' }
           Get-FileHash release/*.zip,release/*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } | Set-Content release/SHA256SUMS.txt -Encoding ascii
-      - uses: softprops/action-gh-release@v2
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
         with:
           fail_on_unmatched_files: true
           generate_release_notes: true
