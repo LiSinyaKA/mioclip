@@ -56,7 +56,7 @@ function MioClip() {
   applyAppearance(state());
   const tab = signal(0);
   const updates=createUpdater(undefined,Date.now,()=>state().updatePriority);
-  void updates.check();
+  const startupUpdateCheck = updates.check();
 
   const query = signal('');
 
@@ -248,7 +248,9 @@ function MioClip() {
     }
   }
   handleIncomingArgs(initialArgs);
-  void ruleSubs.sync('@startup', false);
+  void Promise.allSettled([startupUpdateCheck, ruleSubs.sync('@startup', false)]).then(() => {
+    if (!disposed && !mainOpenRef) scheduleTrim(1000);
+  });
   cleanup(()=>{disposed=true;clearTrimTimer();stopActiveBarGuard();updates.dispose();system.dispose();offSecondInstance?.();offReopen();disposeHud?.();if(isAvailable)Tray.set(null);Toolbar.dismiss();close();});
   function triggers() {
     return <View class={panel()}>

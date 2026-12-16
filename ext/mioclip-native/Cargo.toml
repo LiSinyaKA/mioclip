@@ -21,4 +21,4 @@ semver = "1"
 tempfile = "3"
 url = "2"
 [dev-dependencies]
-zip = { version="9.9", default-features=false, features=["deflate"] }
+zip = { version="9.9", default-features=false, features=["deflate-flate2-zlib-rs"] }

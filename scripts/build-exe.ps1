@@ -10,7 +10,7 @@ try {
     if ($LASTEXITCODE) { throw 'NSH build failed' }
     Remove-Item -Force -ErrorAction SilentlyContinue "$assets/bundle.js", "$assets/bundle.js.map"
     $manifest = '.nsh/rust/windows-app/Cargo.toml'
-    cargo build --manifest-path $manifest --profile runner --no-default-features --features js,plot,updater,net
+    cargo build --manifest-path $manifest --profile runner --no-default-features --features js,plot,updater
     if ($LASTEXITCODE) { throw 'Windows host build failed' }
     $metadata = cargo metadata --manifest-path $manifest --format-version 1 --no-deps | ConvertFrom-Json
     $bin = $metadata.packages | Where-Object name -eq 'nsh-app-mioclip-native-windows-app'
