@@ -175,6 +175,23 @@ export function AppleSelect(props: {
   );
 }
 
+export const toolbarButtonClass =
+  "h-[32px] items-center justify-center rounded-[8px] border border-black/[0.10] dark:border-white/[0.13] bg-white/85 dark:bg-white/[0.09] shadow-[0_1px_1.5px_rgba(0,0,0,0.05)] hover:bg-black/[0.05] dark:hover:bg-white/[0.14] active:opacity-75 disabled:opacity-35 focus-visible:border-primary";
+
+export function ToolbarIconButton(props: { icon: IconName; label: string; onPress: () => void; active?: boolean; disabled?: boolean }) {
+  return (
+    <Button
+      accessibilityLabel={props.label}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      tooltip={<ButtonTooltip label={props.label}/>}
+      class={`w-[32px] ${toolbarButtonClass}`}
+    >
+      <Icon name={props.icon} size={15} strokeWidth={1.9} tone={props.active ? 'primary' : 'foreground'}/>
+    </Button>
+  );
+}
+
 export function Choice(props: {label:string, selected:boolean, icon?:IconName, onPress:()=>void}) {
   return <Button selected={props.selected} onPress={props.onPress} class="flex-row items-center justify-center gap-1.5 h-[30px] px-2.5 rounded-[8px] border border-black/[0.10] dark:border-white/[0.12] bg-white/80 dark:bg-white/[0.08] hover:bg-muted selected:bg-primary active:opacity-75 focus-visible:border-primary">
     {props.icon && <Icon name={props.icon} size={14} tone={props.selected?'primary-foreground':'muted-foreground'}/>}

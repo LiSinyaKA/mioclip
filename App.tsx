@@ -1,6 +1,6 @@
 import {createUpdater} from './src/updater';
 import {UpdateCard} from './src/ui/UpdateCard';
-import {Appearance,applyAppearance,systemControls,type Preferences} from './src/ui/Preferences';
+import {Appearance,applyAppearance,ClickFeedback,systemControls,type Preferences} from './src/ui/Preferences';
 import {t,english} from './src/ui/i18n';
 import { Rules } from "./src/ui/Rules";
 import { Statistics } from "./src/ui/Statistics";
@@ -11,7 +11,7 @@ import { Button, Input } from 'nsh/base';
 import { ButtonTooltip } from './src/ui/ButtonTooltip';
 import logo from './icon.png';
 import { showStartupHud } from './src/ui/StartupHud';
-import { Choice, Setting, AppleSelect, IconButton } from './src/ui/controls';
+import { Choice, Setting, AppleSelect, IconButton, ToolbarIconButton } from './src/ui/controls';
 import { ActionToolbar, BAR_HEIGHT, BAR_PAD_BOTTOM, BAR_PAD_TOP, BAR_PAD_X, barWidth, CONFIRM_PILL_MIN_WIDTH, confirmLabelFor, createSelectionBarController, SelectionBarOverlay, type Action, type ActionBarPayload } from './src/ui/ActionButton';
 import { installer } from './src/ui/Installer';
 import { ExtensionGlyph, ExtensionList, type Extension } from './src/ui/ExtensionList';
@@ -59,6 +59,8 @@ function MioClip() {
   const startupUpdateCheck = updates.check();
 
   const query = signal('');
+  const clickFeedback = () => state().clickFeedback ?? ClickFeedback.Capsule;
+  const hasOnlineExtensions = () => state().extensions.some(e => !e.builtin && !e.separator && e.online);
 
 
   const error = signal('');
@@ -155,22 +157,28 @@ function MioClip() {
         <SelectionBarOverlay
           actions={actions}
           controller={barController}
+          clickFeedback={clickFeedback}
           onAction={index => {
             const bar = actions();
             const outcome = Toolbar.run(bar.rev, index);
             if (outcome === 'done') {
-              pendingActionExitRev = bar.rev;
-              barController.playExit({
-                delayMs: reduceMotion() ? 240 : 360,
-                variant: 'confirm',
-                place: bar.place ?? 'below',
-                confirmText: confirmLabelFor(bar.labels[index]),
-                onDone: () => {
-                  if (pendingActionExitRev === bar.rev) pendingActionExitRev = null;
-                  closeImmediate();
-                  if (mainOpenRef) refreshState();
-                },
-              });
+              if (clickFeedback() === ClickFeedback.Off) {
+                closeImmediate();
+                if (mainOpenRef) refreshState();
+              } else {
+                pendingActionExitRev = bar.rev;
+                barController.playExit({
+                  delayMs: reduceMotion() ? 240 : 360,
+                  variant: 'confirm',
+                  place: bar.place ?? 'below',
+                  confirmText: confirmLabelFor(bar.labels[index]),
+                  onDone: () => {
+                    if (pendingActionExitRev === bar.rev) pendingActionExitRev = null;
+                    closeImmediate();
+                    if (mainOpenRef) refreshState();
+                  },
+                });
+              }
             } else if (outcome === 'stay') {
               if (mainOpenRef) refreshState();
             } else {
@@ -392,7 +400,7 @@ function MioClip() {
             >
               <View class="min-h-[82px] px-4 py-4 rounded-[10px] bg-black/[0.026] dark:bg-black/[0.22] border border-black/[0.04] dark:border-white/[0.055] items-center justify-center">
                 {previewActions().length ? (
-                  <ActionToolbar preview testID="toolbar-preview" actions={previewActions()} onAction={()=>{}}/>
+                  <ActionToolbar preview clickFeedback={clickFeedback()} testID="toolbar-preview" actions={previewActions()} onAction={()=>{}}/>
                 ) : (
                   <View class="items-center gap-2.5">
                     <Text class="text-[12.5px] text-muted-foreground">{t('暂无已启用的工具条动作')}</Text>
@@ -446,19 +454,20 @@ function MioClip() {
             </AppleCard>
           </View>}
           {tab()===1 && <View testID="extension-drop" class={`gap-3 min-h-[410px] ${install.hover()?'bg-muted rounded-xl':''}`} onFileDragEnter={()=>install.hover.set(true)} onFileDragLeave={()=>install.hover.set(false)} onFileDrop={install.drop}>
-            <View class="flex-row items-center gap-2 flex-wrap">
+            <View class="flex-row items-center gap-1.5 flex-wrap">
               <InstallMenu/>
-              <Choice icon="plus" label={english()?'Add divider':'添加分隔线'} selected={false} onPress={()=>{if(change('separator','',true)) query.set('');}}/>
-              <Choice icon="folder" label={english()?'Open folder':'打开扩展目录'} selected={false} onPress={()=>{if(!Toolbar.openFolder())error.set(english()?'Could not open folder':'无法打开扩展目录');}}/>
-              <IconButton icon="rotateCcw" label={english()?'Refresh':'刷新'} onPress={()=>change('refresh','',true)}/>
+              <ToolbarIconButton icon="separatorVertical" label={english()?'Add divider':'添加分隔线'} onPress={()=>{if(change('separator','',true)) query.set('');}}/>
+              <ToolbarIconButton icon="folder" label={english()?'Open folder':'打开扩展目录'} onPress={()=>{if(!Toolbar.openFolder())error.set(english()?'Could not open folder':'无法打开扩展目录');}}/>
+              <ToolbarIconButton icon="cloudDownload" label={t('更新所有云端扩展')} disabled={!hasOnlineExtensions() || install.busy()} onPress={()=>void install.updateAll()}/>
+              <ToolbarIconButton icon="rotateCcw" label={t('重新加载本地扩展')} onPress={()=>change('refresh','',true)}/>
               <View class="flex-1"/>
-              <View role="button" accessible accessibilityLabel={english()?'Extension marketplace':'打开扩展市场'} onPress={()=>void openExternal(english()?'https://mioclip.github.io/extensions/':'https://mioclip.github.io/zh/extensions/')} class="flex-row items-center gap-1.5 h-8 px-3 rounded-lg bg-primary hover:opacity-90 active:opacity-80">
-                <Icon name="layers" size={14} tone="primary-foreground"/><Text class="font-semibold text-[13px] text-primary-foreground">{english()?'Extension marketplace':'打开扩展市场'}</Text>
+              <View role="button" accessible accessibilityLabel={english()?'Extension marketplace':'打开扩展市场'} onPress={()=>void openExternal(english()?'https://mioclip.github.io/extensions/':'https://mioclip.github.io/zh/extensions/')} class="flex-row items-center gap-1.5 h-[32px] px-3 rounded-[8px] bg-primary hover:opacity-90 active:opacity-80">
+                <Icon name="layers" size={14} tone="primary-foreground"/><Text class="font-semibold text-[12.5px] text-primary-foreground">{english()?'Extension marketplace':'打开扩展市场'}</Text>
               </View>
             </View>
             <View class="flex-row"><Input class={field} value={query()} placeholder={t('搜索名称或扩展 ID')} onChange={({value})=>query.set(value)}/></View>
             <InstallStatus/>
-            <ExtensionList update={install.update} items={state().extensions} query={query()} change={change}/>
+            <ExtensionList update={install.update} items={state().extensions} query={query()} change={change} onRemoved={refreshState}/>
           </View>}
           {tab()===2 && <Rules apps={state().apps} sites={state().sites} subscriptions={state().subscriptions??[]} ruleSubs={ruleSubs} change={change}/>}
           {tab()===3 && <Statistics extensions={state().extensions} revision={statsRev()}/>}
@@ -477,6 +486,10 @@ function MioClip() {
                 <Choice label="−" selected={false} onPress={()=>change('offset',String(Math.max(-200,state().offset-1)),true)}/>
                 <Choice label="+" selected={false} onPress={()=>change('offset',String(Math.min(200,state().offset+1)),true)}/>
                 <Choice label={t('重置')} selected={false} onPress={()=>change('offset','0',true)}/>
+              </View>
+              <View class="h-px bg-border"/>
+              <View class="flex-row justify-between items-center py-3"><Text class="text-[13px] text-foreground">{t('点击反馈')}</Text>
+                <AppleSelect class="w-[140px]" accessibilityLabel={t('点击反馈')} value={String(clickFeedback())} items={[{title:t('确认胶囊'),value:String(ClickFeedback.Capsule)},{title:t('关闭'),value:String(ClickFeedback.Off)}]} onChange={value=>change('clickFeedback',value,true)}/>
               </View>
             </View>
             <SystemPanel/>

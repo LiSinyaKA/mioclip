@@ -7,6 +7,8 @@ use mioclip_runtime::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+pub const MAX_CUSTOM_ICON_BYTES: usize = 8 * 1024;
+
 #[cfg(test)]
 mod tests;
 
@@ -33,13 +35,13 @@ pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
         if !matches!(def.kind,OptionType::Secret|OptionType::Heading){item["value"]=json!(catalog::option_value(def,stored));}
         item
     }).collect();
-    let icon = settings
-        .extension_icons
-        .get(&id)
-        .or_else(|| ext.and_then(|e| e.icon.as_ref()))
+    let default_icon = ext
+        .and_then(|e| e.icon.as_ref())
         .or_else(|| ext.and_then(|e| e.actions.first().and_then(|a| a.icon.as_ref())));
+    let custom_icon = settings.extension_icons.get(&id);
+    let icon = custom_icon.or(default_icon);
     json!({"version":ext.and_then(|e|e.version.as_ref()),"online":settings.extension_sources.contains_key(&id),"id":id,"name":entry.name,"enabled":entry.is_enabled(),"builtin":is_builtin(entry),"error":entry.error,
-        "separator":is_separator(entry),"icon":icon,"description":ext.and_then(|e|e.description.as_ref()),"fields":fields})
+        "separator":is_separator(entry),"icon":icon,"customIcon":custom_icon,"defaultIcon":default_icon,"description":ext.and_then(|e|e.description.as_ref()),"fields":fields})
 }
 
 pub fn move_to(
@@ -97,5 +99,39 @@ pub fn edit(entries: &[ExtensionEntry], prefs: &mut Settings, payload: &str) -> 
         .entry(id)
         .or_default()
         .extend(changes);
+    Ok(())
+}
+
+pub fn set_icon(
+    entries: &[ExtensionEntry],
+    prefs: &mut Settings,
+    payload: &str,
+) -> Result<(), String> {
+    let (id, raw_icon): (String, String) =
+        serde_json::from_str(payload).map_err(|_| "图标设置格式无效")?;
+    let entry = entries
+        .iter()
+        .find(|e| entry_id(e) == id)
+        .ok_or("找不到扩展")?;
+    if is_separator(entry) {
+        return Err("分隔线不支持自定义图标".into());
+    }
+    let icon = raw_icon.trim();
+    if icon.is_empty() {
+        prefs.extension_icons.remove(&id);
+        return Ok(());
+    }
+    let lower = icon.to_ascii_lowercase();
+    if lower.starts_with("<svg") {
+        if icon.len() > MAX_CUSTOM_ICON_BYTES {
+            return Err("SVG 图标不能超过 8 KB".into());
+        }
+        if !lower.contains("</svg>") {
+            return Err("SVG 图标格式无效".into());
+        }
+    } else if icon.len() > 128 {
+        return Err("图标名称过长".into());
+    }
+    prefs.extension_icons.insert(id, icon.to_string());
     Ok(())
 }

@@ -29,7 +29,7 @@ test('Marketplace, divider and per-application capture mode', async () => {
   await app.press('label:打开扩展市场');
   expect(app.openedUrls()[0]).toBe('https://mioclip.github.io/zh/extensions/');
   const before = JSON.parse(Toolbar.snapshot());
-  await app.press('text:添加分隔线');
+  await app.press('label:添加分隔线');
   const entries = JSON.parse(Toolbar.snapshot()).extensions;
   expect(entries.length).toBe(before.extensions.length+1);
   expect(entries[entries.length-1].separator).toBe(true);

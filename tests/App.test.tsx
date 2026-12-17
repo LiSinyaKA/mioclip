@@ -1,5 +1,7 @@
 import {expect, open, test} from 'nsh/test';
-import {BAR_HEIGHT, barWidth} from '../src/ui/ActionButton';
+import {BAR_HEIGHT, barWidth, customTextCaption} from '../src/ui/ActionButton';
+import {resolveIconName} from '../src/ui/Icon';
+import {MAX_INLINE_SVG_BYTES, parseInlineSvg} from '../src/ui/SvgIcon';
 
 test('Toolbar keeps action indices across dividers and text fallbacks', async () => {
   const app = await open('./ToolbarFixture.tsx', {width:420, height:160});
@@ -135,6 +137,23 @@ test('Overview shows compact today stats without duplicate status pill, and Stat
         'Toolbar.dismiss': () => {},
         'Toolbar.syncSubscriptions': () => '{"changed":false}',
         'Toolbar.takeLaunchArgs': '[]',
+        'Toolbar.prepareUpdateAll': () => JSON.stringify({
+          ticket: 'batch-test',
+          checked: 1,
+          upToDate: 0,
+          updates: [
+            {
+              id: 'com.mioclip.extension.stranslate',
+              name: 'STranslate 翻译',
+              previous: '1.0.0',
+              version: '1.1.0',
+              source: 'https://example.com/STranslate.mioclipextz',
+            },
+          ],
+          failed: [],
+        }),
+        'Toolbar.finishUpdateAll': () => JSON.stringify({ updated: 1, failed: [] }),
+        'Toolbar.uninstallExtension': () => {},
       },
     },
   });
@@ -194,12 +213,18 @@ test('Overview shows compact today stats without duplicate status pill, and Stat
 
   await app.press('label:常规设置');
   await app.waitFor('text:系统与快捷键');
+  expect(app.shows('text:点击反馈')).toBe(true);
+  expect(app.shows('label:点击反馈')).toBe(true);
   expect(app.shows('text:静默启动')).toBe(true);
   expect(app.enabled('label:静默启动')).toBe(true);
   await app.press('label:静默启动');
 
   await app.press('label:扩展中心');
-  await app.waitFor('text:添加分隔线');
+  await app.waitFor('label:添加分隔线');
+  expect(app.shows('label:安装扩展')).toBe(true);
+  expect(app.shows('label:打开扩展目录')).toBe(true);
+  expect(app.shows('label:重新加载本地扩展')).toBe(true);
+  expect(app.shows('label:更新所有云端扩展')).toBe(true);
   expect(app.shows('id:sidebar-triggers >> text:划词弹出')).toBe(true);
 });
 
@@ -218,4 +243,240 @@ test('SelectionBarOverlay animates entrance, confirms click feedback, and runs e
   await app.waitFor('text:已复制');
   await app.waitFor('text:overlay-action-1');
   await app.waitFor('text:overlay-exited');
+});
+
+test('Overview preview skips confirmation pill when clickFeedback is 0 (Off)', async () => {
+  const snapshot = {
+    language: 1,
+    appearance: 0,
+    clickFeedback: 0,
+    material: 'window',
+    accent: 'blue',
+    updatePriority: 'mirror',
+    auto: true,
+    hold: true,
+    fallback: true,
+    delay: 500,
+    offset: 0,
+    hotkey: 'Ctrl+Alt+Q',
+    shortcutEnabled: false,
+    apps: [],
+    sites: [],
+    subscriptions: [],
+    activeRuleCount: 0,
+    extensions: [
+      { id: 'mioclip.copy', name: '复制', separator: false, enabled: true, builtin: true, online: false, error: null, fields: [] },
+    ],
+    preview: [
+      { title: '复制', icon: 'copy', separator: false },
+    ],
+    todayStats: { popups: 0, runs: 0, extensions: {} },
+  };
+
+  const app = await open('../App.tsx', {
+    width: 910,
+    height: 620,
+    locale: 'zh-CN',
+    modules: {
+      'mioclip-native': {
+        'Toolbar.snapshot': JSON.stringify(snapshot),
+        'Toolbar.usageStats': '{"range":"today","daysSpan":7,"activeDays":0,"storedDays":0,"popups":0,"runs":0,"triggers":{"sel":0,"hold":0,"key":0},"buckets":[],"extensions":{}}',
+        'Toolbar.change': '',
+        'Toolbar.poll': '',
+        'Toolbar.waitEvent': () => new Promise(() => {}),
+        'Toolbar.trimMemory': () => {},
+        'Toolbar.dismiss': () => {},
+        'Toolbar.syncSubscriptions': () => '{"changed":false}',
+        'Toolbar.takeLaunchArgs': '[]',
+        'Toolbar.prepareUpdateAll': () => JSON.stringify({
+          ticket: 'batch-test',
+          checked: 1,
+          upToDate: 0,
+          updates: [
+            {
+              id: 'com.mioclip.extension.stranslate',
+              name: 'STranslate 翻译',
+              previous: '1.0.0',
+              version: '1.1.0',
+              source: 'https://example.com/STranslate.mioclipextz',
+            },
+          ],
+          failed: [],
+        }),
+        'Toolbar.finishUpdateAll': () => JSON.stringify({ updated: 1, failed: [] }),
+        'Toolbar.uninstallExtension': () => {},
+      },
+    },
+  });
+
+  await app.waitFor('id:toolbar-preview');
+  await app.press('id:toolbar-preview >> label:复制');
+  expect(app.shows('text:已复制')).toBe(false);
+});
+
+test('parseInlineSvg enforces 8KB cap and resolveIconName maps iconify aliases offline', () => {
+  const manggoSvg =
+    '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="1.22" y="5.44" width="3.38" height="13.31" rx="1.69"/><rect x="5.91" y="5.44" width="3.38" height="8.44" rx="1.69"/><circle cx="12" cy="17.06" r="1.73"/><rect x="14.71" y="5.44" width="3.38" height="8.44" rx="1.69"/><rect x="19.4" y="5.44" width="3.38" height="13.31" rx="1.69"/></svg>';
+  const parsedManggo = parseInlineSvg(manggoSvg);
+  expect(parsedManggo).not.toBeNull();
+  expect(parsedManggo!.primitives.length).toBe(5);
+
+  const stranslateSvg =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.25V5.25M1.5 5.25H16.5M13.5 5.25Q12.8 13.5 3.75 18M5.25 9Q6.5 13 14.25 17.5M12 21.75L17.25 11.25L22.5 21.75M12.75 20.25H17.25"/></svg>';
+  const parsedSTranslate = parseInlineSvg(stranslateSvg);
+  expect(parsedSTranslate).not.toBeNull();
+  expect(parsedSTranslate!.primitives.length).toBe(1);
+
+  const oversizedSvg = `<svg viewBox="0 0 24 24"><path d="${'M0 0 '.repeat(Math.ceil(MAX_INLINE_SVG_BYTES / 5))}"/></svg>`;
+  expect(parseInlineSvg(oversizedSvg)).toBeNull();
+
+  expect(resolveIconName('iconify:simple-icons:github')).toBe('github');
+  expect(resolveIconName('iconify:tabler:map-pin')).toBe('mapPin');
+  expect(resolveIconName('iconify:simple-icons:deepl')).toBe('translate');
+
+  expect(customTextCaption('text:译')).toBe('译');
+  expect(customTextCaption('text')).toBeNull();
+});
+
+test('Inline SVG extension icons render in Overview and ExtensionList opens custom icon picker', async () => {
+  const manggoSvg =
+    '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="1.22" y="5.44" width="3.38" height="13.31" rx="1.69"/><rect x="5.91" y="5.44" width="3.38" height="8.44" rx="1.69"/><circle cx="12" cy="17.06" r="1.73"/><rect x="14.71" y="5.44" width="3.38" height="8.44" rx="1.69"/><rect x="19.4" y="5.44" width="3.38" height="13.31" rx="1.69"/></svg>';
+  const stranslateSvg =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.25V5.25M1.5 5.25H16.5M13.5 5.25Q12.8 13.5 3.75 18M5.25 9Q6.5 13 14.25 17.5M12 21.75L17.25 11.25L22.5 21.75M12.75 20.25H17.25"/></svg>';
+  const snapshot = {
+    language: 1,
+    appearance: 0,
+    clickFeedback: 1,
+    material: 'window',
+    accent: 'blue',
+    updatePriority: 'mirror',
+    auto: true,
+    hold: true,
+    fallback: true,
+    delay: 500,
+    offset: 0,
+    hotkey: 'Ctrl+Alt+Q',
+    shortcutEnabled: false,
+    apps: [],
+    sites: [],
+    subscriptions: [],
+    activeRuleCount: 0,
+    extensions: [
+      {
+        id: 'mioclip.copy',
+        name: '复制',
+        separator: false,
+        enabled: true,
+        builtin: true,
+        online: false,
+        error: null,
+        fields: [],
+      },
+      {
+        id: 'com.mioclip.extension.manggo',
+        name: 'Manggo 翻译',
+        separator: false,
+        enabled: true,
+        builtin: false,
+        online: false,
+        version: '1.0.0',
+        error: null,
+        icon: manggoSvg,
+        customIcon: null,
+        defaultIcon: manggoSvg,
+        fields: [],
+      },
+      {
+        id: 'com.mioclip.extension.stranslate',
+        name: 'STranslate 翻译',
+        separator: false,
+        enabled: true,
+        builtin: false,
+        online: true,
+        version: '1.0.0',
+        error: null,
+        icon: stranslateSvg,
+        customIcon: null,
+        defaultIcon: stranslateSvg,
+        fields: [],
+      },
+    ],
+    preview: [
+      { title: 'Manggo 翻译', icon: manggoSvg, separator: false },
+      { title: 'STranslate 翻译', icon: stranslateSvg, separator: false },
+    ],
+    todayStats: { popups: 0, runs: 0, extensions: {} },
+  };
+
+  const app = await open('../App.tsx', {
+    width: 910,
+    height: 620,
+    locale: 'zh-CN',
+    modules: {
+      'mioclip-native': {
+        'Toolbar.snapshot': JSON.stringify(snapshot),
+        'Toolbar.usageStats': '{"range":"today","daysSpan":7,"activeDays":0,"storedDays":0,"popups":0,"runs":0,"triggers":{"sel":0,"hold":0,"key":0},"buckets":[],"extensions":{}}',
+        'Toolbar.change': '',
+        'Toolbar.poll': '',
+        'Toolbar.waitEvent': () => new Promise(() => {}),
+        'Toolbar.trimMemory': () => {},
+        'Toolbar.dismiss': () => {},
+        'Toolbar.syncSubscriptions': () => '{"changed":false}',
+        'Toolbar.takeLaunchArgs': '[]',
+        'Toolbar.prepareUpdateAll': () => JSON.stringify({
+          ticket: 'batch-test',
+          checked: 1,
+          upToDate: 0,
+          updates: [
+            {
+              id: 'com.mioclip.extension.stranslate',
+              name: 'STranslate 翻译',
+              previous: '1.0.0',
+              version: '1.1.0',
+              source: 'https://example.com/STranslate.mioclipextz',
+            },
+          ],
+          failed: [],
+        }),
+        'Toolbar.finishUpdateAll': () => JSON.stringify({ updated: 1, failed: [] }),
+        'Toolbar.uninstallExtension': () => {},
+      },
+    },
+  });
+
+  await app.waitFor('id:toolbar-preview');
+  expect(app.shows('id:toolbar-preview >> label:Manggo 翻译')).toBe(true);
+  expect(app.shows('id:toolbar-preview >> label:STranslate 翻译')).toBe(true);
+
+  await app.press('label:扩展中心');
+  await app.waitFor('text:Manggo 翻译');
+  expect(app.shows('label:内置扩展')).toBe(true);
+  expect(app.shows('label:云端扩展')).toBe(true);
+  expect(app.shows('label:本地扩展')).toBe(true);
+  expect(app.shows('label:检查更新 STranslate 翻译')).toBe(true);
+  expect(app.shows('label:检查更新 Manggo 翻译')).toBe(false);
+  await app.press('label:说明与设置 Manggo 翻译');
+  await app.waitFor('text:com.mioclip.extension.manggo');
+  expect(app.shows('text:自定义图标')).toBe(false);
+  await app.press('label:更换图标 Manggo 翻译');
+  await app.waitFor('text:图标库');
+  expect(app.shows('text:保存')).toBe(true);
+  expect(app.shows('text:取消')).toBe(true);
+  await app.press('text:图标库');
+  await app.waitFor('label:picker-icon-sparkles');
+  await app.press('text:文字');
+  await app.waitFor('label:自定义显示文字');
+  await app.press('text:取消');
+
+  expect(app.shows('label:删除扩展 复制')).toBe(false);
+  expect(app.shows('label:删除扩展 Manggo 翻译')).toBe(true);
+  await app.press('label:删除扩展 Manggo 翻译');
+  await app.waitFor('text:删除「Manggo 翻译」？');
+  expect(app.shows('label:确认删除')).toBe(true);
+  await app.press('text:取消');
+
+  await app.press('label:更新所有云端扩展');
+  await app.waitFor('text:发现 1 个云端扩展更新');
+  expect(app.shows('text:v1.0.0 → v1.1.0')).toBe(true);
+  await app.press('text:取消');
 });

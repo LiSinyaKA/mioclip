@@ -7,7 +7,10 @@ import {ACCENT_PRESETS,applyAccentTheme,type AccentPresetId} from './theme';
 import {t,language} from './i18n';
 import type {Change} from './ExtensionList';
 
-export type Preferences = {language:number;appearance:number;accent:AccentPresetId;material:'window'|'hud'|'none';offset:number;hotkey:string;shortcutEnabled:boolean;silentStart?:boolean};
+export const ClickFeedback = { Off: 0, Capsule: 1 } as const;
+export type ClickFeedbackMode = (typeof ClickFeedback)[keyof typeof ClickFeedback];
+
+export type Preferences = {language:number;appearance:number;clickFeedback?:number;accent:AccentPresetId;material:'window'|'hud'|'none';offset:number;hotkey:string;shortcutEnabled:boolean;silentStart?:boolean};
 const schemes = ['system','dark','light'] as const;
 export function applyAppearance(p:Preferences) {
   language.set(p.language);

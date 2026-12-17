@@ -1,30 +1,94 @@
 import {t,english} from './i18n';
 import {cardSurfaceClass} from './Surface';
 import {createAnimatedValue,PanResponder,reduceMotion,signal, Text, View} from 'nsh';
-import {Input} from 'nsh/base';
-import {Icon} from './Icon';
-import {icons} from './ActionButton';
-import {AppleSegmented, AppleSelect, AppleSwitch, IconButton, Choice, Setting} from './controls';
-import {Toolbar} from 'mioclip-native';
+import { Button, Dialog, Input } from 'nsh/base';
+import { customTextCaption } from './ActionButton';
+import { ButtonTooltip } from './ButtonTooltip';
+import { Icon, resolveIconName } from './Icon';
+import { IconPickerDialog } from './IconPickerDialog';
+import { isInlineSvg, parseInlineSvg, SvgIcon } from './SvgIcon';
+import { AppleSegmented, AppleSelect, AppleSwitch, IconButton, Choice, Setting } from './controls';
+import { Toolbar } from 'mioclip-native';
 
 type Field = {id:string; label:string; hint?:string; kind:'choice'|'text'|'multiline'|'path'|'toggle'|'secret'|'heading'; value?:string; choices?:{label:string;value:string}[]; filters?:string[]};
-export type Extension = {version?:string; online:boolean; id:string; name:string; separator:boolean; enabled:boolean; builtin:boolean; error:string|null; icon?:string|null; description?:string; fields:Field[]};
+export type Extension = {version?:string; online:boolean; id:string; name:string; separator:boolean; enabled:boolean; builtin:boolean; error:string|null; icon?:string|null; customIcon?:string|null; defaultIcon?:string|null; description?:string; fields:Field[]};
 export type Change = (key:string, value:string, enabled:boolean)=>boolean;
 
 export function ExtensionGlyph(props:{entry:Extension; active?:boolean; sizeClass?:string}) {
-  const key = () => (props.entry.icon || (props.entry.id==='mioclip.open-link'?'link':props.entry.id.replace(/^mioclip\./,''))).toLowerCase();
-  const icon = () => icons.get(key());
+  const rawIcon = () => props.entry.icon || (props.entry.id==='mioclip.open-link'?'link':props.entry.id.replace(/^mioclip\./,''));
+  const svg = () => {
+    const raw = rawIcon();
+    return isInlineSvg(raw) && parseInlineSvg(raw) !== null ? raw.trim() : null;
+  };
+  const customCaption = () => customTextCaption(rawIcon());
+  const resolved = () => (customCaption() !== null ? undefined : resolveIconName(rawIcon()));
+  const lower = () => rawIcon().trim().toLowerCase();
+  const size = () => (props.sizeClass ? 14 : 16);
   const tone = () => (props.active ?? props.entry.enabled)?'primary':'muted-foreground';
-  return <>{icon()
-    ? <Icon name={icon()!} size={props.sizeClass ? 14 : 16} strokeWidth={2} tone={tone()}/>
-    : (key()==='upper'||key()==='lower')
-      ? <Text class="text-[12px] text-muted-foreground font-semibold">{key()==='upper'?'AB':'ab'}</Text>
-      : <Icon name={props.entry.separator?'moreHorizontal':'code'} size={props.sizeClass ? 14 : 16} tone={tone()}/>}</>;
+  return <>{svg()
+    ? <SvgIcon svg={svg()!} size={size()} tone={tone()}/>
+    : resolved()
+      ? <Icon name={resolved()!} size={size()} strokeWidth={2} tone={tone()}/>
+      : customCaption()
+        ? <Text class="text-[10.5px] font-semibold text-foreground truncate px-0.5">{customCaption()!}</Text>
+        : (lower()==='upper'||lower()==='lower')
+          ? <Text class="text-[12px] text-muted-foreground font-semibold">{lower()==='upper'?'AB':'ab'}</Text>
+          : (lower()==='text'||lower()==='none')
+            ? <Text class="text-[11px] text-muted-foreground font-semibold">Aa</Text>
+            : <Icon name={props.entry.separator?'moreHorizontal':'code'} size={size()} tone={tone()}/>}</>;
 }
 
-export function ExtensionList(props:{update:(id:string)=>void;items:Extension[]; query:string; change:Change}) {
+function ExtensionSourceBadge(props:{entry:Extension}) {
+  const isBuiltin = props.entry.builtin;
+  const isCloud = !isBuiltin && props.entry.online;
+  const icon = isBuiltin ? 'package' : isCloud ? 'cloud' : 'folder';
+  const tone = isCloud ? 'primary' : 'muted-foreground';
+  const label = isBuiltin ? t('内置') : isCloud ? t('云端') : t('本地');
+  const a11y = isBuiltin ? t('内置扩展') : isCloud ? t('云端扩展') : t('本地扩展');
+  const pillClass = isCloud
+    ? 'bg-primary/10'
+    : isBuiltin
+      ? 'bg-black/[0.045] dark:bg-white/[0.075]'
+      : 'bg-black/[0.055] dark:bg-white/[0.09]';
+  const textClass = isCloud ? 'text-primary' : 'text-muted-foreground';
+  return (
+    <View accessible accessibilityLabel={a11y} class={`flex-row items-center gap-1 px-1.5 h-[18px] rounded-full shrink-0 ${pillClass}`}>
+      <Icon name={icon} size={10.5} strokeWidth={2.1} tone={tone}/>
+      <Text class={`text-[10.5px] font-medium ${textClass}`}>{label}</Text>
+    </View>
+  );
+}
+
+export function ExtensionList(props:{update:(id:string)=>void;items:Extension[]; query:string; change:Change; onRemoved?:()=>void}) {
   const expanded = signal('');
   const patch = signal<Record<string,string>>({});
+  const iconPickerId = signal<string|null>(null);
+  const iconPickerEntry = () => props.items.find(e => e.id === iconPickerId()) ?? null;
+  const deleteTarget = signal<Extension|null>(null);
+  const deleting = signal(false);
+  const deleteError = signal('');
+  function formatDeleteError(err:unknown) {
+    const raw = String(err).replace(/^Error:\s*/,'');
+    const parts = raw.split(' / ');
+    return parts.length === 2 ? parts[english() ? 1 : 0] : raw;
+  }
+  async function confirmDelete() {
+    const target = deleteTarget();
+    if (!target || deleting()) return;
+    deleting.set(true);
+    deleteError.set('');
+    try {
+      await Toolbar.uninstallExtension(target.id);
+      if (expanded() === target.id) expanded.set('');
+      deleteTarget.set(null);
+      if (props.onRemoved) props.onRemoved();
+      else props.change('refresh', '', true);
+    } catch (err) {
+      deleteError.set(formatDeleteError(err));
+    } finally {
+      deleting.set(false);
+    }
+  }
   function toggle(id:string) {
     if (expanded() !== id && Object.keys(patch()).length) return;
     expanded.set(expanded() === id ? '' : id);
@@ -88,19 +152,40 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
       {index>0 && <View class="h-px ml-[46px] bg-border"/>}
       <View class="flex-row min-h-[54px] items-center px-1 py-2 gap-1">
         {!props.query.trim() && moveHandle(entry,index)}
-        <View class="w-[30px] h-[30px] rounded-[8px] items-center justify-center mr-2 bg-black/[0.045] dark:bg-white/[0.09]">
-          <ExtensionGlyph entry={entry}/>
-        </View>
+        {entry.separator || entry.error ? (
+          <View class="w-[30px] h-[30px] rounded-[8px] items-center justify-center mr-2 bg-black/[0.045] dark:bg-white/[0.09]">
+            <ExtensionGlyph entry={entry}/>
+          </View>
+        ) : (
+          <Button
+            accessibilityLabel={`${t('自定义图标')} ${t(entry.name)}`}
+            tooltip={<ButtonTooltip label={t('自定义图标')}/>}
+            onPress={() => iconPickerId.set(entry.id)}
+            class="w-[30px] h-[30px] rounded-[8px] items-center justify-center mr-2 bg-black/[0.045] dark:bg-white/[0.09] border border-black/[0.06] dark:border-white/[0.09] hover:border-primary/45 hover:bg-primary/[0.08] active:opacity-75"
+          >
+            <ExtensionGlyph entry={entry}/>
+          </Button>
+        )}
         <View class="flex-1 min-w-0 gap-0.5">
-          <Text class="text-[13px] font-semibold text-foreground truncate">{entry.separator?t('分隔线'):t(entry.name)}</Text>
-          {!entry.builtin && !entry.separator && <Text class="text-[11px] text-muted-foreground">{entry.version || (english()?"Unknown version":"版本未知")}</Text>}
-          {!entry.separator && <Text class={`text-[11.5px] truncate ${entry.error?'text-destructive':'text-muted-foreground'}`}>{entry.error || (entry.builtin?t('内置动作'):entry.id)}</Text>}
+          <View class="flex-row items-center gap-1.5 min-w-0">
+            <Text class="text-[13px] font-semibold text-foreground truncate">{entry.separator?t('分隔线'):t(entry.name)}</Text>
+            {!entry.separator && <ExtensionSourceBadge entry={entry}/>}
+          </View>
+          {!entry.separator && <Text class={`text-[11.5px] truncate ${entry.error?'text-destructive':'text-muted-foreground'}`}>{entry.error || (entry.builtin ? t('内置动作') : `${entry.version ? `v${entry.version.replace(/^v/i, '')} · ` : ''}${entry.id}`)}</Text>}
         </View>
-        {entry.separator ? <IconButton label={t('移除')} danger icon="trash" onPress={()=>props.change('separator',entry.id,false)}/> : !entry.error && <View class="flex-row gap-3 items-center">
-          {entry.online && <IconButton icon="rotateCcw" label={`${english()?'Check for updates':'检查更新'} ${entry.name}`} onPress={()=>props.update(entry.id)}/>}
-          <IconButton label={`${expanded()===entry.id?t('收起'):t('说明与设置')} ${t(entry.name)}`} icon={entry.fields.length?'sliders':'info'} active={expanded()===entry.id} onPress={()=>toggle(entry.id)}/>
-          <AppleSwitch accessibilityLabel={t(entry.name)} checked={entry.enabled} onChange={v=>props.change('extension',entry.id,v)}/>
-        </View>}
+        {entry.separator ? (
+          <IconButton label={t('移除')} danger icon="trash" onPress={()=>props.change('separator',entry.id,false)}/>
+        ) : entry.error ? (
+          !entry.builtin && <IconButton danger icon="trash" label={`${t('删除扩展')} ${t(entry.name)}`} onPress={()=>{deleteError.set('');deleteTarget.set(entry);}}/>
+        ) : (
+          <View class="flex-row gap-2 items-center">
+            {entry.online && <IconButton icon="download" label={`${english()?'Check for updates':'检查更新'} ${entry.name}`} onPress={()=>props.update(entry.id)}/>}
+            <IconButton icon="palette" label={`${t('更换图标')} ${t(entry.name)}`} onPress={()=>iconPickerId.set(entry.id)}/>
+            <IconButton label={`${expanded()===entry.id?t('收起'):t('说明与设置')} ${t(entry.name)}`} icon={entry.fields.length?'sliders':'info'} active={expanded()===entry.id} onPress={()=>toggle(entry.id)}/>
+            {!entry.builtin && <IconButton danger icon="trash" label={`${t('删除扩展')} ${t(entry.name)}`} onPress={()=>{deleteError.set('');deleteTarget.set(entry);}}/>}
+            <AppleSwitch accessibilityLabel={t(entry.name)} checked={entry.enabled} onChange={v=>props.change('extension',entry.id,v)}/>
+          </View>
+        )}
       </View>
       {expanded()===entry.id && <View class="ml-[46px] pr-3 pb-4 gap-3">
         <Text class="text-[13px] text-muted-foreground">{t(entry.description || entry.id)}</Text>
@@ -124,5 +209,57 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
         </View>}
       </View>}
     </View>)}
+    <IconPickerDialog
+      entry={iconPickerEntry()}
+      onClose={() => iconPickerId.set(null)}
+      onApply={(id, value) => {
+        props.change('icon', JSON.stringify([id, value]), true);
+      }}
+    />
+    <Dialog
+      open={!!deleteTarget()}
+      onOpenChange={(e) => {
+        if (!e.open && !deleting()) deleteTarget.set(null);
+      }}
+      class="w-full h-full items-center justify-center pointer-events-none"
+      backdropClass="bg-black/35"
+    >
+      {deleteTarget() && (() => {
+        const target = deleteTarget()!;
+        return (
+          <View class="pointer-events-auto w-[400px] max-w-[92%] p-5 gap-3.5 rounded-[16px] border border-black/[0.10] dark:border-white/[0.14] bg-popover shadow-[0_24px_60px_rgba(0,0,0,0.22)] dark:shadow-[0_24px_60px_rgba(0,0,0,0.58)]">
+            <View class="gap-1">
+              <Text class="text-[15px] font-semibold text-foreground">
+                {english() ? `Delete "${t(target.name)}"?` : `删除「${t(target.name)}」？`}
+              </Text>
+              <Text class="text-[11.5px] font-mono text-muted-foreground truncate">{target.id}</Text>
+            </View>
+            <Text class="text-[13px] text-muted-foreground">
+              {t('将移除该扩展的本地文件及全部个人配置，此操作无法撤销。')}
+            </Text>
+            {!!deleteError() && (
+              <Text class="text-[12px] text-destructive">{deleteError()}</Text>
+            )}
+            <View class="flex-row justify-end gap-2">
+              <Choice
+                label={t('取消')}
+                selected={false}
+                onPress={() => { if (!deleting()) deleteTarget.set(null); }}
+              />
+              <Button
+                accessibilityLabel={t('确认删除')}
+                disabled={deleting()}
+                onPress={() => void confirmDelete()}
+                class="h-[30px] px-3 rounded-[8px] items-center justify-center bg-[#FF3B30] dark:bg-[#FF453A] hover:opacity-90 active:opacity-80 disabled:opacity-45"
+              >
+                <Text class="text-[12.5px] font-semibold text-white">
+                  {deleting() ? t('正在删除…') : t('确认删除')}
+                </Text>
+              </Button>
+            </View>
+          </View>
+        );
+      })()}
+    </Dialog>
   </View>;
 }

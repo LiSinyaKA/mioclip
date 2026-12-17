@@ -31,10 +31,7 @@ export function Sidebar(props: {
     if (current===previous) return;
     previous=current;
     if (reduceMotion()) pill.set(current*39);
-    else {
-      void pill.spring(current*39, {stiffness:340,damping:26,mass:0.85});
-      animate(current);
-    }
+    else void pill.spring(current*39, {stiffness:340,damping:26,mass:0.85});
   });
   const active = () => props.auto || props.hold;
   const statusLabel = () => props.auto ? t('正在监听划词') : props.hold ? t('仅长按粘贴') : t('自动划词已暂停');
@@ -56,7 +53,7 @@ export function Sidebar(props: {
           <View class="w-[3px] h-[16px] rounded-full ml-1 bg-primary"/>
         </View>
         {pages.map((label,index)=><View role="tab" accessible accessibilityLabel={t(label)} onPress={()=>{if(props.tab===index) animate(index); props.onSelect(index);}} class={`h-[35px] px-3 rounded-[9px] flex-row items-center justify-between transition-all duration-150 active:scale-[0.985] motion-reduce:active:scale-100 motion-reduce:transition-none ${props.tab===index?'':'hover:bg-black/[0.045] dark:hover:bg-white/[0.065]'}`}>
-          <View class="flex-row items-center gap-2.5"><NavIcon name={icons[index]} trigger={triggers[index]} color={token(props.tab===index?'primary':'muted-foreground')}/><Text class={`text-[13px] text-foreground ${props.tab===index?'font-semibold':'font-medium'}`}>{t(label)}</Text></View>
+          <View class="flex-row items-center gap-2.5"><NavIcon name={icons[index]} active={props.tab===index} replay={triggers[index]} color={token(props.tab===index?'primary':'muted-foreground')}/><Text class={`text-[13px] text-foreground ${props.tab===index?'font-semibold':'font-medium'}`}>{t(label)}</Text></View>
           {index===5 && props.hasUpdate && <View testID="update-dot" accessible accessibilityLabel={t("发现新版本")} class="w-2 h-2 rounded-full bg-destructive"/>}
           {(index===1||index===2)&&<View class="px-1.5 py-0.5 rounded-full bg-black/[0.07] dark:bg-white/[0.13]"><Text class="text-[10.5px] font-semibold text-foreground">{props.counts[index]}</Text></View>}
         </View>)}

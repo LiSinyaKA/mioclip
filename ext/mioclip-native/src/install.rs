@@ -37,15 +37,29 @@ fn ticket(temp: &TempDir) -> String {
 fn parse(v: &str) -> Option<Version> {
     Version::parse(v.trim().trim_start_matches('v')).ok()
 }
-fn compare(old: Option<&str>, new: Option<&str>) -> Result<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VersionCompare {
+    Upgrade,
+    Same,
+    Older,
+}
+fn check_version(old: Option<&str>, new: Option<&str>) -> VersionCompare {
     if let (Some(a), Some(b)) = (old.and_then(parse), new.and_then(parse)) {
         match b.cmp_precedence(&a) {
-            std::cmp::Ordering::Less => anyhow::bail!("目标版本低于已安装版本 / Older version"),
-            std::cmp::Ordering::Equal => anyhow::bail!("已是当前版本 / Already installed"),
-            _ => {}
+            std::cmp::Ordering::Less => VersionCompare::Older,
+            std::cmp::Ordering::Equal => VersionCompare::Same,
+            std::cmp::Ordering::Greater => VersionCompare::Upgrade,
         }
+    } else {
+        VersionCompare::Upgrade
     }
-    Ok(())
+}
+fn compare(old: Option<&str>, new: Option<&str>) -> Result<()> {
+    match check_version(old, new) {
+        VersionCompare::Older => anyhow::bail!("目标版本低于已安装版本 / Older version"),
+        VersionCompare::Same => anyhow::bail!("已是当前版本 / Already installed"),
+        VersionCompare::Upgrade => Ok(()),
+    }
 }
 fn download(source: &str) -> Result<Vec<u8>> {
     let u = Url::parse(source)?;
@@ -59,7 +73,19 @@ fn download(source: &str) -> Result<Vec<u8>> {
     let mut response = mioclip_exec::http::agent(Duration::from_secs(30), true)
         .get(u.as_str())
         .call()
-        .map_err(|_| anyhow::anyhow!("下载失败，请检查链接 / Download failed"))?;
+        .map_err(|err| {
+            let detail = err.to_string();
+            if let Some(code) = detail
+                .strip_prefix("http status: ")
+                .and_then(|s| s.split_whitespace().next())
+            {
+                anyhow::anyhow!(
+                    "下载失败 (HTTP {code})，请检查链接 / Download failed (HTTP {code})"
+                )
+            } else {
+                anyhow::anyhow!("下载失败，请检查链接 / Download failed")
+            }
+        })?;
     Ok(response
         .body_mut()
         .with_config()
@@ -248,6 +274,291 @@ pub fn finish(key: &str, confirm: bool) -> Result<()> {
     Ok(())
 }
 
+struct PendingBatchItem {
+    temp: TempDir,
+    target: PathBuf,
+    id: String,
+    name: String,
+    source: String,
+    old: Option<String>,
+    version: Option<String>,
+}
+
+struct PendingBatch {
+    ticket: String,
+    items: Vec<PendingBatchItem>,
+}
+
+static PENDING_BATCH: Mutex<Option<PendingBatch>> = Mutex::new(None);
+
+enum BatchCheckOutcome {
+    UpToDate,
+    Update(PendingBatchItem),
+    Failed {
+        id: String,
+        name: String,
+        error: String,
+    },
+}
+
+pub fn prepare_update_all() -> Result<String> {
+    let targets: Vec<(String, String, PathBuf, Option<String>, String)> = {
+        let model = MODEL.lock().unwrap();
+        model
+            .entries
+            .iter()
+            .filter_map(|e| {
+                if is_builtin(e) || is_separator(e) {
+                    return None;
+                }
+                let id = entry_id(e);
+                let source = model.prefs.extension_sources.get(&id)?.clone();
+                let old = e.extension.as_ref().and_then(|x| x.version.clone());
+                Some((id, e.name.clone(), e.path.clone(), old, source))
+            })
+            .collect()
+    };
+
+    let checked = targets.len();
+    if checked == 0 {
+        *PENDING_BATCH.lock().unwrap() = None;
+        return Ok(json!({
+            "ticket": "",
+            "checked": 0,
+            "upToDate": 0,
+            "updates": [],
+            "failed": []
+        })
+        .to_string());
+    }
+
+    let root = settings::extensions_dir().context("Missing extension directory")?;
+    fs::create_dir_all(&root)?;
+
+    let outcomes: Vec<BatchCheckOutcome> = std::thread::scope(|scope| {
+        let handles: Vec<_> = targets
+            .into_iter()
+            .map(|(id, name, target, old, source)| {
+                let root = &root;
+                scope.spawn(move || {
+                    let res: Result<Option<PendingBatchItem>> = (|| {
+                        ensure!(
+                            target.parent() == Some(root.as_path()),
+                            "无效的扩展路径 / Invalid extension path"
+                        );
+                        let bytes = download(&source)?;
+                        let (temp, entry) = stage(&bytes, root)?;
+                        let staged_id = entry_id(&entry);
+                        ensure!(staged_id == id, "扩展身份不匹配 / Extension ID mismatch");
+                        let version = entry.extension.as_ref().and_then(|x| x.version.clone());
+                        match check_version(old.as_deref(), version.as_deref()) {
+                            VersionCompare::Same | VersionCompare::Older => Ok(None),
+                            VersionCompare::Upgrade => Ok(Some(PendingBatchItem {
+                                temp,
+                                target,
+                                id: id.clone(),
+                                name: entry.name.clone(),
+                                source,
+                                old,
+                                version,
+                            })),
+                        }
+                    })();
+                    match res {
+                        Ok(Some(item)) => BatchCheckOutcome::Update(item),
+                        Ok(None) => BatchCheckOutcome::UpToDate,
+                        Err(e) => BatchCheckOutcome::Failed {
+                            id,
+                            name,
+                            error: format!("{e:#}"),
+                        },
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| match h.join() {
+                Ok(outcome) => outcome,
+                Err(_) => BatchCheckOutcome::Failed {
+                    id: String::new(),
+                    name: String::new(),
+                    error: "检查更新线程异常 / Update worker panicked".into(),
+                },
+            })
+            .collect()
+    });
+
+    let mut up_to_date: usize = 0;
+    let mut items = Vec::new();
+    let mut failed = Vec::new();
+    for outcome in outcomes {
+        match outcome {
+            BatchCheckOutcome::UpToDate => up_to_date += 1,
+            BatchCheckOutcome::Update(item) => items.push(item),
+            BatchCheckOutcome::Failed { id, name, error } => {
+                failed.push(json!({ "id": id, "name": name, "error": error }));
+            }
+        }
+    }
+
+    let updates_json: Vec<_> = items
+        .iter()
+        .map(|item| {
+            json!({
+                "id": item.id,
+                "name": item.name,
+                "previous": item.old,
+                "version": item.version,
+                "source": item.source,
+            })
+        })
+        .collect();
+
+    let ticket = if items.is_empty() {
+        *PENDING_BATCH.lock().unwrap() = None;
+        String::new()
+    } else {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let t = format!("batch-{stamp}");
+        *PENDING_BATCH.lock().unwrap() = Some(PendingBatch {
+            ticket: t.clone(),
+            items,
+        });
+        t
+    };
+
+    Ok(json!({
+        "ticket": ticket,
+        "checked": checked,
+        "upToDate": up_to_date,
+        "updates": updates_json,
+        "failed": failed
+    })
+    .to_string())
+}
+
+pub fn finish_update_all(ticket: &str, confirm: bool) -> Result<String> {
+    let mut pending = PENDING_BATCH.lock().unwrap();
+    ensure!(
+        pending.as_ref().is_some_and(|p| p.ticket == ticket),
+        "更新请求已失效 / Expired request"
+    );
+    let PendingBatch { items, .. } = pending.take().unwrap();
+    drop(pending);
+    if !confirm {
+        return Ok(json!({ "updated": 0, "failed": [] }).to_string());
+    }
+
+    let mut model = MODEL.lock().unwrap();
+    let mut updated: usize = 0;
+    let mut failed = Vec::new();
+
+    for item in items {
+        let PendingBatchItem {
+            temp,
+            target,
+            id,
+            name,
+            source,
+            old,
+            ..
+        } = item;
+        let backup = temp.path().join("previous");
+        let new_dir = temp.path().join("incoming.mioclipext");
+
+        let step = (|| -> Result<()> {
+            if target.exists() {
+                let current = registry::load_entry(target.clone());
+                ensure!(
+                    entry_id(&current) == id
+                        && current.extension.as_ref().and_then(|x| x.version.clone()) == old,
+                    "Extension changed during confirmation"
+                );
+                fs::rename(&target, &backup)?;
+            }
+            if let Err(err) = fs::rename(&new_dir, &target) {
+                if backup.exists() && !target.exists() {
+                    let _ = fs::rename(&backup, &target);
+                }
+                return Err(err.into());
+            }
+            model.prefs.extension_sources.insert(id.clone(), source);
+            Ok(())
+        })();
+
+        match step {
+            Ok(()) => updated += 1,
+            Err(e) => failed.push(json!({
+                "id": id,
+                "name": name,
+                "error": format!("{e:#}")
+            })),
+        }
+    }
+
+    if updated > 0 {
+        model
+            .change("refresh", "", true)
+            .map_err(anyhow::Error::msg)?;
+    }
+
+    Ok(json!({ "updated": updated, "failed": failed }).to_string())
+}
+
+fn remove_extension_path(root: &Path, target: &Path) -> Result<()> {
+    ensure!(
+        target.parent() == Some(root),
+        "无效的扩展路径 / Invalid extension path"
+    );
+    if target.exists() {
+        let canon_root = fs::canonicalize(root)?;
+        let canon_target = fs::canonicalize(target)?;
+        ensure!(
+            canon_target != canon_root && canon_target.parent() == Some(canon_root.as_path()),
+            "拒绝删除扩展目录以外的路径 / Refusing to remove path outside extensions directory"
+        );
+        if canon_target.is_dir() {
+            fs::remove_dir_all(&canon_target)?;
+        } else {
+            fs::remove_file(&canon_target)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn uninstall(id: &str) -> Result<()> {
+    ensure!(!id.trim().is_empty(), "Invalid ID");
+    let mut model = MODEL.lock().unwrap();
+    let entry = model
+        .entries
+        .iter()
+        .find(|e| entry_id(e) == id)
+        .context("找不到扩展 / Extension not found")?
+        .clone();
+    ensure!(
+        !is_builtin(&entry),
+        "不能删除内置扩展 / Cannot remove built-in extension"
+    );
+    ensure!(!is_separator(&entry), "无效的扩展 / Invalid extension");
+    let root = settings::extensions_dir().context("Missing extension directory")?;
+    remove_extension_path(&root, &entry.path)?;
+
+    let before = model.prefs.clone();
+    model.prefs.remove_extension(id);
+    if let Err(err) = model
+        .change("refresh", "", true)
+        .map_err(anyhow::Error::msg)
+    {
+        model.prefs = before;
+        return Err(err);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,5 +577,24 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
         assert!(download("http://example.org/file.zip").is_err());
         assert!(download("file:///C:/example.zip").is_err());
+    }
+    #[test]
+    fn remove_extension_path_deletes_child_and_rejects_escape() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("extensions");
+        let outside = base.path().join("outside");
+        let child = root.join("demo.mioclipext");
+        fs::create_dir_all(&child).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(child.join("Config.yaml"), "name: Demo").unwrap();
+        fs::write(outside.join("keep.txt"), "safe").unwrap();
+
+        assert!(remove_extension_path(&root, &root).is_err());
+        assert!(remove_extension_path(&root, &outside).is_err());
+        assert!(outside.exists());
+
+        remove_extension_path(&root, &child).unwrap();
+        assert!(!child.exists());
+        assert!(outside.exists());
     }
 }

@@ -3,14 +3,19 @@ import { Canvas, Path2D, createAnimatedValue, effect, reduceMotion } from 'nsh';
 // MioBox's needle, layer spread and gear motion, plus MioClip-specific glyphs.
 const gear = new Path2D("M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z");
 type Glyph = 'gauge' | 'layers' | 'filter' | 'chart' | 'settings' | 'info';
-export function NavIcon(props: {name: Glyph; trigger:()=>number; color:string}) {
+export function NavIcon(props: {name: Glyph; active: boolean; replay:()=>number; color:string}) {
   const motion = createAnimatedValue(0);
-  let last = 0;
+  let wasActive = props.active;
+  let lastReplay = 0;
   effect(() => {
-    const tick = props.trigger();
-    if (reduceMotion()) { last=tick; motion.set(0); return; }
-    if (tick===last) return;
-    last=tick;
+    const active = props.active;
+    const tick = props.replay();
+    const becameActive = !wasActive && active;
+    const replayed = tick !== lastReplay;
+    wasActive = active;
+    lastReplay = tick;
+    if (reduceMotion()) { motion.set(0); return; }
+    if (!becameActive && !replayed) return;
     motion.set(0);
     if (props.name==='gauge') {
       void motion.keyframes([0,{offset:.32,value:-1.55},{offset:.72,value:.48},{offset:.88,value:-.14},0],{duration:520});

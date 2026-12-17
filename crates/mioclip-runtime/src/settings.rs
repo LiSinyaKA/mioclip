@@ -18,6 +18,32 @@ use serde_json::{Map, Value, json};
 /// Bumped when a change needs migrating rather than merely defaulting.
 pub const CURRENT_VERSION: u64 = 1;
 
+/// Visual feedback mode shown after clicking an action button on the floating toolbar.
+/// Serialized as an integer in `settings.json` for forward extensibility:
+/// `0` = Off (close immediately without confirmation feedback),
+/// `1` = Confirmation Capsule (default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum ClickFeedback {
+    Off = 0,
+    #[default]
+    Capsule = 1,
+}
+
+impl ClickFeedback {
+    pub fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Off),
+            1 => Some(Self::Capsule),
+            _ => None,
+        }
+    }
+
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// Whether selecting text pops the bar by itself. Off means passive mode:
@@ -64,6 +90,8 @@ pub struct Settings {
     pub theme: u8,
     /// UI Language: 0 = System, 1 = Zh, 2 = En.
     pub language: u8,
+    /// Toolbar click feedback mode: 0 = Off, 1 = Confirmation Capsule (default).
+    pub click_feedback: ClickFeedback,
     /// Every key we did not recognise, preserved as-is.
     pub extra: Map<String, Value>,
 }
@@ -100,6 +128,7 @@ impl Default for Settings {
             excluded_urls: Vec::new(),
             theme: 0,
             language: 0,
+            click_feedback: ClickFeedback::default(),
             extra: Map::new(),
         }
     }
@@ -124,6 +153,7 @@ const KNOWN: &[&str] = &[
     "excluded urls",
     "theme",
     "language",
+    "click feedback",
 ];
 
 /// How far the bar may be pushed from the selection, either way.
@@ -358,6 +388,25 @@ impl Settings {
             )),
         }
 
+        match map.get("click feedback") {
+            None => {}
+            Some(Value::Number(n)) => match n
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .and_then(ClickFeedback::from_u8)
+            {
+                Some(mode) => settings.click_feedback = mode,
+                None => warnings.push(format!(
+                    "\"click feedback\" should be 0 (Off) or 1 (Capsule), found {n}; using {}",
+                    settings.click_feedback.as_u8()
+                )),
+            },
+            Some(other) => warnings.push(format!(
+                "\"click feedback\" should be an integer, found {other}; using {}",
+                settings.click_feedback.as_u8()
+            )),
+        }
+
         settings.extra = map
             .iter()
             .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
@@ -386,6 +435,7 @@ impl Settings {
             "excluded urls": self.excluded_urls,
             "theme": self.theme,
             "language": self.language,
+            "click feedback": self.click_feedback.as_u8(),
         }) {
             Value::Object(map) => map,
             _ => unreachable!("json! of an object literal"),
@@ -412,6 +462,7 @@ impl Settings {
                 | "extension icons"
                 | "theme"
                 | "language"
+                | "click feedback"
                 | "accent"
                 | "window material"
         )
@@ -764,6 +815,7 @@ mod tests {
             excluded_urls: vec!["figma.com".into(), "*.notion.site".into()],
             theme: 1,
             language: 1,
+            click_feedback: ClickFeedback::Off,
             extra: Map::new(),
         };
         original.extra.insert("scratch".into(), json!(7));
@@ -815,5 +867,32 @@ mod tests {
         assert!(!settings.extension_options.contains_key(id));
         assert!(!settings.extension_sources.contains_key(id));
         assert!(!settings.extension_icons.contains_key(id));
+    }
+
+    #[test]
+    fn click_feedback_serializes_as_integer_enum_and_validates() {
+        let def = Settings::default();
+        assert_eq!(def.click_feedback, ClickFeedback::Capsule);
+        assert_eq!(def.click_feedback.as_u8(), 1);
+        assert_eq!(def.to_value()["click feedback"], json!(1));
+        assert_eq!(def.sync_value()["click feedback"], json!(1));
+
+        let (off, off_warnings) = Settings::from_value(&json!({ "click feedback": 0 }));
+        assert_eq!(off.click_feedback, ClickFeedback::Off);
+        assert!(off_warnings.is_empty());
+        assert_eq!(off.to_value()["click feedback"], json!(0));
+
+        let (capsule, cap_warnings) = Settings::from_value(&json!({ "click feedback": 1 }));
+        assert_eq!(capsule.click_feedback, ClickFeedback::Capsule);
+        assert!(cap_warnings.is_empty());
+
+        let (bad_num, bad_num_warnings) = Settings::from_value(&json!({ "click feedback": 99 }));
+        assert_eq!(bad_num.click_feedback, ClickFeedback::Capsule);
+        assert_eq!(bad_num_warnings.len(), 1);
+
+        let (bad_type, bad_type_warnings) =
+            Settings::from_value(&json!({ "click feedback": "capsule" }));
+        assert_eq!(bad_type.click_feedback, ClickFeedback::Capsule);
+        assert_eq!(bad_type_warnings.len(), 1);
     }
 }

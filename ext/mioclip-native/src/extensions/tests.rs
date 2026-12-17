@@ -71,3 +71,42 @@ fn secret_is_not_exposed_or_overwritten() {
     );
     assert!(prefs.to_value().to_string().contains("hidden-token"));
 }
+
+#[test]
+fn custom_icon_validates_svg_size_and_round_trips() {
+    let entries = catalog::builtin_entries();
+    let mut prefs = Settings::default();
+    let id = "mioclip.copy";
+
+    set_icon(&entries, &mut prefs, &json!([id, "sparkles"]).to_string()).unwrap();
+    let entry = entries.iter().find(|e| entry_id(e) == id).unwrap();
+    let desc = describe(entry, &prefs);
+    assert_eq!(desc["icon"], "sparkles");
+    assert_eq!(desc["customIcon"], "sparkles");
+
+    let valid_svg = r#"<svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>"#;
+    set_icon(&entries, &mut prefs, &json!([id, valid_svg]).to_string()).unwrap();
+    assert_eq!(describe(entry, &prefs)["icon"], valid_svg);
+
+    let bad_svg = "<svg viewBox=\"0 0 24 24\"><path d=\"M0 0\"/>";
+    assert!(set_icon(&entries, &mut prefs, &json!([id, bad_svg]).to_string()).is_err());
+
+    let oversized_svg = format!(
+        "<svg viewBox=\"0 0 24 24\"><path d=\"{}\"/></svg>",
+        "M0 0 ".repeat(2000)
+    );
+    assert!(oversized_svg.len() > MAX_CUSTOM_ICON_BYTES);
+    assert!(
+        set_icon(
+            &entries,
+            &mut prefs,
+            &json!([id, oversized_svg]).to_string()
+        )
+        .is_err()
+    );
+
+    set_icon(&entries, &mut prefs, &json!([id, ""]).to_string()).unwrap();
+    let reset_desc = describe(entry, &prefs);
+    assert!(reset_desc["customIcon"].is_null());
+    assert_eq!(reset_desc["icon"], reset_desc["defaultIcon"]);
+}

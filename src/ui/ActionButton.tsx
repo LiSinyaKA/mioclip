@@ -1,15 +1,31 @@
 import { cleanup, createMotion, reduceMotion, signal, Text, View, type ViewStyle } from 'nsh';
 import { Button } from 'nsh/base';
 import { ButtonTooltip } from './ButtonTooltip';
-import { Icon, type IconName } from './Icon';
+import { Icon, resolveIconName, type IconName } from './Icon';
+import { isInlineSvg, parseInlineSvg, SvgIcon } from './SvgIcon';
 import { english } from './i18n';
 
 export type Action = {title: string; icon: string | null; separator: boolean};
 export type BarPlace = 'above' | 'below';
 export type ActionBarPayload = {x: number; y: number; rev: number; place?: BarPlace; labels: Action[]};
 export const icons = new Map<string, IconName>(Object.entries({copy:'copy',paste:'paste',search:'search',link:'link',mail:'mail',translate:'translate',st:'translate',scissors:'scissors',cut:'scissors',code:'code',terminal:'terminal',calculator:'calculator'}));
-const iconFor = (action: Action) => icons.get(action.icon?.toLowerCase() ?? '');
-const caption = (a: Action) => a.icon === 'upper' ? 'AB' : a.icon === 'lower' ? 'ab' : a.title;
+export function customTextCaption(raw?: string | null): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed || !trimmed.toLowerCase().startsWith('text:')) return null;
+  const label = trimmed.slice(5).trim().slice(0, 16);
+  return label || null;
+}
+const isTextForced = (raw?: string | null) => {
+  const lower = raw?.trim().toLowerCase();
+  return lower === 'text' || lower === 'none' || customTextCaption(raw) !== null;
+};
+const validInlineSvg = (raw?: string | null) =>
+  raw && isInlineSvg(raw) && parseInlineSvg(raw) !== null ? raw.trim() : null;
+const iconFor = (action: Action) =>
+  isTextForced(action.icon) ? undefined : resolveIconName(action.icon);
+const hasVectorIcon = (action: Action) =>
+  validInlineSvg(action.icon) !== null || iconFor(action) !== undefined;
+const caption = (a: Action) => customTextCaption(a.icon) ?? (a.icon === 'upper' ? 'AB' : a.icon === 'lower' ? 'ab' : a.title);
 export const BAR_HEIGHT = 43;
 export const BAR_PAD_X = 16;
 export const BAR_PAD_TOP = 12;
@@ -51,12 +67,12 @@ export function ConfirmationPill(props: { label: string; style?: ViewStyle }) {
   );
 }
 function width(a: Action) {
-  return iconFor(a) ? 35 : Math.min(132, Math.round(19 + Array.from(caption(a)).reduce((w,c)=>w+(c.charCodeAt(0)>127 ? 13.5 : 7.8),0)));
+  return hasVectorIcon(a) ? 35 : Math.min(132, Math.round(19 + Array.from(caption(a)).reduce((w,c)=>w+(c.charCodeAt(0)>127 ? 13.5 : 7.8),0)));
 }
 export function barWidth(items: Action[]) {
   return items.reduce((w,a)=>w+width(a)+(a.separator?9:0), 10);
 }
-export function ActionButton(props: {action:Action; onPress:()=>void}) {
+export function ActionButton(props: {action:Action; onPress:()=>void; showConfirm?:boolean}) {
   const pressMotion = createMotion({ initial: { scaleX: 1, scaleY: 1 } });
   const confirmed = signal(false);
   let confirmTimer: ReturnType<typeof setTimeout> | undefined;
@@ -93,22 +109,25 @@ export function ActionButton(props: {action:Action; onPress:()=>void}) {
 
   const handlePress = () => {
     pressing = false;
-    confirmed.set(true);
-    if (confirmTimer !== undefined) clearTimeout(confirmTimer);
-    confirmTimer = setTimeout(() => {
-      confirmTimer = undefined;
-      confirmed.set(false);
-    }, 240);
-    if (!reduceMotion()) {
-      void pressMotion.play({
-        keyframes: [
-          { scaleX: 0.88, scaleY: 0.88 },
-          { scaleX: 1.05, scaleY: 1.05 },
-          { scaleX: 1, scaleY: 1 },
-        ],
-        duration: 140,
-        easing: 'easeOut',
-      });
+    const showConfirm = props.showConfirm !== false;
+    if (showConfirm) {
+      confirmed.set(true);
+      if (confirmTimer !== undefined) clearTimeout(confirmTimer);
+      confirmTimer = setTimeout(() => {
+        confirmTimer = undefined;
+        confirmed.set(false);
+      }, 240);
+      if (!reduceMotion()) {
+        void pressMotion.play({
+          keyframes: [
+            { scaleX: 0.88, scaleY: 0.88 },
+            { scaleX: 1.05, scaleY: 1.05 },
+            { scaleX: 1, scaleY: 1 },
+          ],
+          duration: 140,
+          easing: 'easeOut',
+        });
+      }
     }
     props.onPress();
   };
@@ -120,16 +139,18 @@ export function ActionButton(props: {action:Action; onPress:()=>void}) {
       style={{width:width(props.action)}}
       class="items-center justify-center h-[35px] rounded-[8px] hover:bg-black/[0.07] dark:hover:bg-white/[0.12] active:bg-black/[0.13] dark:active:bg-white/[0.18] selected:bg-primary focus-visible:border focus-visible:border-primary">
       <View class="flex-1 items-center justify-center" style={pressMotion.style}>
-        {iconFor(props.action)
+        {hasVectorIcon(props.action)
           ? (confirmed()
               ? <Icon name="check" size={17} strokeWidth={2.5} tone="primary-foreground"/>
-              : <Icon name={iconFor(props.action)!} size={17.5} strokeWidth={2} tone="popover-foreground"/>)
+              : validInlineSvg(props.action.icon)
+                ? <SvgIcon svg={validInlineSvg(props.action.icon)!} size={17.5} tone="popover-foreground"/>
+                : <Icon name={iconFor(props.action)!} size={17.5} strokeWidth={2} tone="popover-foreground"/>)
           : <Text class={`text-[12.5px] truncate ${confirmed() ? 'text-primary-foreground font-semibold' : 'text-popover-foreground'}`}>{caption(props.action)}</Text>}
       </View>
     </Button>
   </View>;
 }
-export function ActionToolbar(props: {actions: Action[]; onAction: (index: number) => void; preview?: boolean; testID?: string; style?: ViewStyle}) {
+export function ActionToolbar(props: {actions: Action[]; onAction: (index: number) => void; preview?: boolean; clickFeedback?: number; testID?: string; style?: ViewStyle}) {
   const previewConfirm = signal<string | null>(null);
   const previewMotion = createMotion({ initial: { opacity: 1, scaleX: 1, scaleY: 1 } });
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
@@ -143,7 +164,7 @@ export function ActionToolbar(props: {actions: Action[]; onAction: (index: numbe
   });
 
   const handleAction = (index: number) => {
-    if (props.preview) {
+    if (props.preview && (props.clickFeedback ?? 1) === 1) {
       previewConfirm.set(confirmLabelFor(props.actions[index]));
       if (!reduceMotion()) {
         previewMotion.opacity.set(0.75);
@@ -180,7 +201,7 @@ export function ActionToolbar(props: {actions: Action[]; onAction: (index: numbe
             class="flex-row flex-wrap items-center justify-center rounded-[11px] bg-[#FFFFFF]/[0.96] dark:bg-[#242426]/[0.95] border border-black/[0.08] dark:border-white/[0.13] px-1 py-[3px] shadow-[0_10px_28px_rgba(0,0,0,0.14),0_2px_6px_rgba(0,0,0,0.08)] dark:shadow-[0_14px_34px_rgba(0,0,0,0.52),0_2px_8px_rgba(0,0,0,0.34)]"
           >
             {props.actions.map((action, index) => (
-              <ActionButton action={action} onPress={() => handleAction(index)} />
+              <ActionButton action={action} showConfirm={(props.clickFeedback ?? 1) !== 0} onPress={() => handleAction(index)} />
             ))}
           </View>
         )}
@@ -190,7 +211,7 @@ export function ActionToolbar(props: {actions: Action[]; onAction: (index: numbe
 
   return <View testID={props.testID} style={props.style}
     class="flex-row items-center justify-center rounded-[11px] bg-[#FFFFFF]/[0.96] dark:bg-[#242426]/[0.95] border border-black/[0.08] dark:border-white/[0.13] px-1 py-[3px] h-[43px] shadow-[0_10px_28px_rgba(0,0,0,0.14),0_2px_6px_rgba(0,0,0,0.08)] dark:shadow-[0_14px_34px_rgba(0,0,0,0.52),0_2px_8px_rgba(0,0,0,0.34)]">
-    {props.actions.map((action, index) => <ActionButton action={action} onPress={() => handleAction(index)}/>)}
+    {props.actions.map((action, index) => <ActionButton action={action} showConfirm={(props.clickFeedback ?? 1) !== 0} onPress={() => handleAction(index)}/>)}
   </View>;
 }
 
@@ -243,8 +264,13 @@ export function createSelectionBarController(): SelectionBarController {
 export function SelectionBarOverlay(props: {
   actions: () => ActionBarPayload;
   controller: SelectionBarController;
+  clickFeedback?: number | (() => number);
   onAction: (index: number) => void;
 }) {
+  const feedbackMode = () =>
+    typeof props.clickFeedback === 'function'
+      ? props.clickFeedback()
+      : (props.clickFeedback ?? 1);
   const initialPlace: BarPlace = props.actions().place ?? 'below';
   const enterOffset = (place: BarPlace) => (place === 'above' ? 4 : -4);
   const confirmLabel = signal<string | null>(null);
@@ -411,6 +437,7 @@ export function SelectionBarOverlay(props: {
       ) : (
         <ActionToolbar
           actions={props.actions().labels}
+          clickFeedback={feedbackMode()}
           onAction={props.onAction}
           style={motion.style}
         />

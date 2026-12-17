@@ -33,7 +33,7 @@ use mioclip_ext::url;
 
 pub use builtin::Builtin;
 #[cfg(windows)]
-pub use open::url as open_url;
+pub use open::{dir_in_default_manager as open_dir_in_default_manager, url as open_url};
 #[cfg(windows)]
 pub use send::current_modifiers;
 

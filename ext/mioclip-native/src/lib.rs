@@ -137,7 +137,7 @@ impl Model {
             separator = false;
         }
         let today_stats = self.stats.today_summary(stats::LocalNow::now());
-        json!({"language":self.prefs.language,"appearance":self.prefs.theme,"offset":self.prefs.bar_offset,"hotkey":self.prefs.hotkey,
+        json!({"language":self.prefs.language,"appearance":self.prefs.theme,"clickFeedback":self.prefs.click_feedback.as_u8(),"offset":self.prefs.bar_offset,"hotkey":self.prefs.hotkey,
         "updatePriority":self.prefs.extra.get("update priority").and_then(|v|v.as_str()).filter(|s|*s=="official").unwrap_or("mirror"),
         "shortcutEnabled":self.prefs.extra.get("shortcut enabled").and_then(|v|v.as_bool()).unwrap_or(false),
         "accent":self.prefs.extra.get("accent").and_then(|v|v.as_str()).unwrap_or("blue"),
@@ -199,6 +199,7 @@ impl Model {
                 extensions::move_to(&self.entries, &mut next, &id, target)?;
             }
             "options" => extensions::edit(&self.entries, &mut next, value)?,
+            "icon" => extensions::set_icon(&self.entries, &mut next, value)?,
             "auto" => {
                 if enabled && !self.started {
                     capture::spawn(self.shared.clone(), deliver).map_err(|e| e.to_string())?;
@@ -217,6 +218,14 @@ impl Model {
                 } else {
                     next.language = mode;
                 }
+            }
+            "clickFeedback" => {
+                let mode = value
+                    .parse::<u8>()
+                    .ok()
+                    .and_then(mioclip_runtime::settings::ClickFeedback::from_u8)
+                    .ok_or("Invalid preference")?;
+                next.click_feedback = mode;
             }
             "updatePriority" if matches!(value, "mirror" | "official") => {
                 next.extra.insert("update priority".into(), json!(value));
@@ -308,7 +317,7 @@ impl Model {
         let update_rules = matches!(key, "app" | "mode" | "site");
         if matches!(
             key,
-            "extension" | "reorder" | "options" | "separator" | "refresh"
+            "extension" | "reorder" | "options" | "icon" | "separator" | "refresh"
         ) {
             let (entries, actions) = catalog::load_all(&next);
             self.options = Arc::new(catalog::flatten_options(&entries, &next.extension_options));
@@ -463,16 +472,30 @@ impl Toolbar {
             .await
             .map_err(|e| e.to_string())?
     }
+    /// Check all cloud-installed extensions concurrently and stage upgrades.
+    pub async fn prepare_update_all() -> Result<String, String> {
+        blocking(|| install::prepare_update_all().map_err(|e| format!("{e:#}")))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    /// Commit or discard staged batch cloud extension updates.
+    pub async fn finish_update_all(ticket: String, confirm: bool) -> Result<String, String> {
+        blocking(move || install::finish_update_all(&ticket, confirm).map_err(|e| format!("{e:#}")))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    /// Permanently delete an external extension folder and its persisted preferences.
+    pub async fn uninstall_extension(id: String) -> Result<(), String> {
+        blocking(move || install::uninstall(&id).map_err(|e| format!("{e:#}")))
+            .await
+            .map_err(|e| e.to_string())?
+    }
     /// Open only the configured extension folder, never a caller-supplied path.
     pub fn open_folder() -> bool {
         let Some(path) = settings::extensions_dir() else {
             return false;
         };
-        std::fs::create_dir_all(&path).is_ok()
-            && std::process::Command::new("explorer.exe")
-                .arg(path)
-                .spawn()
-                .is_ok()
+        mioclip_exec::open_dir_in_default_manager(path)
     }
     /// List GUI process names without exposing window titles to the interface.
     pub fn running_apps(all: bool) -> String {
