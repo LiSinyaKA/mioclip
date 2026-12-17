@@ -192,8 +192,8 @@ export function ToolbarIconButton(props: { icon: IconName; label: string; onPres
   );
 }
 
-export function Choice(props: {label:string, selected:boolean, icon?:IconName, onPress:()=>void}) {
-  return <Button selected={props.selected} onPress={props.onPress} class="flex-row items-center justify-center gap-1.5 h-[30px] px-2.5 rounded-[8px] border border-black/[0.10] dark:border-white/[0.12] bg-white/80 dark:bg-white/[0.08] hover:bg-muted selected:bg-primary active:opacity-75 focus-visible:border-primary">
+export function Choice(props: {label:string, selected:boolean, disabled?:boolean, icon?:IconName, onPress:()=>void}) {
+  return <Button selected={props.selected} disabled={props.disabled} onPress={props.onPress} class="flex-row items-center justify-center gap-1.5 h-[30px] px-2.5 rounded-[8px] border border-black/[0.10] dark:border-white/[0.12] bg-white/80 dark:bg-white/[0.08] hover:bg-muted selected:bg-primary active:opacity-75 disabled:opacity-35 focus-visible:border-primary">
     {props.icon && <Icon name={props.icon} size={14} tone={props.selected?'primary-foreground':'muted-foreground'}/>}
     <Text class={`text-[12.5px] font-medium ${props.selected?'text-primary-foreground':'text-foreground'}`}>{props.label}</Text>
   </Button>;

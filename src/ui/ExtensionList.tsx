@@ -5,7 +5,7 @@ import { Button, Dialog, Input } from 'nsh/base';
 import { customTextCaption } from './ActionButton';
 import { ButtonTooltip } from './ButtonTooltip';
 import { Icon, resolveIconName } from './Icon';
-import { IconPickerDialog } from './IconPickerDialog';
+import { IconPickerDialog, type IconPickerTarget } from './IconPickerDialog';
 import { isInlineSvg, parseInlineSvg, SvgIcon } from './SvgIcon';
 import { AppleSegmented, AppleSelect, AppleSwitch, IconButton, Choice, Setting } from './controls';
 import { Toolbar } from 'mioclip-native';
@@ -62,8 +62,16 @@ function ExtensionSourceBadge(props:{entry:Extension}) {
 export function ExtensionList(props:{update:(id:string)=>void;items:Extension[]; query:string; change:Change; onRemoved?:()=>void}) {
   const expanded = signal('');
   const patch = signal<Record<string,string>>({});
-  const iconPickerId = signal<string|null>(null);
-  const iconPickerEntry = () => props.items.find(e => e.id === iconPickerId()) ?? null;
+  const iconPickerEntry = signal<IconPickerTarget|null>(null);
+  function openIconPicker(entry: Extension) {
+    iconPickerEntry.set({
+      id: entry.id,
+      name: entry.name,
+      icon: entry.icon,
+      customIcon: entry.customIcon,
+      defaultIcon: entry.defaultIcon,
+    });
+  }
   const deleteTarget = signal<Extension|null>(null);
   const deleting = signal(false);
   const deleteError = signal('');
@@ -160,7 +168,7 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
           <Button
             accessibilityLabel={`${t('自定义图标')} ${t(entry.name)}`}
             tooltip={<ButtonTooltip label={t('自定义图标')}/>}
-            onPress={() => iconPickerId.set(entry.id)}
+            onPress={() => openIconPicker(entry)}
             class="w-[30px] h-[30px] rounded-[8px] items-center justify-center mr-2 bg-black/[0.045] dark:bg-white/[0.09] border border-black/[0.06] dark:border-white/[0.09] hover:border-primary/45 hover:bg-primary/[0.08] active:opacity-75"
           >
             <ExtensionGlyph entry={entry}/>
@@ -180,7 +188,7 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
         ) : (
           <View class="flex-row gap-2 items-center">
             {entry.online && <IconButton icon="download" label={`${english()?'Check for updates':'检查更新'} ${entry.name}`} onPress={()=>props.update(entry.id)}/>}
-            <IconButton icon="palette" label={`${t('更换图标')} ${t(entry.name)}`} onPress={()=>iconPickerId.set(entry.id)}/>
+            <IconButton icon="palette" label={`${t('更换图标')} ${t(entry.name)}`} onPress={()=>openIconPicker(entry)}/>
             <IconButton label={`${expanded()===entry.id?t('收起'):t('说明与设置')} ${t(entry.name)}`} icon={entry.fields.length?'sliders':'info'} active={expanded()===entry.id} onPress={()=>toggle(entry.id)}/>
             {!entry.builtin && <IconButton danger icon="trash" label={`${t('删除扩展')} ${t(entry.name)}`} onPress={()=>{deleteError.set('');deleteTarget.set(entry);}}/>}
             <AppleSwitch accessibilityLabel={t(entry.name)} checked={entry.enabled} onChange={v=>props.change('extension',entry.id,v)}/>
@@ -211,7 +219,7 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
     </View>)}
     <IconPickerDialog
       entry={iconPickerEntry()}
-      onClose={() => iconPickerId.set(null)}
+      onClose={() => iconPickerEntry.set(null)}
       onApply={(id, value) => {
         props.change('icon', JSON.stringify([id, value]), true);
       }}

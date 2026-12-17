@@ -480,3 +480,91 @@ test('Inline SVG extension icons render in Overview and ExtensionList opens cust
   expect(app.shows('text:v1.0.0 → v1.1.0')).toBe(true);
   await app.press('text:取消');
 });
+
+test('IconPickerDialog keeps SVG mode and draft across edits and submission', async () => {
+  const editedSvg = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>';
+  const expectedSizeText = `${(new TextEncoder().encode(editedSvg).length / 1024).toFixed(1)} / 8.0 KB`;
+  const snapshot = {
+    language: 1,
+    appearance: 0,
+    clickFeedback: 1,
+    material: 'window',
+    accent: 'blue',
+    updatePriority: 'mirror',
+    auto: true,
+    hold: true,
+    fallback: true,
+    delay: 500,
+    offset: 0,
+    hotkey: 'Ctrl+Alt+Q',
+    shortcutEnabled: false,
+    apps: [],
+    sites: [],
+    subscriptions: [],
+    activeRuleCount: 0,
+    extensions: [
+      {
+        id: 'mioclip.copy',
+        name: '复制',
+        separator: false,
+        enabled: true,
+        builtin: true,
+        online: false,
+        error: null,
+        icon: 'copy',
+        customIcon: null,
+        defaultIcon: 'copy',
+        fields: [],
+      },
+    ],
+    preview: [{ title: '复制', icon: 'copy', separator: false }],
+    todayStats: { popups: 0, runs: 0, extensions: {} },
+  };
+
+  const app = await open('../App.tsx', {
+    width: 910,
+    height: 620,
+    locale: 'zh-CN',
+    modules: {
+      'mioclip-native': {
+        'Toolbar.snapshot': JSON.stringify(snapshot),
+        'Toolbar.usageStats': '{"range":"today","daysSpan":7,"activeDays":0,"storedDays":0,"popups":0,"runs":0,"triggers":{"sel":0,"hold":0,"key":0},"buckets":[],"extensions":{}}',
+        'Toolbar.change': '',
+        'Toolbar.poll': '',
+        'Toolbar.waitEvent': () => new Promise<string>(() => {}),
+        'Toolbar.trimMemory': () => {},
+        'Toolbar.dismiss': () => {},
+        'Toolbar.syncSubscriptions': () => '{"changed":false}',
+        'Toolbar.takeLaunchArgs': '[]',
+        'Toolbar.uninstallExtension': () => {},
+      },
+    },
+  });
+
+  await app.waitFor('id:toolbar-preview');
+  await app.press('label:扩展中心');
+  await app.waitFor('label:更换图标 复制');
+  await app.press('label:更换图标 复制');
+  await app.waitFor('text:图标库');
+  expect(app.shows('text:恢复默认')).toBe(true);
+  expect(app.enabled('text:恢复默认')).toBe(false);
+  expect(app.enabled('text:保存')).toBe(true);
+
+  await app.press('text:SVG');
+  await app.waitFor('label:SVG');
+  expect(app.shows('text:恢复默认')).toBe(true);
+  expect(app.enabled('text:恢复默认')).toBe(true);
+  expect(app.enabled('text:保存')).toBe(false);
+  await app.type('label:SVG', editedSvg.slice(0, 20));
+  await app.waitFor('text:SVG 格式无效或超过 8 KB');
+  expect(app.enabled('text:恢复默认')).toBe(true);
+  expect(app.enabled('text:保存')).toBe(false);
+  await app.type('label:SVG', editedSvg.slice(20));
+  await app.waitFor(`text:${expectedSizeText}`);
+  expect(app.shows('text:SVG 格式无效或超过 8 KB')).toBe(false);
+  expect(app.enabled('text:保存')).toBe(true);
+  expect(app.value('label:SVG')).toBe(editedSvg);
+
+  await app.press('text:保存');
+  await app.waitFor('label:SVG', { state: 'gone' });
+});

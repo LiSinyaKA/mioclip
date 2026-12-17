@@ -74,11 +74,18 @@ impl Engine {
     /// request carries intent that an automatic mouse drag does not.
     pub fn capture(&self, trigger: &Trigger, triggered_by_user: bool) -> Option<Selection> {
         let hwnd = win::foreground_window()?;
+        let trigger_hwnd = win::to_hwnd(trigger.hwnd);
+        if !triggered_by_user
+            && (win::is_current_process_window(hwnd)
+                || win::is_current_process_window(trigger_hwnd))
+        {
+            tracing::debug!("gesture inside MioClip's own window; ignoring");
+            return None;
+        }
         let process = win::process_name(hwnd).unwrap_or_default();
         let is_ibeam =
             win::is_cursor_ibeam(trigger.down_cursor) || win::is_cursor_ibeam(trigger.up_cursor);
 
-        let trigger_hwnd = win::to_hwnd(trigger.hwnd);
         let point_hwnd = win::window_from_point(trigger.mouse_end);
         let start_hwnd = win::window_from_point(trigger.mouse_start);
         let drag_overshot_window = trigger.kind == crate::hook::gesture::TriggerKind::Drag

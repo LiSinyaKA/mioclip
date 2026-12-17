@@ -544,15 +544,20 @@ pub fn is_point_desktop_or_taskbar(point: crate::types::Point) -> bool {
     !child_hwnd.is_invalid() && is_desktop_or_taskbar_window(child_hwnd)
 }
 
-/// Returns `true` when `hwnd` belongs to the current process and carries `WS_EX_NOACTIVATE`
-/// (e.g. the floating selection action bar or its non-activating tooltip popups).
-pub fn is_current_process_overlay_window(hwnd: HWND) -> bool {
+/// Returns `true` when `hwnd` belongs to the current MioClip process.
+pub fn is_current_process_window(hwnd: HWND) -> bool {
     if hwnd.is_invalid() || hwnd.0.is_null() {
         return false;
     }
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-    if pid != std::process::id() {
+    pid == std::process::id()
+}
+
+/// Returns `true` when `hwnd` belongs to the current process and carries `WS_EX_NOACTIVATE`
+/// (e.g. the floating selection action bar or its non-activating tooltip popups).
+pub fn is_current_process_overlay_window(hwnd: HWND) -> bool {
+    if !is_current_process_window(hwnd) {
         return false;
     }
     let ex = unsafe {
@@ -584,6 +589,7 @@ mod tests {
     fn test_desktop_invalid_window_check() {
         let invalid = HWND::default();
         assert!(!is_desktop_or_taskbar_window(invalid));
+        assert!(!is_current_process_window(invalid));
         assert!(!is_current_process_overlay_window(invalid));
         assert!(!is_win32_edit_only(invalid));
         assert!(!is_win32_edit_class(invalid));
