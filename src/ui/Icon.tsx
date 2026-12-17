@@ -115,7 +115,19 @@ export type IconName =
   | "user"
   | "users"
   | "palette"
-  | "pencil";
+  | "pencil"
+  | "atom"
+  | "dna"
+  | "graduationCap"
+  | "shuffle"
+  | "arrowUpDown"
+  | "unlink"
+  | "sigma"
+  | "percent"
+  | "eraser"
+  | "award"
+  | "leaf"
+  | "newspaper";
 
 export type TokenColorKey = {
   [K in keyof Tokens]: Tokens[K] extends string ? K : never;
@@ -685,6 +697,77 @@ const ICON_SHAPES: Record<IconName, ShapeSpec[]> = {
     { kind: "path", d: "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" },
     { kind: "path", d: "m15 5 4 4" },
   ],
+  atom: [
+    { kind: "circle", cx: 12, cy: 12, r: 1, fill: true },
+    { kind: "path", d: "M20.2 20.2c2.04-2.03.02-7.36-4.5-11.9-4.54-4.52-9.87-6.54-11.9-4.5-2.04 2.03-.02 7.36 4.5 11.9 4.54 4.52 9.87 6.54 11.9 4.5Z" },
+    { kind: "path", d: "M15.7 15.7c4.52-4.54 6.54-9.87 4.5-11.9-2.03-2.04-7.36-.02-11.9 4.5-4.52 4.54-6.54 9.87-4.5 11.9 2.03 2.04 7.36.02 11.9-4.5Z" },
+  ],
+  dna: [
+    { kind: "path", d: "m10 16 1.5 1.5" },
+    { kind: "path", d: "m14 8-1.5-1.5" },
+    { kind: "path", d: "M15 2c-1.798 1.998-2.518 3.995-2.807 5.993" },
+    { kind: "path", d: "m16.5 10.5 1 1" },
+    { kind: "path", d: "m17 6-2.891-2.891" },
+    { kind: "path", d: "M2 15c6.667-6 13.333 0 20-6" },
+    { kind: "path", d: "m20 9 .891.891" },
+    { kind: "path", d: "M3.109 14.109 4 15" },
+    { kind: "path", d: "m6.5 12.5 1 1" },
+    { kind: "path", d: "m7 18 2.891 2.891" },
+    { kind: "path", d: "M9 22c1.798-1.998 2.518-3.995 2.807-5.993" },
+  ],
+  graduationCap: [
+    { kind: "path", d: "M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z" },
+    { kind: "path", d: "M22 10v6" },
+    { kind: "path", d: "M6 12.5V16a6 3 0 0 0 12 0v-3.5" },
+  ],
+  shuffle: [
+    { kind: "path", d: "m18 14 4 4-4 4" },
+    { kind: "path", d: "m18 2 4 4-4 4" },
+    { kind: "path", d: "M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22" },
+    { kind: "path", d: "M2 6h1.972a4 4 0 0 1 3.6 2.2" },
+    { kind: "path", d: "M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45" },
+  ],
+  arrowUpDown: [
+    { kind: "path", d: "m21 16-4 4-4-4" },
+    { kind: "path", d: "M17 20V4" },
+    { kind: "path", d: "m3 8 4-4 4 4" },
+    { kind: "path", d: "M7 4v16" },
+  ],
+  unlink: [
+    { kind: "path", d: "m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71" },
+    { kind: "path", d: "m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71" },
+    { kind: "path", d: "M8 2v3" },
+    { kind: "path", d: "M2 8h3" },
+    { kind: "path", d: "M16 22v-3" },
+    { kind: "path", d: "M22 16h-3" },
+  ],
+  sigma: [
+    { kind: "path", d: "M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2" },
+  ],
+  percent: [
+    { kind: "path", d: "M19 5 5 19" },
+    { kind: "circle", cx: 6.5, cy: 6.5, r: 2.5 },
+    { kind: "circle", cx: 17.5, cy: 17.5, r: 2.5 },
+  ],
+  eraser: [
+    { kind: "path", d: "m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" },
+    { kind: "path", d: "M22 21H7" },
+    { kind: "path", d: "m5 11 9 9" },
+  ],
+  award: [
+    { kind: "path", d: "m15.477 12.89 1.515 8.526a.5.5 0 0 1-.81.47l-3.58-2.687a1 1 0 0 0-1.197 0l-3.586 2.686a.5.5 0 0 1-.81-.469l1.514-8.526" },
+    { kind: "circle", cx: 12, cy: 8, r: 6 },
+  ],
+  leaf: [
+    { kind: "path", d: "M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" },
+    { kind: "path", d: "M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12" },
+  ],
+  newspaper: [
+    { kind: "path", d: "M15 18h-5" },
+    { kind: "path", d: "M18 14h-8" },
+    { kind: "path", d: "M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-4 0v-9a2 2 0 0 1 2-2h2" },
+    { kind: "rect", x: 10, y: 6, w: 8, h: 4, rx: 1 },
+  ],
 };
 
 export interface IconCategory {
@@ -702,8 +785,9 @@ export const ICON_CATEGORIES: IconCategory[] = [
     icons: [
       "search", "copy", "paste", "scissors", "link", "externalLink", "share2",
       "download", "upload", "rotateCcw", "check", "checkSquare", "plus", "trash",
-      "edit", "pencil", "wand", "sparkles", "zap", "star", "heart", "bookmark",
+      "edit", "pencil", "eraser", "wand", "sparkles", "zap", "star", "heart", "bookmark",
       "mapPin", "flag", "tag", "bell", "sliders", "settings", "filter",
+      "shuffle", "arrowUpDown", "unlink",
     ],
   },
   {
@@ -712,8 +796,8 @@ export const ICON_CATEGORIES: IconCategory[] = [
     en: "Language & Text",
     icons: [
       "translate", "globe", "type", "alignLeft", "listOrdered", "quote",
-      "bookOpen", "fileText", "messageSquare", "mail", "send", "atSign",
-      "phone", "volume2", "mic", "headphones",
+      "bookOpen", "graduationCap", "newspaper", "award", "fileText", "messageSquare",
+      "mail", "send", "atSign", "phone", "volume2", "mic", "headphones",
     ],
   },
   {
@@ -722,9 +806,9 @@ export const ICON_CATEGORIES: IconCategory[] = [
     en: "Dev & Utilities",
     icons: [
       "code", "terminal", "braces", "hash", "gitBranch", "github", "bug",
-      "cpu", "database", "server", "wrench", "calculator", "key", "lock",
-      "unlock", "shield", "eye", "qrCode", "layers", "package", "box",
-      "folder", "file", "archive", "clipboard",
+      "cpu", "database", "server", "wrench", "calculator", "sigma", "percent",
+      "atom", "dna", "key", "lock", "unlock", "shield", "eye", "qrCode",
+      "layers", "package", "box", "folder", "file", "archive", "clipboard",
     ],
   },
   {
@@ -733,7 +817,7 @@ export const ICON_CATEGORIES: IconCategory[] = [
     en: "Media & Life",
     icons: [
       "camera", "image", "film", "video", "music", "play", "clock", "calendar",
-      "compass", "sun", "moon", "cloud", "shoppingBag", "creditCard",
+      "compass", "sun", "moon", "cloud", "leaf", "shoppingBag", "creditCard",
       "dollarSign", "flame", "rocket", "coffee", "lightbulb", "briefcase",
       "home", "user", "users", "palette",
     ],
@@ -837,6 +921,18 @@ export const ICON_SEARCH_KEYWORDS: Partial<Record<IconName, string>> = {
   user: "用户 账号 个人",
   users: "团队 协作",
   palette: "图标 外观 配色",
+  atom: "科学 论文 物理 arxiv wolfram",
+  dna: "生物 医学 基因 pubmed",
+  graduationCap: "学术 教育 毕业 论文 scholar",
+  shuffle: "打乱 随机 洗牌 shuffle",
+  arrowUpDown: "排序 反转 升降 reverse sort",
+  unlink: "清理 断开 取消链接 clean",
+  sigma: "求和 数学 统计 sum",
+  percent: "百分比 编码 折扣 url encode",
+  eraser: "清除 擦除 去空格 纯文本",
+  award: "认证 学术 doi 奖章",
+  leaf: "环保 自然 生态 ecosia",
+  newspaper: "新闻 文章 资讯 medium",
 };
 
 const ICON_NAME_LOOKUP = new Map<string, IconName>(
@@ -863,6 +959,8 @@ const ICON_ALIASES: Record<string, IconName> = {
   "dollar-sign": "dollarSign",
   "share-2": "share2",
   "volume-2": "volume2",
+  "graduation-cap": "graduationCap",
+  "arrow-up-down": "arrowUpDown",
 };
 
 const ICONIFY_KEYWORD_MAP: Array<[RegExp, IconName]> = [

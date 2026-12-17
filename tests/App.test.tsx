@@ -333,8 +333,25 @@ test('parseInlineSvg enforces 8KB cap and resolveIconName maps iconify aliases o
   expect(resolveIconName('iconify:simple-icons:github')).toBe('github');
   expect(resolveIconName('iconify:tabler:map-pin')).toBe('mapPin');
   expect(resolveIconName('iconify:simple-icons:deepl')).toBe('translate');
+  expect(resolveIconName('atom')).toBe('atom');
+  expect(resolveIconName('dna')).toBe('dna');
+  expect(resolveIconName('graduation-cap')).toBe('graduationCap');
+  expect(resolveIconName('shuffle')).toBe('shuffle');
+  expect(resolveIconName('arrow-up-down')).toBe('arrowUpDown');
+  expect(resolveIconName('unlink')).toBe('unlink');
+  expect(resolveIconName('sigma')).toBe('sigma');
+  expect(resolveIconName('percent')).toBe('percent');
+  expect(resolveIconName('eraser')).toBe('eraser');
+  expect(resolveIconName('award')).toBe('award');
+  expect(resolveIconName('leaf')).toBe('leaf');
+  expect(resolveIconName('newspaper')).toBe('newspaper');
+
+  const xSvg =
+    '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>';
+  expect(parseInlineSvg(xSvg)?.primitives.length).toBe(1);
 
   expect(customTextCaption('text:译')).toBe('译');
+  expect(customTextCaption('text:.*')).toBe('.*');
   expect(customTextCaption('text')).toBeNull();
 });
 
@@ -567,4 +584,84 @@ test('IconPickerDialog keeps SVG mode and draft across edits and submission', as
 
   await app.press('text:保存');
   await app.waitFor('label:SVG', { state: 'gone' });
+});
+
+test('Extension Center groups enabled and disabled extensions cleanly and handles search', async () => {
+  const snapshot = {
+    language: 1,
+    appearance: 0,
+    clickFeedback: 1,
+    material: 'window',
+    accent: 'blue',
+    updatePriority: 'mirror',
+    auto: true,
+    hold: true,
+    fallback: true,
+    delay: 500,
+    offset: 0,
+    hotkey: 'Ctrl+Alt+Q',
+    shortcutEnabled: false,
+    apps: [],
+    sites: [],
+    subscriptions: [],
+    activeRuleCount: 0,
+    extensions: [
+      { id: 'mioclip.copy', name: '复制', separator: false, enabled: true, builtin: true, online: false, error: null, fields: [] },
+      { id: 'mioclip.sep-1', name: 'Separator', separator: true, enabled: true, builtin: false, online: false, error: null, fields: [] },
+      { id: 'mioclip.upper', name: '大写', separator: false, enabled: false, builtin: true, online: false, error: null, fields: [] },
+      { id: 'mioclip.search', name: '搜索', separator: false, enabled: true, builtin: true, online: false, error: null, fields: [] },
+    ],
+    preview: [
+      { title: '复制', icon: 'copy', separator: false },
+      { title: '搜索', icon: 'search', separator: true },
+    ],
+    todayStats: { popups: 0, runs: 0, extensions: {} },
+  };
+
+  const app = await open('../App.tsx', {
+    width: 910,
+    height: 620,
+    locale: 'zh-CN',
+    modules: {
+      'mioclip-native': {
+        'Toolbar.snapshot': JSON.stringify(snapshot),
+        'Toolbar.usageStats': '{"range":"today","daysSpan":7,"activeDays":0,"storedDays":0,"popups":0,"runs":0,"triggers":{"sel":0,"hold":0,"key":0},"buckets":[],"extensions":{}}',
+        'Toolbar.change': '',
+        'Toolbar.poll': '',
+        'Toolbar.waitEvent': () => new Promise<string>(() => {}),
+        'Toolbar.trimMemory': () => {},
+        'Toolbar.dismiss': () => {},
+        'Toolbar.syncSubscriptions': () => '{"changed":false}',
+        'Toolbar.takeLaunchArgs': '[]',
+        'Toolbar.uninstallExtension': () => {},
+      },
+    },
+  });
+
+  await app.press('label:扩展中心');
+  await app.waitFor('id:extensions-enabled');
+
+  expect(app.shows('text:已启用 · 2')).toBe(true);
+  expect(app.shows('text:未启用 · 1')).toBe(true);
+  expect(app.shows('text:拖动调整工具条顺序')).toBe(true);
+
+  expect(app.shows('id:extensions-enabled >> text:复制')).toBe(true);
+  expect(app.shows('id:extensions-enabled >> id:grip-mioclip.copy')).toBe(true);
+  expect(app.shows('id:extensions-enabled >> text:分隔线')).toBe(true);
+  expect(app.shows('id:extensions-enabled >> text:搜索')).toBe(true);
+  expect(app.shows('id:extensions-enabled >> text:大写')).toBe(false);
+
+  expect(app.shows('id:extensions-disabled >> text:大写')).toBe(true);
+  expect(app.shows('id:extensions-disabled >> id:grip-mioclip.upper')).toBe(false);
+
+  await app.type('text:搜索名称或扩展 ID', '大写');
+  await app.waitFor('id:extensions-enabled', { state: 'gone' });
+  expect(app.shows('text:未启用 · 1')).toBe(true);
+  expect(app.shows('id:extensions-disabled >> text:大写')).toBe(true);
+
+  await app.clear('text:大写');
+  await app.type('text:搜索名称或扩展 ID', '__nomatch__');
+  await app.waitFor('text:没有匹配的扩展');
+  expect(app.shows('id:extensions-enabled')).toBe(false);
+  expect(app.shows('id:extensions-disabled')).toBe(false);
 });

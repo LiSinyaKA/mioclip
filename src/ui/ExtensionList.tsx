@@ -104,6 +104,11 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
   }
   function update(id:string,value:string) { patch.set({...patch(),[id]:value}); }
   const items = () => props.items.filter(e=>`${t(e.name)} ${e.name} ${e.id} ${e.description??''}`.toLowerCase().includes(props.query.trim().toLowerCase()));
+  const hasQuery = () => props.query.trim().length > 0;
+  const enabledItems = () => items().filter(e => e.enabled && !e.error);
+  const disabledItems = () => items().filter(e => !e.enabled || !!e.error);
+  const enabledCount = () => enabledItems().filter(e => !e.separator).length;
+  const sortableEnabled = () => !hasQuery() && enabledItems().length > 1;
   const heights = new Map<string,number>();
   // Pointer updates only write the active row's transform. Publish a list
   // change when the insertion slot changes, not for every mouse move.
@@ -119,7 +124,7 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
   }
   function moveHandle(entry:Extension,from:number) {
     const pan = PanResponder.create({
-      onStartShouldSetPanResponder:()=>!props.query.trim() && props.items.length>1,
+      onStartShouldSetPanResponder:()=>sortableEnabled(),
       onPanResponderTerminationRequest:()=>false,
       onPanResponderGrant:()=>{
         offset.set(0);
@@ -127,11 +132,12 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
       },
       onPanResponderMove:(_,gesture)=>{
         const cur=drag();
+        const list=enabledItems();
         if (!cur || cur.id!==entry.id) return;
         const dir=gesture.dy<0?-1:1;
         let distance=0, to=from;
-        for(let i=from+dir;i>=0&&i<props.items.length;i+=dir) {
-          const height=heights.get(props.items[i].id)??55;
+        for(let i=from+dir;i>=0&&i<list.length;i+=dir) {
+          const height=heights.get(list[i].id)??55;
           if(Math.abs(gesture.dy)>=distance+height/2)to=i;
           distance+=height;
         }
@@ -140,7 +146,12 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
       },
       onPanResponderRelease:()=>{
         const d=drag();drag.set(null);
-        if(d && d.id===entry.id && d.to!==d.from && !props.query.trim()) props.change('reorder',JSON.stringify([d.id,d.to]),true);
+        const list=enabledItems();
+        if(d && d.id===entry.id && d.to!==d.from && !hasQuery()) {
+          const targetEntry = list[d.to];
+          const fullTarget = targetEntry ? props.items.findIndex(x => x.id === targetEntry.id) : -1;
+          if (fullTarget >= 0) props.change('reorder', JSON.stringify([d.id, fullTarget]), true);
+        }
       },
       onPanResponderTerminate:()=>drag.set(null),
     });
@@ -149,17 +160,19 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
       <Icon name="grip" size={17} tone="muted-foreground"/>
     </View>;
   }
-  return <View class={`px-3 rounded-[14px] ${cardSurfaceClass()}`}>
-    {!items().length && <Text class="py-6 text-muted-foreground text-[13px]">{t('没有匹配的扩展')}</Text>}
-    {items().map((entry,index)=><View onLayout={e=>{if(!drag() && e.bounds.size.height>0)heights.set(entry.id,e.bounds.size.height);}}
-      class={drag()?.id===entry.id?'rounded-lg bg-card shadow-lg':''}
-      style={{zIndex:drag()?.id===entry.id?50:0,transform:[{translateY:shift(index)}],
+  function renderRow(entry: Extension, index: number, sortable: boolean) {
+    const showGrip = sortable && !hasQuery();
+    const indentCls = showGrip ? 'ml-[46px]' : 'ml-[38px]';
+    const titleTone = entry.separator || entry.enabled || entry.error ? 'text-foreground' : 'text-foreground/75';
+    return <View onLayout={e=>{if(!drag() && e.bounds.size.height>0)heights.set(entry.id,e.bounds.size.height);}}
+      class={sortable && drag()?.id===entry.id?'rounded-lg bg-card shadow-lg':''}
+      style={sortable ? {zIndex:drag()?.id===entry.id?50:0,transform:[{translateY:shift(index)}],
         ...(drag() && drag()?.id!==entry.id && !reduceMotion()
           ? {transitionProperty:'transform',transitionDuration:140,transitionTimingFunction:'ease-out'}
-          : {transitionProperty:'none',transitionDuration:0})}}>
-      {index>0 && <View class="h-px ml-[46px] bg-border"/>}
+          : {transitionProperty:'none',transitionDuration:0})} : undefined}>
+      {index>0 && <View class={`h-px ${indentCls} bg-border`}/>}
       <View class="flex-row min-h-[54px] items-center px-1 py-2 gap-1">
-        {!props.query.trim() && moveHandle(entry,index)}
+        {showGrip && moveHandle(entry,index)}
         {entry.separator || entry.error ? (
           <View class="w-[30px] h-[30px] rounded-[8px] items-center justify-center mr-2 bg-black/[0.045] dark:bg-white/[0.09]">
             <ExtensionGlyph entry={entry}/>
@@ -176,7 +189,7 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
         )}
         <View class="flex-1 min-w-0 gap-0.5">
           <View class="flex-row items-center gap-1.5 min-w-0">
-            <Text class="text-[13px] font-semibold text-foreground truncate">{entry.separator?t('分隔线'):t(entry.name)}</Text>
+            <Text class={`text-[13px] font-semibold ${titleTone} truncate`}>{entry.separator?t('分隔线'):t(entry.name)}</Text>
             {!entry.separator && <ExtensionSourceBadge entry={entry}/>}
           </View>
           {!entry.separator && <Text class={`text-[11.5px] truncate ${entry.error?'text-destructive':'text-muted-foreground'}`}>{entry.error || (entry.builtin ? t('内置动作') : `${entry.version ? `v${entry.version.replace(/^v/i, '')} · ` : ''}${entry.id}`)}</Text>}
@@ -195,7 +208,7 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
           </View>
         )}
       </View>
-      {expanded()===entry.id && <View class="ml-[46px] pr-3 pb-4 gap-3">
+      {expanded()===entry.id && <View class={`${indentCls} pr-3 pb-4 gap-3`}>
         <Text class="text-[13px] text-muted-foreground">{t(entry.description || entry.id)}</Text>
         {entry.fields.map(f=><View class="gap-2">
           {f.kind==='toggle' ? <Setting label={t(f.label)} detail={f.hint??''} checked={(patch()[f.id]??f.value)==='1'} onChange={v=>update(f.id,v?'1':'0')}/> :
@@ -216,7 +229,50 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
           <Choice label={t('取消更改')} selected={false} onPress={()=>patch.set({})}/>
         </View>}
       </View>}
-    </View>)}
+    </View>;
+  }
+  return <View class="gap-3.5">
+    {!items().length ? (
+      <View class={`px-3 rounded-[14px] ${cardSurfaceClass()}`}>
+        <Text class="py-6 text-muted-foreground text-[13px]">{t('没有匹配的扩展')}</Text>
+      </View>
+    ) : (
+      <>
+        {(!hasQuery() || enabledItems().length > 0) && (
+          <View class="gap-1.5">
+            <View class="flex-row items-center justify-between px-1">
+              <View class="flex-row items-center gap-1.5">
+                <View class="w-1.5 h-1.5 rounded-full bg-success"/>
+                <Text class="text-[12px] font-semibold text-muted-foreground">{`${t('已启用')} · ${enabledCount()}`}</Text>
+              </View>
+              {sortableEnabled() && (
+                <Text class="text-[11px] text-muted-foreground/80">{t('拖动调整工具条顺序')}</Text>
+              )}
+            </View>
+            <View testID="extensions-enabled" class={`px-3 rounded-[14px] ${cardSurfaceClass()}`}>
+              {enabledItems().length === 0 ? (
+                <Text class="py-5 text-muted-foreground text-[12.5px]">{t('暂无已启用的扩展，开启下方开关即可在工具条中使用')}</Text>
+              ) : (
+                enabledItems().map((entry, index) => renderRow(entry, index, true))
+              )}
+            </View>
+          </View>
+        )}
+        {disabledItems().length > 0 && (
+          <View class="gap-1.5">
+            <View class="flex-row items-center justify-between px-1 pt-0.5">
+              <View class="flex-row items-center gap-1.5">
+                <View class="w-1.5 h-1.5 rounded-full bg-muted-foreground/40"/>
+                <Text class="text-[12px] font-semibold text-muted-foreground">{`${t('未启用')} · ${disabledItems().length}`}</Text>
+              </View>
+            </View>
+            <View testID="extensions-disabled" class={`px-3 rounded-[14px] ${cardSurfaceClass()}`}>
+              {disabledItems().map((entry, index) => renderRow(entry, index, false))}
+            </View>
+          </View>
+        )}
+      </>
+    )}
     <IconPickerDialog
       entry={iconPickerEntry()}
       onClose={() => iconPickerEntry.set(null)}

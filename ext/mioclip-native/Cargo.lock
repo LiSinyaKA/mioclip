@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "mioclip-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "regex",
@@ -892,7 +892,7 @@ dependencies = [
 
 [[package]]
 name = "mioclip-exec"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "mioclip-core",
@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "mioclip-ext"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "fancy-regex",
@@ -922,7 +922,7 @@ dependencies = [
 
 [[package]]
 name = "mioclip-native"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -941,7 +941,7 @@ dependencies = [
 
 [[package]]
 name = "mioclip-runtime"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "mioclip-core",
  "mioclip-exec",
