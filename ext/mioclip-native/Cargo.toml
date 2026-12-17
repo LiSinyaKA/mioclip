@@ -13,7 +13,7 @@ mioclip-core = { path = "../../crates/mioclip-core" }
 mioclip-exec = { path = "../../crates/mioclip-exec" }
 mioclip-ext = { path = "../../crates/mioclip-ext" }
 serde_json = "1"
-windows = { version = "0.62.2", features = ["Win32_UI_HiDpi", "Win32_System_Registry", "Win32_Security", "Win32_Foundation", "Win32_System_SystemInformation"] }
+windows = { version = "0.62.2", features = ["Win32_UI_HiDpi", "Win32_System_Registry", "Win32_Security", "Win32_Foundation", "Win32_System_SystemInformation", "Win32_UI_Controls_Dialogs"] }
 
 base64 = "0.22"
 anyhow = "1"

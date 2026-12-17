@@ -149,7 +149,10 @@ test('Overview shows compact today stats without duplicate status pill, and Stat
   expect(app.shows('id:toolbar-preview >> label:自定义动作')).toBe(true);
 
   await app.press('id:toolbar-preview >> label:搜索');
+  await app.waitFor('text:已搜索');
+  await app.waitFor('id:toolbar-preview >> label:复制');
   await app.press('id:toolbar-preview >> label:复制');
+  await app.waitFor('text:已复制');
   expect(app.shows('text:划词与长按')).toBe(false);
   expect(app.shows('text:监听中')).toBe(false);
   expect(app.shows('text:正在监听划词')).toBe(true);
@@ -206,4 +209,13 @@ test('Startup HUD pill renders ready state and opens main window on press', asyn
   expect(app.shows('text:选中文本即刻弹出工具条')).toBe(true);
   await app.press('label:MioClip — 已在后台就绪');
   await app.waitFor('text:hud-opened');
+});
+
+test('SelectionBarOverlay animates entrance, confirms click feedback, and runs exit cleanly', async () => {
+  const app = await open('./SelectionBarOverlayFixture.tsx', { width: 420, height: 140, locale: 'zh-CN' });
+  await app.waitFor('label:复制');
+  await app.press('label:复制');
+  await app.waitFor('text:已复制');
+  await app.waitFor('text:overlay-action-1');
+  await app.waitFor('text:overlay-exited');
 });

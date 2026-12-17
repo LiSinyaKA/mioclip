@@ -235,7 +235,8 @@ fn run(shared: &Shared, sink: fn(Message)) {
 
         // Read before the detector consumes the event: the window under the
         // cursor is what says whether this press belongs to the bar.
-        let on_bar = raw.hwnd != 0 && raw.hwnd == shared.bar_hwnd.load(Ordering::Acquire);
+        let bar_hwnd = shared.bar_hwnd.load(Ordering::Acquire);
+        let on_bar = bar_hwnd != 0 && (raw.hwnd == bar_hwnd || raw.root_hwnd == bar_hwnd);
 
         let happened_at = raw.time_ms;
 

@@ -159,10 +159,22 @@ pub struct Action {
     pub kind: ActionKind,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PathDetect {
+    pub env: Vec<String>,
+    pub app_names: Vec<String>,
+    pub executable: Option<String>,
+    pub candidates: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OptionType {
     String {
         multiline: bool,
+    },
+    Path {
+        detect: PathDetect,
+        filters: Vec<String>,
     },
     Boolean,
     Multiple {
@@ -552,6 +564,22 @@ fn build_options(root: &Value, warnings: &mut Vec<String>) -> Vec<OptionDef> {
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
                 },
+                "path" | "file" => {
+                    let detect = item
+                        .get("detect")
+                        .and_then(Value::as_object)
+                        .map(|d| PathDetect {
+                            env: string_list(d.get("env")),
+                            app_names: string_list(d.get("app names")),
+                            executable: d.get("executable").and_then(as_string),
+                            candidates: string_list(d.get("candidates")),
+                        })
+                        .unwrap_or_default();
+                    OptionType::Path {
+                        detect,
+                        filters: string_list(item.get("filters")),
+                    }
+                }
                 other => {
                     warnings.push(format!(
                         "option {identifier:?} has unknown type {other:?}; treated as text"
@@ -928,16 +956,37 @@ mod tests {
                   "values": ["a", "b"], "value labels": ["A", "B"] },
                 { "identifier": "bold", "type": "boolean", "default value": true },
                 { "identifier": "key", "type": "secret" },
-                { "identifier": "info", "type": "heading" }
+                { "identifier": "info", "type": "heading" },
+                {
+                    "identifier": "exe_path",
+                    "type": "path",
+                    "filters": ["exe"],
+                    "default value": "%LOCALAPPDATA%\\Programs\\App\\App.exe",
+                    "detect": {
+                        "env": ["APP_EXE"],
+                        "app names": ["Example App"],
+                        "executable": "App.exe",
+                        "candidates": ["%LOCALAPPDATA%\\Programs\\App\\App.exe"]
+                    }
+                }
             ]
         }));
 
         let opts = &built.extension.options;
-        assert_eq!(opts.len(), 4);
+        assert_eq!(opts.len(), 5);
         assert!(matches!(&opts[0].kind, OptionType::Multiple { values, .. } if values.len() == 2));
         assert_eq!(opts[1].default_value.as_deref(), Some("1"));
         assert_eq!(opts[2].kind, OptionType::Secret);
         assert_eq!(opts[3].kind, OptionType::Heading);
+        assert!(matches!(
+            &opts[4].kind,
+            OptionType::Path { detect, filters }
+                if filters == &["exe"]
+                    && detect.env == ["APP_EXE"]
+                    && detect.app_names == ["Example App"]
+                    && detect.executable.as_deref() == Some("App.exe")
+                    && detect.candidates == ["%LOCALAPPDATA%\\Programs\\App\\App.exe"]
+        ));
     }
 
     /// A secret with a default would end up written to the config file, which

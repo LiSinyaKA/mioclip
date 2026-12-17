@@ -5,8 +5,9 @@ import {Input} from 'nsh/base';
 import {Icon} from './Icon';
 import {icons} from './ActionButton';
 import {AppleSegmented, AppleSelect, AppleSwitch, IconButton, Choice, Setting} from './controls';
+import {Toolbar} from 'mioclip-native';
 
-type Field = {id:string; label:string; hint?:string; kind:'choice'|'text'|'multiline'|'toggle'|'secret'|'heading'; value?:string; choices?:{label:string;value:string}[]};
+type Field = {id:string; label:string; hint?:string; kind:'choice'|'text'|'multiline'|'path'|'toggle'|'secret'|'heading'; value?:string; choices?:{label:string;value:string}[]; filters?:string[]};
 export type Extension = {version?:string; online:boolean; id:string; name:string; separator:boolean; enabled:boolean; builtin:boolean; error:string|null; icon?:string|null; description?:string; fields:Field[]};
 export type Change = (key:string, value:string, enabled:boolean)=>boolean;
 
@@ -111,6 +112,10 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
             <AppleSegmented size="sm" options={f.choices} value={patch()[f.id]??f.value??''} onChange={value=>update(f.id,value)}/> :
             <AppleSelect accessibilityLabel={t(f.label)} items={f.choices.map(c=>({title:c.label,value:c.value}))} value={patch()[f.id]??f.value??''} onChange={value=>update(f.id,value)}/>)}
           {(f.kind==='text'||f.kind==='multiline') && <Input accessibilityLabel={t(f.label)} multiline={f.kind==='multiline'} class="min-h-9 px-3 rounded-md border border-border text-foreground bg-background" value={patch()[f.id]??f.value??''} onChange={({value})=>update(f.id,value)}/>}
+          {f.kind==='path' && <View class="flex-row items-center gap-2">
+            <Input accessibilityLabel={t(f.label)} class="flex-1 min-w-0 min-h-9 px-3 rounded-md border border-border text-foreground bg-background" value={patch()[f.id]??f.value??''} onChange={({value})=>update(f.id,value)}/>
+            <Choice icon="folder" label={t('浏览')} selected={false} onPress={()=>{void Toolbar.pickFilePath((f.filters??['exe']).join(',')).then(picked=>{if(picked)update(f.id,picked);});}}/>
+          </View>}
           {f.kind==='secret' && <Text class="text-muted-foreground text-[12px]">{t('暂不支持编辑密钥。')}</Text>}
         </View>)}
         {!!Object.keys(patch()).length && <View class="flex-row gap-2">

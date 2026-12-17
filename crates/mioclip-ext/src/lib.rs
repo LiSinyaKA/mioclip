@@ -16,7 +16,7 @@ pub use config::{Format, LoadedConfig};
 pub use keycombo::{Chord, Key, KeyStep, Modifiers};
 pub use matching::{Match, Matcher};
 pub use model::{
-    Action, ActionKind, Extension, KeyCombo, OptionDef, OptionType, ScriptSource, Step,
+    Action, ActionKind, Extension, KeyCombo, OptionDef, OptionType, PathDetect, ScriptSource, Step,
     set_preferred_language, user_language,
 };
 pub use registry::{ExtensionEntry, ExtensionState};

@@ -368,7 +368,8 @@ fn deliver(event: Message) {
         .unwrap_or_else(|| mioclip_core::Anchor::at(s.mouse_end, Place::Below));
     // SAFETY: no ownership of the source window, invalid handles return zero.
     let scale = unsafe { GetDpiForWindow(win::to_hwnd(s.hwnd)) }.max(96) as f64 / 96.;
-    let y = if anchor.place == Place::Above && anchor.avoid_top as f64 > 47. * scale {
+    let placed_above = anchor.place == Place::Above && anchor.avoid_top as f64 > 47. * scale;
+    let y = if placed_above {
         anchor.avoid_top as f64 / scale - 43.
     } else {
         anchor.avoid_bottom as f64 / scale
@@ -381,7 +382,14 @@ fn deliver(event: Message) {
         stats::PopupTrigger::Selection
     };
     let rev = m.revision.wrapping_add(1);
-    m.event = json!({"x":anchor.x as f64/scale,"y":y,"labels":labels,"rev":rev}).to_string();
+    m.event = json!({
+        "x": anchor.x as f64 / scale,
+        "y": y,
+        "place": if placed_above { "above" } else { "below" },
+        "labels": labels,
+        "rev": rev
+    })
+    .to_string();
     m.revision = rev;
     m.buttons = buttons;
     m.source = s.hwnd;
@@ -542,7 +550,14 @@ impl Toolbar {
         m.stats.record_extension(&ext_id, stats::LocalNow::now());
         let stay = job.actions[job.index].action.stay_visible;
         if !stay {
-            m.dismiss();
+            // App.tsx owns the animated close after displaying button confirmation feedback;
+            // clearing model state directly avoids racing with a redundant `hide` event.
+            m.buttons.clear();
+            m.source = 0;
+            m.shared.set_bar_hwnd(0);
+            if m.event == "hide" {
+                m.event.clear();
+            }
         }
         let modifiers = mioclip_exec::current_modifiers();
         std::thread::spawn(move || action_runner::run_job(job, modifiers));
@@ -597,5 +612,59 @@ impl Toolbar {
             .stats
             .query_range(&range, stats::LocalNow::now())
             .to_string()
+    }
+    /// Open a native file picker and return the selected file path, or empty string if cancelled.
+    pub async fn pick_file_path(filters: String) -> String {
+        nsh_core::prelude::blocking(move || {
+            let exts: Vec<String> = filters
+                .split(',')
+                .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let mut filter_utf16: Vec<u16> = Vec::new();
+            if !exts.is_empty() {
+                let pattern = exts
+                    .iter()
+                    .map(|e| format!("*.{e}"))
+                    .collect::<Vec<_>>()
+                    .join(";");
+                let label = format!("Files ({pattern})");
+                filter_utf16.extend(label.encode_utf16());
+                filter_utf16.push(0);
+                filter_utf16.extend(pattern.encode_utf16());
+                filter_utf16.push(0);
+            }
+            filter_utf16.extend("All Files (*.*)\0*.*\0".encode_utf16());
+            filter_utf16.push(0);
+
+            let mut file_buf = vec![0u16; 4096];
+            let mut ofn = windows::Win32::UI::Controls::Dialogs::OPENFILENAMEW {
+                lStructSize: std::mem::size_of::<
+                    windows::Win32::UI::Controls::Dialogs::OPENFILENAMEW,
+                >() as u32,
+                lpstrFilter: windows::core::PCWSTR(filter_utf16.as_ptr()),
+                lpstrFile: windows::core::PWSTR(file_buf.as_mut_ptr()),
+                nMaxFile: file_buf.len() as u32,
+                Flags: windows::Win32::UI::Controls::Dialogs::OFN_FILEMUSTEXIST
+                    | windows::Win32::UI::Controls::Dialogs::OFN_PATHMUSTEXIST
+                    | windows::Win32::UI::Controls::Dialogs::OFN_NOCHANGEDIR,
+                ..Default::default()
+            };
+            // SAFETY: filter_utf16 and file_buf outlive synchronous GetOpenFileNameW.
+            let ok = unsafe {
+                windows::Win32::UI::Controls::Dialogs::GetOpenFileNameW(&mut ofn).as_bool()
+            };
+            if ok {
+                let len = file_buf
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(file_buf.len());
+                String::from_utf16_lossy(&file_buf[..len])
+            } else {
+                String::new()
+            }
+        })
+        .await
+        .unwrap_or_default()
     }
 }

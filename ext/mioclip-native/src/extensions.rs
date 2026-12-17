@@ -18,6 +18,10 @@ pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
         let mut item=json!({"id":def.identifier,"label":def.label.as_ref().unwrap_or(&def.identifier),"hint":def.description});
         let kind=match &def.kind {
             OptionType::String{multiline}=> if *multiline {"multiline"}else{"text"},
+            OptionType::Path{filters,..}=>{
+                item["filters"]=Value::Array(filters.iter().map(|v|json!(v)).collect());
+                "path"
+            },
             OptionType::Boolean=>"toggle",
             OptionType::Multiple{values,labels}=>{
                 item["choices"]=Value::Array(values.iter().enumerate().map(|(i,v)|json!({"value":v,"label":labels.get(i).unwrap_or(v)})).collect());
@@ -79,7 +83,7 @@ pub fn edit(entries: &[ExtensionEntry], prefs: &mut Settings, payload: &str) -> 
             .find(|o| o.identifier == *key)
             .ok_or("未知选项")?;
         let valid = match &def.kind {
-            OptionType::String { .. } => true,
+            OptionType::String { .. } | OptionType::Path { .. } => true,
             OptionType::Boolean => matches!(value.as_str(), "0" | "1"),
             OptionType::Multiple { values, .. } => values.contains(value),
             OptionType::Secret | OptionType::Heading => false,

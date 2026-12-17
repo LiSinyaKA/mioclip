@@ -5,14 +5,14 @@ import {t,english} from './src/ui/i18n';
 import { Rules } from "./src/ui/Rules";
 import { Statistics } from "./src/ui/Statistics";
 import { ruleSubscriptionController, type RuleSubscriptionView } from "./src/ui/RuleSubscriptions";
-import { openUrl, mount, signal, effect, cleanup, Scroll, Text, View } from 'nsh';
+import { openUrl, mount, signal, effect, cleanup, reduceMotion, Scroll, Text, View } from 'nsh';
 import { Application, Tray, Window, isAvailable, titleBar } from 'nsh/desktop';
 import { Button, Input } from 'nsh/base';
 import { ButtonTooltip } from './src/ui/ButtonTooltip';
 import logo from './icon.png';
 import { showStartupHud } from './src/ui/StartupHud';
 import { Choice, Setting, AppleSelect, IconButton } from './src/ui/controls';
-import { ActionToolbar, BAR_HEIGHT, barWidth, type Action } from './src/ui/ActionButton';
+import { ActionToolbar, BAR_HEIGHT, BAR_PAD_BOTTOM, BAR_PAD_TOP, BAR_PAD_X, barWidth, CONFIRM_PILL_MIN_WIDTH, confirmLabelFor, createSelectionBarController, SelectionBarOverlay, type Action, type ActionBarPayload } from './src/ui/ActionButton';
 import { installer } from './src/ui/Installer';
 import { ExtensionGlyph, ExtensionList, type Extension } from './src/ui/ExtensionList';
 import { Toolbar } from 'mioclip-native';
@@ -28,7 +28,7 @@ type State = Preferences & {
   subscriptions: RuleSubscriptionView[];
   activeRuleCount: number;
 };
-type ActionBar = {x: number; y: number; rev: number; labels: Action[]};
+type ActionBar = ActionBarPayload;
 import { Sidebar, pages } from './src/ui/Sidebar';
 import { Icon, type IconName } from './src/ui/Icon';
 import { AppleCard, material, cardSurfaceClass, UiPageTransition } from './src/ui/Surface';
@@ -62,9 +62,12 @@ function MioClip() {
 
 
   const error = signal('');
-  const actions = signal<ActionBar>({ x: 0, y: 0, rev: 0, labels: [] });
+  const actions = signal<ActionBar>({ x: 0, y: 0, rev: 0, place: 'below', labels: [] });
+  const barController = createSelectionBarController();
   let disposed = false;
   let activeBarTimer: ReturnType<typeof setInterval> | undefined;
+  let hwndSyncTimers: ReturnType<typeof setTimeout>[] = [];
+  let pendingActionExitRev: number | null = null;
   let trimTimer: ReturnType<typeof setTimeout> | undefined;
   const clearTrimTimer = () => {
     if (trimTimer !== undefined) {
@@ -80,7 +83,22 @@ function MioClip() {
       if (!disposed && !mainOpenRef) Toolbar.trimMemory();
     }, delayMs);
   };
+  const clearHwndSyncTimers = () => {
+    for (const timer of hwndSyncTimers) clearTimeout(timer);
+    hwndSyncTimers = [];
+  };
+  const scheduleHwndSync = () => {
+    clearHwndSyncTimers();
+    for (const delay of [16, 50]) {
+      hwndSyncTimers.push(setTimeout(() => {
+        if (disposed || !Window.get('selection')) return;
+        const ev = Toolbar.poll();
+        if (ev) handleToolbarEvent(ev);
+      }, delay));
+    }
+  };
   const stopActiveBarGuard = () => {
+    clearHwndSyncTimers();
     if (activeBarTimer !== undefined) {
       clearInterval(activeBarTimer);
       activeBarTimer = undefined;
@@ -93,27 +111,86 @@ function MioClip() {
       if (event) handleToolbarEvent(event);
     }, 100);
   };
-  function close() {
+  function closeImmediate() {
+    barController.cancelExit();
+    pendingActionExitRev = null;
     stopActiveBarGuard();
     Window.get('selection')?.close();
   }
+  function close() {
+    closeImmediate();
+  }
   function handleToolbarEvent(event: string) {
     if (!event) return;
-    if (event === 'hide') { close(); return; }
+    if (event === 'hide') {
+      if (pendingActionExitRev !== null && pendingActionExitRev === actions().rev) {
+        return;
+      }
+      if (!Window.get('selection')) {
+        closeImmediate();
+        return;
+      }
+      barController.playExit({
+        variant: 'dismiss',
+        place: actions().place ?? 'below',
+        onDone: closeImmediate,
+      });
+      return;
+    }
     const next: ActionBar = JSON.parse(event);
     next.labels = next.labels.map(action=>({...action,title:t(action.title)}));
+    barController.cancelExit();
+    pendingActionExitRev = null;
     actions.set(next);
-    const width = barWidth(next.labels);
-    const size = {width, height: BAR_HEIGHT};
-    const origin = {x: next.x - width / 2, y: next.y};
+    const pillWidth = barWidth(next.labels);
+    const overlayWidth = Math.max(pillWidth, CONFIRM_PILL_MIN_WIDTH) + BAR_PAD_X * 2;
+    const size = {width: overlayWidth, height: BAR_HEIGHT + BAR_PAD_TOP + BAR_PAD_BOTTOM};
+    const origin = {x: next.x - overlayWidth / 2, y: next.y - BAR_PAD_TOP};
     const existing = Window.get('selection');
-    if (existing) existing.setBounds({origin, size});
-    else Window.open(() => (
-      <ActionToolbar actions={actions().labels} onAction={index => {
-        if (!Toolbar.run(actions().rev,index)) close();
-        if (mainOpenRef) refreshState();
-      }}/>
-    ), {id:'selection', title:'MioClip Actions',kind:'overlay', focusable:false, pointerEvents:'auto', defaultPosition:origin,defaultSize:size});
+    if (existing) {
+      existing.setBounds({origin, size});
+      barController.playEnter(next.place ?? 'below');
+    } else {
+      Window.open(() => (
+        <SelectionBarOverlay
+          actions={actions}
+          controller={barController}
+          onAction={index => {
+            const bar = actions();
+            const stay = Toolbar.run(bar.rev, index);
+            if (!stay) {
+              pendingActionExitRev = bar.rev;
+              barController.playExit({
+                delayMs: reduceMotion() ? 240 : 360,
+                variant: 'confirm',
+                place: bar.place ?? 'below',
+                confirmText: confirmLabelFor(bar.labels[index]),
+                onDone: () => {
+                  if (pendingActionExitRev === bar.rev) pendingActionExitRev = null;
+                  closeImmediate();
+                  if (mainOpenRef) refreshState();
+                },
+              });
+            } else if (mainOpenRef) {
+              refreshState();
+            }
+          }}
+        />
+      ), {
+        id:'selection',
+        title:'MioClip Actions',
+        kind:'overlay',
+        transparent:true,
+        shadow:false,
+        focusable:false,
+        activate:false,
+        taskbar:false,
+        pointerEvents:'box-none',
+        defaultPosition:origin,
+        defaultSize:size,
+      });
+    }
+    scheduleHwndSync();
     startActiveBarGuard();
     if (mainOpenRef) refreshState();
   }
@@ -286,7 +363,7 @@ function MioClip() {
       .map((entry, idx) => ({ entry, idx, count: counts[entry.id] ?? 0 }))
       .sort((a, b) => b.count - a.count || a.idx - b.idx);
   };
-  return <Window id="main" open={mainOpen()} onOpenChange={({open})=>{mainOpenRef=open;mainOpen.set(open);if(open){clearTrimTimer();refreshState();}else{scheduleTrim(500);}}} onFocusChange={({focused})=>{if(focused){refreshState();void updates.check();void ruleSubs.sync('',false);}}} title="MioClip" titleBar={{style:'hidden',height:42}} defaultSize={{width:920,height:625}} minSize={{width:760,height:500}} defaultPosition="center" backdrop={material()}>
+  return <Window id="main" open={mainOpen()} onOpenChange={({open})=>{mainOpenRef=open;mainOpen.set(open);if(open){clearTrimTimer();refreshState();}else{scheduleTrim(500);}}} onFocusChange={({focused})=>{if(focused){refreshState();void updates.check();void ruleSubs.sync('',false);}}} title="MioClip" titleBar={{style:'hidden',height:42}} defaultSize={{width:910,height:620}} minSize={{width:760,height:500}} defaultPosition="center" backdrop={material()}>
     <View class={`flex-1 flex-row min-w-0 min-h-0 ${material()==='none'?'bg-background':material()==='hud'?'bg-[#F4F5F7]/[0.48] dark:bg-[#1A1A1E]/[0.48]':'bg-transparent'}`}>
       <Sidebar hasUpdate={!!updates.available()} tab={tab()} auto={!!state().auto} hold={!!state().hold} counts={[0,active().length,rules()]} onSelect={i=>{tab.set(i);error.set('');}} onToggle={(k,v)=>{change(k,'',v);}}/>
       <View class="flex-1 min-w-0 min-h-0">

@@ -334,16 +334,38 @@ pub fn option_value(
     stored: Option<&HashMap<String, String>>,
 ) -> String {
     use mioclip_ext::model::OptionType;
-    stored
+    if let Some(val) = stored
         .and_then(|m| m.get(&def.identifier))
-        .cloned()
-        .or_else(|| def.default_value.clone())
-        .or_else(|| match &def.kind {
-            OptionType::Multiple { values, .. } => values.first().cloned(),
-            OptionType::Boolean => Some("0".to_string()),
-            _ => None,
+        .filter(|v| !v.trim().is_empty())
+    {
+        return match &def.kind {
+            OptionType::Path { .. } => mioclip_core::win::expand_env_vars(val),
+            _ => val.clone(),
+        };
+    }
+
+    match &def.kind {
+        OptionType::Path { detect, .. } => mioclip_core::win::detect_installed_executable(
+            &detect.env,
+            &detect.app_names,
+            detect.executable.as_deref(),
+            &detect.candidates,
+        )
+        .or_else(|| {
+            def.default_value
+                .as_deref()
+                .or_else(|| detect.candidates.first().map(String::as_str))
+                .map(mioclip_core::win::expand_env_vars)
         })
-        .unwrap_or_default()
+        .unwrap_or_default(),
+        OptionType::Multiple { values, .. } => def
+            .default_value
+            .clone()
+            .or_else(|| values.first().cloned())
+            .unwrap_or_default(),
+        OptionType::Boolean => def.default_value.clone().unwrap_or_else(|| "0".to_string()),
+        _ => def.default_value.clone().unwrap_or_default(),
+    }
 }
 /// The flat options map the matcher and the URL tier see: every option of
 /// every enabled extension, stored value or declared default.

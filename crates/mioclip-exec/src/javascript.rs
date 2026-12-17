@@ -256,6 +256,51 @@ pub(super) fn run(
             .set("__mioclip_native_run", run_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
+        // 6b. Native spawn: launches detached GUI/CLI processes without blocking or stealing focus
+        let spawn_fn = Function::new(ctx.clone(), move |cmd: String, args_json: String| -> String {
+            let mut command = Command::new(&cmd);
+            command.stdin(std::process::Stdio::null());
+            command.stdout(std::process::Stdio::null());
+            command.stderr(std::process::Stdio::null());
+
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                command.creation_flags(CREATE_NO_WINDOW);
+            }
+
+            if let Ok(args_list) = serde_json::from_str::<Vec<String>>(&args_json) {
+                tracing::info!(cmd = %cmd, args_count = args_list.len(), "spawning detached process from JS");
+                tracing::trace!(cmd = %cmd, args = ?args_list, "spawn arguments");
+                command.args(args_list);
+            } else {
+                tracing::info!(cmd = %cmd, "spawning detached process from JS");
+            }
+
+            match command.spawn() {
+                Ok(child) => serde_json::json!({
+                    "ok": true,
+                    "pid": child.id(),
+                    "error": ""
+                })
+                .to_string(),
+                Err(e) => {
+                    tracing::warn!(cmd = %cmd, error = %e, "failed to spawn detached process from JS");
+                    serde_json::json!({
+                        "ok": false,
+                        "pid": 0,
+                        "error": e.to_string()
+                    })
+                    .to_string()
+                }
+            }
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_spawn", spawn_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
         // 7. Native fetch: handles HTTP requests with clamped timeout & preserves 4xx/5xx status
         let fetch_fn = Function::new(
             ctx.clone(),
@@ -528,6 +573,9 @@ globalThis.mioclip = {{
     run: function(cmd, args) {{
         return JSON.parse(__mioclip_native_run(String(cmd), JSON.stringify(args || [])));
     }},
+    spawn: function(cmd, args) {{
+        return JSON.parse(__mioclip_native_spawn(String(cmd), JSON.stringify(args || [])));
+    }},
     fetch: function(url, opts) {{
         var res = JSON.parse(__mioclip_native_fetch(String(url), JSON.stringify(opts || {{}})));
         if (res.error) {{
@@ -554,6 +602,7 @@ globalThis.popclip = {{
     options: globalThis.mioclip.options,
     pressKey: globalThis.mioclip.pressKey,
     run: globalThis.mioclip.run,
+    spawn: globalThis.mioclip.spawn,
     fetch: globalThis.mioclip.fetch,
     readClipboard: globalThis.mioclip.readClipboard,
     copy: globalThis.mioclip.copy,
@@ -824,6 +873,21 @@ mod tests {
         );
         let res = run(&code, None, None, &inv).unwrap();
         assert_eq!(res, Some("mioclip_cli_test".into()));
+    }
+
+    #[test]
+    fn javascript_spawn_detached_returns_pid() {
+        let options = HashMap::new();
+        let inv = test_inv("test", "test", &options);
+        let code = ScriptSource::Inline(
+            r#"
+            const res = mioclip.spawn("cmd", ["/c", "exit", "0"]);
+            return res.ok && res.pid > 0 ? "spawn_ok" : "fail:" + res.error;
+            "#
+            .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(res, Some("spawn_ok".into()));
     }
 
     #[test]

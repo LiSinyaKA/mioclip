@@ -19,9 +19,11 @@ use crate::types::Point;
 
 mod apps;
 mod browser_url;
+mod detect;
 
 pub use apps::*;
 pub use browser_url::*;
+pub use detect::*;
 
 /// How long a notification-state answer is reused.
 ///
