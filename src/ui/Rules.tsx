@@ -57,7 +57,7 @@ export function Rules(props: {
       subtitle={site()?t('在匹配的网页中暂停划词。使用 *.example.com 包含子域名。'):(english()?'New rules silence the toolbar. Select a capture mode for each app.':'新添加的应用默认静默。可为每个应用单独选择取词方式。')} bodyClass="gap-1.5">
       <View class="flex-row gap-2 items-center">
         <Input class={field()} accessibilityLabel={site()?t('网址规则'):t('应用规则')} value={draft()} onChange={({value})=>{draft.set(value);notice.set('');}} onSubmit={()=>add(draft())} placeholder={site()?t('例如 figma.com'):t('例如 notepad.exe')}/>
-        <Button disabled={!draft().trim()} accessibilityLabel={t('添加规则')} onPress={()=>add(draft())} class="h-9 px-3 flex-row items-center gap-1 rounded-lg bg-primary disabled:opacity-50 active:opacity-80"><Icon name="plus" size={14} tone="primary-foreground"/><Text class="text-primary-foreground font-medium text-[13px]">{t('添加规则')}</Text></Button>
+        <Button disabled={!draft().trim()} accessibilityLabel={t('添加规则')} onPress={()=>add(draft())} class="h-9 px-3 flex-row items-center gap-1 rounded-lg bg-primary hover:opacity-90 disabled:opacity-50 active:opacity-80"><Icon name="plus" size={14} tone="primary-foreground"/><Text class="text-primary-foreground font-medium text-[13px]">{t('添加规则')}</Text></Button>
       </View>
       {!site() && <View class="flex-row gap-1">
         <Choice icon="folder" label={english()?'Choose .exe…':'选择 .exe 文件…'} selected={false} onPress={()=>void browse()}/>

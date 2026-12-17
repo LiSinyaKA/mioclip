@@ -137,7 +137,11 @@ export function ActionButton(props: {action:Action; onPress:()=>void; showConfir
     <Button accessibilityLabel={props.action.title} selected={confirmed()} onPress={handlePress} onPressDown={handlePressDown} onPressUp={handlePressUp}
       tooltip={<ButtonTooltip label={props.action.title}/>}
       style={{width:width(props.action)}}
-      class="items-center justify-center h-[35px] rounded-[8px] hover:bg-black/[0.07] dark:hover:bg-white/[0.12] active:bg-black/[0.13] dark:active:bg-white/[0.18] selected:bg-primary focus-visible:border focus-visible:border-primary">
+      class={`items-center justify-center h-[35px] rounded-[8px] focus-visible:border focus-visible:border-primary ${
+        confirmed()
+          ? 'bg-primary'
+          : 'hover:bg-black/[0.07] dark:hover:bg-white/[0.12] active:bg-black/[0.13] dark:active:bg-white/[0.18]'
+      }`}>
       <View class="flex-1 items-center justify-center" style={pressMotion.style}>
         {hasVectorIcon(props.action)
           ? (confirmed()
