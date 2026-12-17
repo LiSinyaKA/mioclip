@@ -498,7 +498,7 @@ function MioClip() {
             <View class={`p-6 flex-row items-center gap-2 ${panel()}`}>
               <View class="flex-1 gap-1">
                 <Text class="font-semibold text-[22px] text-foreground">MioClip</Text>
-                <Text class={caption}>v{updates.info.version??"0.1.2"} · Windows</Text>
+                <Text class={caption}>v{updates.info.version??"0.1.3"} · Windows</Text>
               </View>
               {[
                 {label: english()?'GitHub repository':'GitHub 仓库', icon:'github' as IconName, url:'https://github.com/mioclip/mioclip'},
