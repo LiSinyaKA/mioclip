@@ -7,7 +7,7 @@
 pub mod gesture;
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
@@ -47,6 +47,8 @@ static LEFT_DOWN: AtomicBool = AtomicBool::new(false);
 static DOWN_X: AtomicI32 = AtomicI32::new(0);
 static DOWN_Y: AtomicI32 = AtomicI32::new(0);
 static DRAG_EXCEEDED: AtomicBool = AtomicBool::new(false);
+static DRAG_SAW_IBEAM: AtomicBool = AtomicBool::new(false);
+static LAST_CURSOR_SAMPLE_MS: AtomicU32 = AtomicU32::new(0);
 
 pub fn callback_hits() -> usize {
     CALLBACK_HITS.load(Ordering::Relaxed)
@@ -163,21 +165,37 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 /// Nothing here may be deferred to the consumer: by the time the queue drains,
 /// the modifier keys, the cursor shape and the window rect have all moved on.
 fn snapshot(message: u32, info: &MSLLHOOKSTRUCT) -> Option<RawMouseEvent> {
+    let mut saw_ibeam = false;
     let kind = match message {
         WM_LBUTTONDOWN => {
             DOWN_X.store(info.pt.x, Ordering::Relaxed);
             DOWN_Y.store(info.pt.y, Ordering::Relaxed);
             DRAG_EXCEEDED.store(false, Ordering::Relaxed);
+            DRAG_SAW_IBEAM.store(false, Ordering::Relaxed);
+            LAST_CURSOR_SAMPLE_MS.store(info.time, Ordering::Relaxed);
             LEFT_DOWN.store(true, Ordering::Relaxed);
             MouseEventKind::LeftDown
         }
         WM_LBUTTONUP => {
             LEFT_DOWN.store(false, Ordering::Relaxed);
             DRAG_EXCEEDED.store(false, Ordering::Relaxed);
+            saw_ibeam = DRAG_SAW_IBEAM.swap(false, Ordering::Relaxed);
             MouseEventKind::LeftUp
         }
         WM_MOUSEMOVE => {
-            if !LEFT_DOWN.load(Ordering::Relaxed) || DRAG_EXCEEDED.load(Ordering::Relaxed) {
+            if !LEFT_DOWN.load(Ordering::Relaxed) {
+                return None;
+            }
+            if !DRAG_SAW_IBEAM.load(Ordering::Relaxed) {
+                let last_sample = LAST_CURSOR_SAMPLE_MS.load(Ordering::Relaxed);
+                if info.time.wrapping_sub(last_sample) >= 20 {
+                    LAST_CURSOR_SAMPLE_MS.store(info.time, Ordering::Relaxed);
+                    if crate::win::is_cursor_ibeam(current_cursor()) {
+                        DRAG_SAW_IBEAM.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            if DRAG_EXCEEDED.load(Ordering::Relaxed) {
                 return None;
             }
             let dx = i64::from(info.pt.x - DOWN_X.load(Ordering::Relaxed));
@@ -192,11 +210,13 @@ fn snapshot(message: u32, info: &MSLLHOOKSTRUCT) -> Option<RawMouseEvent> {
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             LEFT_DOWN.store(false, Ordering::Relaxed);
             DRAG_EXCEEDED.store(false, Ordering::Relaxed);
+            DRAG_SAW_IBEAM.store(false, Ordering::Relaxed);
             MouseEventKind::Wheel
         }
         WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
             LEFT_DOWN.store(false, Ordering::Relaxed);
             DRAG_EXCEEDED.store(false, Ordering::Relaxed);
+            DRAG_SAW_IBEAM.store(false, Ordering::Relaxed);
             MouseEventKind::OtherDown
         }
         _ => return None,
@@ -208,13 +228,10 @@ fn snapshot(message: u32, info: &MSLLHOOKSTRUCT) -> Option<RawMouseEvent> {
 
     let (cursor, hwnd, root_hwnd, window_rect, foreground_hwnd, foreground_rect) = if is_left_button
     {
-        let mut ci = CURSORINFO {
-            cbSize: size_of::<CURSORINFO>() as u32,
-            ..Default::default()
-        };
-        let cursor = unsafe { GetCursorInfo(&mut ci) }
-            .map(|()| ci.hCursor.0 as isize)
-            .unwrap_or(0);
+        let cursor = current_cursor();
+        if kind == MouseEventKind::LeftDown && crate::win::is_cursor_ibeam(cursor) {
+            DRAG_SAW_IBEAM.store(true, Ordering::Relaxed);
+        }
 
         let fg = unsafe { GetForegroundWindow() };
         let mut fg_rect = RECT::default();
@@ -294,12 +311,23 @@ fn snapshot(message: u32, info: &MSLLHOOKSTRUCT) -> Option<RawMouseEvent> {
         foreground_hwnd,
         foreground_rect,
         cursor,
+        saw_ibeam,
         clipboard_sequence: if kind == MouseEventKind::LeftUp {
             unsafe { GetClipboardSequenceNumber() }
         } else {
             0
         },
     })
+}
+
+fn current_cursor() -> isize {
+    let mut ci = CURSORINFO {
+        cbSize: size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetCursorInfo(&mut ci) }
+        .map(|()| ci.hCursor.0 as isize)
+        .unwrap_or(0)
 }
 
 fn key_down(vk: u16) -> bool {

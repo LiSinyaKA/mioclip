@@ -17,6 +17,9 @@ use nsh_core::prelude::*;
 use serde_json::json;
 use std::{
     collections::HashMap,
+    fs::{File, OpenOptions},
+    io::{self, Write},
+    path::PathBuf,
     sync::{Arc, LazyLock, Mutex, atomic::Ordering},
 };
 use windows::Win32::UI::{
@@ -48,7 +51,76 @@ struct Model {
     started: bool,
 }
 
+const DEFAULT_DEBUG_FILTER: &str = "mioclip_native=debug,mioclip_runtime=debug,mioclip_core=debug,mioclip_exec=debug,mioclip_ext=info";
+
+struct TeeWriter(Option<Arc<Mutex<File>>>);
+
+impl Write for TeeWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let _ = io::stderr().write_all(buf);
+        if let Some(file) = &self.0
+            && let Ok(mut guard) = file.lock()
+        {
+            let _ = guard.write_all(buf);
+            let _ = guard.flush();
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let _ = io::stderr().flush();
+        if let Some(file) = &self.0
+            && let Ok(mut guard) = file.lock()
+        {
+            let _ = guard.flush();
+        }
+        Ok(())
+    }
+}
+
+fn init_tracing() {
+    let rust_log = std::env::var("RUST_LOG")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let debug_flag = std::env::var("MIOCLIP_DEBUG")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .is_some_and(|s| !s.is_empty() && s != "0" && s != "false");
+
+    let filter = match rust_log {
+        Some(spec) => tracing_subscriber::EnvFilter::try_new(&spec)
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_DEBUG_FILTER)),
+        None if debug_flag => tracing_subscriber::EnvFilter::new(DEFAULT_DEBUG_FILTER),
+        None => return,
+    };
+
+    let log_path: Option<PathBuf> =
+        settings::config_path().and_then(|p| p.parent().map(|dir| dir.join("mioclip.log")));
+    let file = log_path.as_ref().and_then(|path| {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(path)
+            .ok()
+            .map(|f| Arc::new(Mutex::new(f)))
+    });
+
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_writer(move || TeeWriter(file.clone()))
+        .try_init();
+
+    tracing::info!(log_file = ?log_path, "MioClip debug tracing initialized");
+}
+
 static MODEL: LazyLock<Mutex<Model>> = LazyLock::new(|| {
+    init_tracing();
     protocol::register_if_packaged();
     let mut prefs = settings::config_path()
         .map(|path| Settings::load(&path).0)
@@ -351,6 +423,13 @@ fn deliver(event: Message) {
             m.prefs.auto_trigger
         };
     if !trigger_ok || !catalog::allowed_with_rules(&m.compiled_rules, &s, hotkey) {
+        tracing::debug!(
+            process = %s.process,
+            trigger_ok,
+            hotkey,
+            is_hold = s.is_hold(),
+            "deliver suppressed by trigger/rules"
+        );
         m.dismiss();
         return;
     }
@@ -368,6 +447,13 @@ fn deliver(event: Message) {
         separator = false;
     }
     if buttons.is_empty() {
+        tracing::debug!(
+            process = %s.process,
+            chars = s.text.chars().count(),
+            deferred = s.deferred,
+            is_editable = s.is_editable,
+            "deliver suppressed: no matching actions"
+        );
         m.dismiss();
         return;
     }
@@ -380,6 +466,13 @@ fn deliver(event: Message) {
     let placed_above = anchor.place == Place::Above && anchor.avoid_top as f64 > 47. * scale;
     let y = if placed_above {
         anchor.avoid_top as f64 / scale - 43.
+    } else if anchor.place == Place::Above
+        && s.pos_level != mioclip_core::PosLevel::SelFull
+        && (anchor.avoid_bottom - s.mouse_end.y) as f64 > 240. * scale
+    {
+        // Tall upward mouse-only selection hit the top edge of the screen: stay just below
+        // the cursor rather than jumping hundreds of pixels down to the start of the drag.
+        (s.mouse_end.y as f64 + (16 + m.prefs.bar_offset) as f64) / scale
     } else {
         anchor.avoid_bottom as f64 / scale
     };
@@ -403,6 +496,15 @@ fn deliver(event: Message) {
     m.buttons = buttons;
     m.source = s.hwnd;
     m.stats.record_popup(trigger, stats::LocalNow::now());
+    tracing::debug!(
+        process = %s.process,
+        method = ?s.method,
+        deferred = s.deferred,
+        chars = s.text.chars().count(),
+        buttons = m.buttons.len(),
+        rev,
+        "deliver showing bar"
+    );
     EVENT_WAITER.notify();
 }
 

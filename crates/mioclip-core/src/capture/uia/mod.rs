@@ -170,6 +170,15 @@ impl UiaCapture {
         self.point_editability(point, false) == PointEditability::Editable
     }
 
+    /// Query only the leaf UIA control type at a screen point (no ancestor walk or TextPattern).
+    pub fn control_type_at(&self, point: crate::types::Point) -> Option<ControlType> {
+        let pt = uiautomation::types::Point::new(point.x, point.y);
+        self.automation
+            .element_from_point(pt)
+            .ok()
+            .and_then(|el| el.get_control_type().ok())
+    }
+
     /// Evaluates the tri-state editability of the control at `point`.
     ///
     /// Distinguishes three states:
@@ -380,14 +389,7 @@ impl UiaCapture {
         }
 
         let mut attempt = self.at_focus();
-        if cursor_ct.is_some()
-            && matches!(
-                attempt.control_type,
-                None | Some(ControlType::Document | ControlType::Window | ControlType::Pane)
-            )
-        {
-            attempt.control_type = cursor_ct;
-        }
+        attempt.control_type = resolve_fallback_control_type(cursor_ct, attempt.control_type);
         attempt
     }
 
@@ -533,6 +535,27 @@ pub(super) fn text_pattern(element: &UIElement) -> Option<UITextPattern> {
     Some(pattern)
 }
 
+fn resolve_fallback_control_type(
+    cursor_ct: Option<ControlType>,
+    focus_ct: Option<ControlType>,
+) -> Option<ControlType> {
+    if matches!(
+        cursor_ct,
+        Some(ControlType::Text | ControlType::Edit | ControlType::Document | ControlType::Group)
+    ) {
+        return cursor_ct;
+    }
+    if cursor_ct.is_some()
+        && matches!(
+            focus_ct,
+            None | Some(ControlType::Document | ControlType::Window | ControlType::Pane)
+        )
+    {
+        return cursor_ct;
+    }
+    focus_ct
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,5 +676,28 @@ mod tests {
         assert!(!is_url_like_value(""));
         assert!(!is_url_like_value("Hello world"));
         assert!(!is_url_like_value("first line\nhttps://example.com"));
+    }
+
+    #[test]
+    fn fallback_control_type_prefers_text_bearing_cursor_over_stale_focus() {
+        assert_eq!(
+            resolve_fallback_control_type(Some(ControlType::Text), Some(ControlType::Button)),
+            Some(ControlType::Text)
+        );
+        assert_eq!(
+            resolve_fallback_control_type(Some(ControlType::Edit), Some(ControlType::Button)),
+            Some(ControlType::Edit)
+        );
+        assert_eq!(
+            resolve_fallback_control_type(
+                Some(ControlType::ScrollBar),
+                Some(ControlType::Document)
+            ),
+            Some(ControlType::ScrollBar)
+        );
+        assert_eq!(
+            resolve_fallback_control_type(Some(ControlType::Pane), Some(ControlType::Button)),
+            Some(ControlType::Button)
+        );
     }
 }

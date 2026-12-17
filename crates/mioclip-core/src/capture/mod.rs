@@ -339,7 +339,7 @@ impl Engine {
             "UIA yielded no selection; falling through"
         );
 
-        let allow_synthetic_keys = if !profile.allow_ctrl_c {
+        let mut allow_synthetic_keys = if !profile.allow_ctrl_c {
             false
         } else {
             match profile.mode {
@@ -357,6 +357,76 @@ impl Engine {
                 }
             }
         };
+
+        if !allow_synthetic_keys
+            && profile.allow_ctrl_c
+            && !profile.suppress_non_ibeam
+            && !matches!(
+                profile.mode,
+                Some(
+                    crate::rules::AppCaptureMode::PureUia | crate::rules::AppCaptureMode::Disabled
+                )
+            )
+            && self.clipboard_enabled
+            && !clipboard::stood_down()
+            && trigger.kind == crate::hook::gesture::TriggerKind::Drag
+            && trigger.mouse_start.distance_sq(trigger.mouse_end) >= MIN_INTERIOR_PROBE_DISTANCE_SQ
+            && clipboard::is_arrow_or_hand_cursor(trigger.up_cursor)
+            && !win::is_desktop_or_taskbar_window(hwnd)
+            && (trigger.hwnd == 0 || !win::is_desktop_or_taskbar_window(trigger_hwnd))
+        {
+            let start_same_root =
+                !start_hwnd.is_invalid() && win::same_root_window(start_hwnd, hwnd);
+            let start_ct = if start_same_root && !profile.uia_skip {
+                self.uia
+                    .as_ref()
+                    .and_then(|u| u.control_type_at(trigger.mouse_start))
+            } else {
+                None
+            };
+
+            if allow_gated_drag_clipboard_fallback(
+                start_same_root,
+                start_ct,
+                trigger.saw_ibeam,
+                false,
+            ) {
+                tracing::debug!(
+                    process = %process,
+                    ?start_ct,
+                    "mid-drag I-Beam observed on non-interactive drag; allowing clipboard fallback"
+                );
+                allow_synthetic_keys = true;
+            } else if start_same_root
+                && !is_interactive_drag_start(start_ct)
+                && !profile.uia_skip
+                && let Some(uia) = &self.uia
+            {
+                for pt in drag_interior_probe_points(trigger.mouse_start, trigger.mouse_end) {
+                    let probe_hwnd = win::window_from_point(pt);
+                    if probe_hwnd.is_invalid() || !win::same_root_window(probe_hwnd, hwnd) {
+                        continue;
+                    }
+                    let probe_ct = uia.control_type_at(pt);
+                    if allow_gated_drag_clipboard_fallback(
+                        start_same_root,
+                        start_ct,
+                        false,
+                        is_text_leaf_control(probe_ct),
+                    ) {
+                        tracing::debug!(
+                            process = %process,
+                            probe = ?pt,
+                            ?start_ct,
+                            ?probe_ct,
+                            "drag interior hit same-window UIA Text/Edit; allowing clipboard fallback"
+                        );
+                        allow_synthetic_keys = true;
+                        break;
+                    }
+                }
+            }
+        }
 
         if allow_synthetic_keys
             && let Some(text) = self
@@ -442,6 +512,21 @@ impl Engine {
             });
         }
 
+        tracing::debug!(
+            process = %process,
+            kind = ?trigger.kind,
+            is_ibeam,
+            saw_ibeam = trigger.saw_ibeam,
+            text_cursor,
+            drag_overshot_window,
+            allow_synthetic_keys,
+            allow_deferred = profile.allow_deferred,
+            is_drag_on_scrollbar_or_control,
+            control_type = ?attempt.control_type,
+            start = ?trigger.mouse_start,
+            end = ?trigger.mouse_end,
+            "capture declined after all tiers"
+        );
         None
     }
 
@@ -517,5 +602,133 @@ pub fn fetch_deferred_text_with_shortcut(
 impl Default for Engine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+const MIN_INTERIOR_PROBE_DISTANCE_SQ: i64 = 16 * 16;
+
+fn is_interactive_drag_start(ct: Option<uiautomation::controls::ControlType>) -> bool {
+    use uiautomation::controls::ControlType;
+    matches!(
+        ct,
+        Some(
+            ControlType::ScrollBar
+                | ControlType::Thumb
+                | ControlType::Slider
+                | ControlType::TitleBar
+                | ControlType::TabItem
+                | ControlType::Button
+                | ControlType::SplitButton
+                | ControlType::Header
+                | ControlType::HeaderItem
+                | ControlType::MenuItem
+        )
+    )
+}
+
+fn is_text_leaf_control(ct: Option<uiautomation::controls::ControlType>) -> bool {
+    use uiautomation::controls::ControlType;
+    matches!(ct, Some(ControlType::Text | ControlType::Edit))
+}
+
+fn allow_gated_drag_clipboard_fallback(
+    start_same_root: bool,
+    start_ct: Option<uiautomation::controls::ControlType>,
+    saw_ibeam: bool,
+    interior_text_in_same_root: bool,
+) -> bool {
+    start_same_root
+        && !is_interactive_drag_start(start_ct)
+        && (saw_ibeam || interior_text_in_same_root)
+}
+
+fn drag_interior_probe_points(start: Point, end: Point) -> [Point; 3] {
+    let lerp = |num: i64, den: i64| {
+        Point::new(
+            (i64::from(start.x) + (i64::from(end.x) - i64::from(start.x)) * num / den) as i32,
+            (i64::from(start.y) + (i64::from(end.y) - i64::from(start.y)) * num / den) as i32,
+        )
+    };
+    [lerp(1, 2), lerp(1, 3), lerp(2, 3)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uiautomation::controls::ControlType;
+
+    #[test]
+    fn interactive_drag_start_filters_chrome_and_scrollbars() {
+        assert!(is_interactive_drag_start(Some(ControlType::ScrollBar)));
+        assert!(is_interactive_drag_start(Some(ControlType::Thumb)));
+        assert!(is_interactive_drag_start(Some(ControlType::Button)));
+        assert!(is_interactive_drag_start(Some(ControlType::TitleBar)));
+        assert!(!is_interactive_drag_start(Some(ControlType::Pane)));
+        assert!(!is_interactive_drag_start(Some(ControlType::Text)));
+        assert!(!is_interactive_drag_start(None));
+    }
+
+    #[test]
+    fn text_leaf_control_only_matches_text_and_edit() {
+        assert!(is_text_leaf_control(Some(ControlType::Text)));
+        assert!(is_text_leaf_control(Some(ControlType::Edit)));
+        assert!(!is_text_leaf_control(Some(ControlType::Pane)));
+        assert!(!is_text_leaf_control(Some(ControlType::Button)));
+        assert!(!is_text_leaf_control(Some(ControlType::ListItem)));
+        assert!(!is_text_leaf_control(None));
+    }
+
+    #[test]
+    fn drag_interior_probe_points_cover_half_and_thirds() {
+        let pts = drag_interior_probe_points(Point::new(100, 100), Point::new(400, 700));
+        assert_eq!(
+            pts,
+            [
+                Point::new(250, 400),
+                Point::new(200, 300),
+                Point::new(300, 500),
+            ]
+        );
+    }
+
+    #[test]
+    fn gated_fallback_vetoes_interactive_starts_and_cross_window_probes() {
+        for interactive in [
+            ControlType::ScrollBar,
+            ControlType::Thumb,
+            ControlType::Slider,
+            ControlType::Button,
+            ControlType::TitleBar,
+        ] {
+            assert!(!allow_gated_drag_clipboard_fallback(
+                true,
+                Some(interactive),
+                true,
+                true,
+            ));
+        }
+
+        // Cross-window start must always be rejected even with saw_ibeam or interior text.
+        assert!(!allow_gated_drag_clipboard_fallback(
+            false,
+            Some(ControlType::Pane),
+            true,
+            true,
+        ));
+
+        // Same-window non-interactive start requires either mid-drag I-Beam or verified same-root text.
+        assert!(allow_gated_drag_clipboard_fallback(
+            true,
+            Some(ControlType::Pane),
+            true,
+            false,
+        ));
+        assert!(allow_gated_drag_clipboard_fallback(true, None, false, true,));
+        assert!(!allow_gated_drag_clipboard_fallback(
+            true,
+            Some(ControlType::Pane),
+            false,
+            false,
+        ));
     }
 }

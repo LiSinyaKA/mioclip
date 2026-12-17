@@ -273,6 +273,7 @@ fn run(shared: &Shared, sink: fn(Message)) {
                     continue;
                 }
                 if !win::selection_allowed() {
+                    tracing::debug!(kind = ?trigger.kind, "trigger skipped: selection_allowed() returned false");
                     continue;
                 }
                 let Some(selection) = engine.capture(&trigger, false) else {
@@ -330,6 +331,7 @@ fn capture_at_cursor(engine: &Engine) -> Option<Selection> {
         hwnd,
         down_cursor: 0,
         up_cursor: 0,
+        saw_ibeam: false,
         release_ms: 0,
         clipboard_sequence: 0,
     };

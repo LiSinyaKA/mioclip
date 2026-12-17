@@ -59,6 +59,8 @@ pub struct RawMouseEvent {
     /// `CURSORINFO.hCursor`. Only sampled on left button down/up; the clipboard
     /// tier uses it to tell an I-beam (text) from an arrow (not text).
     pub cursor: isize,
+    /// Whether an I-beam cursor was observed at any point during the left-button drag.
+    pub saw_ibeam: bool,
     /// `GetClipboardSequenceNumber()`, sampled before the target receives left button up.
     pub clipboard_sequence: u32,
 }
@@ -79,6 +81,7 @@ impl RawMouseEvent {
             foreground_hwnd: 0,
             foreground_rect: Rect::default(),
             cursor: 0,
+            saw_ibeam: false,
             clipboard_sequence: 0,
         }
     }
@@ -121,6 +124,8 @@ pub struct Trigger {
     /// Cursor shape at press and release, for the clipboard tier's gating.
     pub down_cursor: isize,
     pub up_cursor: isize,
+    /// Whether an I-beam cursor was seen anywhere along a drag gesture.
+    pub saw_ibeam: bool,
     /// Release timestamp and clipboard sequence before the application handles it.
     pub release_ms: u32,
     pub clipboard_sequence: u32,
@@ -283,6 +288,7 @@ impl GestureDetector {
             hwnd: self.last_hwnd,
             down_cursor: self.down_cursor,
             up_cursor: self.down_cursor,
+            saw_ibeam: false,
             release_ms: 0,
             clipboard_sequence: 0,
         }))
@@ -292,6 +298,10 @@ impl GestureDetector {
         // A press that already fired its hold has shown its bar; the release
         // is just the tail of that gesture, not the start of a new one.
         if self.hold_fired {
+            tracing::debug!(
+                held_ms = ev.time_ms.wrapping_sub(self.last_down_time),
+                "release ignored because hold already fired"
+            );
             self.last_click_was_quick = false;
             return None;
         }
@@ -345,6 +355,11 @@ impl GestureDetector {
                 min_travel_px = MIN_DRAG_DISTANCE,
                 same_window = self.same_unmoved_window(ev),
                 drag_window_ok = self.drag_window_allowed(ev),
+                hwnd_same = ev.hwnd == self.last_hwnd,
+                root_same = ev.root_hwnd == self.last_root_hwnd,
+                fg_same = ev.foreground_hwnd == self.last_foreground_hwnd,
+                start = ?self.last_down_pos,
+                end = ?ev.point,
                 quick = this_click_quick,
                 prev_quick = self.last_click_was_quick,
                 "release did not look like a selection"
@@ -410,6 +425,7 @@ impl GestureDetector {
             },
             down_cursor: self.down_cursor,
             up_cursor: ev.cursor,
+            saw_ibeam: kind == TriggerKind::Drag && ev.saw_ibeam,
             release_ms: ev.time_ms,
             clipboard_sequence: ev.clipboard_sequence,
         }
@@ -447,6 +463,7 @@ mod tests {
             foreground_hwnd: HWND,
             foreground_rect: window_rect,
             cursor: 0,
+            saw_ibeam: false,
             clipboard_sequence: 0,
         }
     }
@@ -904,5 +921,31 @@ mod tests {
         assert_eq!(t.up_cursor, 0xCAFE);
         assert_eq!(t.clipboard_sequence, 43);
         assert_eq!(t.release_ms, 1200);
+    }
+
+    #[test]
+    fn saw_ibeam_propagates_for_drag_only() {
+        let mut d = detector();
+        let down = ev(MouseEventKind::LeftDown, 100, 100, 1000);
+        let mut up = ev(MouseEventKind::LeftUp, 220, 180, 1200);
+        up.saw_ibeam = true;
+        let t = click(&mut d, down, up).unwrap();
+        assert_eq!(t.kind, TriggerKind::Drag);
+        assert!(t.saw_ibeam);
+
+        let mut d2 = detector();
+        assert!(
+            click(
+                &mut d2,
+                ev(MouseEventKind::LeftDown, 100, 100, 1000),
+                ev(MouseEventKind::LeftUp, 100, 100, 1050)
+            )
+            .is_none()
+        );
+        let mut up2 = ev(MouseEventKind::LeftUp, 100, 100, 1180);
+        up2.saw_ibeam = true;
+        let t2 = click(&mut d2, ev(MouseEventKind::LeftDown, 100, 100, 1120), up2).unwrap();
+        assert_eq!(t2.kind, TriggerKind::DoubleClick);
+        assert!(!t2.saw_ibeam);
     }
 }

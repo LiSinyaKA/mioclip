@@ -442,6 +442,35 @@ fn adapter_policy_guards_ctrl_c_and_stale_clipboard() {
     assert!(ClipboardTier.fetch_on_demand(None, false).is_none());
 }
 
+#[test]
+fn should_attempt_does_not_bypass_suppress_non_ibeam_via_saw_ibeam() {
+    use crate::hook::gesture::TriggerKind;
+    use crate::types::{Point, PosLevel};
+
+    let trigger = Trigger {
+        kind: TriggerKind::Drag,
+        mouse_start: Point::new(10, 10),
+        mouse_end: Point::new(300, 200),
+        fallback_pos_level: PosLevel::MouseDual,
+        hwnd: 1,
+        down_cursor: 0,
+        up_cursor: 0,
+        saw_ibeam: true,
+        release_ms: 0,
+        clipboard_sequence: 0,
+    };
+    assert!(
+        !ClipboardTier.should_attempt(&trigger, Some(ControlType::Button), false, true, false,)
+    );
+    assert!(!ClipboardTier.should_attempt(
+        &trigger,
+        Some(ControlType::Button),
+        false,
+        false,
+        false,
+    ));
+}
+
 fn sequence_number() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
@@ -454,6 +483,11 @@ fn load_cursor(name: windows::core::PCWSTR) -> isize {
     unsafe { LoadCursorW(None, name) }
         .map(|c| c.0 as isize)
         .unwrap_or(0)
+}
+
+/// Returns true if `cursor` matches the standard Windows arrow or hand cursor.
+pub(super) fn is_arrow_or_hand_cursor(cursor: isize) -> bool {
+    cursor != 0 && (cursor == load_cursor(IDC_ARROW) || cursor == load_cursor(IDC_HAND))
 }
 
 pub(super) fn sleep_ms(ms: u64) {

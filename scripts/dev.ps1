@@ -10,7 +10,7 @@
 param(
     # Tracing filter, in RUST_LOG syntax. `debug` turns on the capture chain's
     # per-selection reporting.
-    [string]$Log = 'mioclip=debug,mioclip_core=debug,mioclip_ext=info,mioclip_exec=debug',
+    [string]$Log = 'mioclip_native=debug,mioclip_runtime=debug,mioclip_core=debug,mioclip_ext=info,mioclip_exec=debug',
     # Run one of the examples instead of the app: spike, hooktest, corpus, clipprobe.
     [string]$Example = ''
 )
@@ -47,9 +47,9 @@ try {
         Write-Host "==> cargo run -p $crate --example $Example" -ForegroundColor Cyan
         cargo run -p $crate --example $Example
     } else {
-        Write-Host '==> nsh run' -ForegroundColor Cyan
+        Write-Host '==> nsh run -v' -ForegroundColor Cyan
         Write-Host '    Ctrl+C here to quit, or use the tray menu.' -ForegroundColor DarkGray
-        nsh run
+        nsh run -v
     }
 } finally {
     Pop-Location

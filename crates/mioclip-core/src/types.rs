@@ -274,26 +274,30 @@ impl Selection {
                 })
             }
 
-            // Anchored below the *selection*, not below the cursor.
-            //
-            // "Below the cursor" is wrong for an upward drag: the cursor ends
-            // at the top of the selection, so the bar would land on the text
-            // just highlighted. Keying on drag direction avoids that but puts
-            // the bar somewhere different for what feels like the same action.
-            //
-            // The lower of the two gesture points is below the selection either
-            // way, so this is both consistent and never covers it. `place`
-            // still flips it up near the bottom of the screen.
-            PosLevel::MouseDual | PosLevel::MouseSingle => {
+            // Anchored near the release cursor: forward drags hang below the
+            // selection, upward/backward drags hang above `avoid_top` so the
+            // bar stays close to the cursor rather than jumping to the bottom
+            // of a tall selection.
+            PosLevel::MouseDual => {
                 let gap = BAR_GAP_MOUSE + extra_gap;
+                let forward = self.dragged_forward();
                 Some(Anchor {
-                    // Horizontally at the cursor, so the bar stays near where
-                    // the user is looking.
                     x: self.mouse_end.x,
-                    // The gesture's own vertical span is the best guess at what
-                    // the selection covers.
                     avoid_top: self.mouse_start.y.min(self.mouse_end.y) - gap,
                     avoid_bottom: self.mouse_start.y.max(self.mouse_end.y) + gap,
+                    place: self.prefer_place.unwrap_or(if forward {
+                        Place::Below
+                    } else {
+                        Place::Above
+                    }),
+                })
+            }
+            PosLevel::MouseSingle => {
+                let gap = BAR_GAP_MOUSE + extra_gap;
+                Some(Anchor {
+                    x: self.mouse_end.x,
+                    avoid_top: self.mouse_end.y - gap,
+                    avoid_bottom: self.mouse_end.y + gap,
                     place: self.prefer_place.unwrap_or(Place::Below),
                 })
             }
@@ -395,34 +399,40 @@ mod tests {
         assert_eq!((a.x, a.avoid_bottom), (150, 516));
     }
 
-    /// The case that makes "below the cursor" wrong: dragging upward leaves the
-    /// cursor at the *top* of the selection, so the bar has to clear the lower
-    /// end instead, or it covers the text that was just highlighted.
+    /// Dragging upward/backward should hang the bar above the top of the
+    /// selection (near the release cursor) rather than hundreds of pixels below.
     #[test]
-    fn an_upward_mouse_drag_clears_the_bottom_of_the_selection() {
+    fn an_upward_mouse_drag_hangs_above_the_release_cursor() {
         let mut s = sel(PosLevel::MouseDual);
         s.mouse_start = Point::new(300, 500); // pressed at the bottom
         s.mouse_end = Point::new(100, 480); // released at the top
 
         let a = s.anchor(0).unwrap();
-        assert_eq!(a.place, Place::Below);
+        assert_eq!(a.place, Place::Above);
         assert_eq!(
-            (a.x, a.avoid_bottom),
-            (100, 516),
-            "below y=500, the lower end, not below the cursor at y=480"
+            (a.x, a.avoid_top),
+            (100, 464),
+            "above y=480, near the release cursor, not below y=500"
         );
+
+        let mut tall = sel(PosLevel::MouseDual);
+        tall.mouse_start = Point::new(1200, 950);
+        tall.mouse_end = Point::new(460, 465);
+
+        let b = tall.anchor(0).unwrap();
+        assert_eq!(b.place, Place::Above);
+        assert_eq!((b.x, b.avoid_top), (460, 449));
     }
 
-    /// And a downward drag lands in the same place, which is the point: the
-    /// same selection produces the same position either way round.
     #[test]
-    fn a_downward_mouse_drag_lands_in_the_same_place() {
+    fn a_downward_mouse_drag_hangs_below_the_release_cursor() {
         let mut s = sel(PosLevel::MouseDual);
-        s.mouse_start = Point::new(300, 480);
-        s.mouse_end = Point::new(100, 500);
+        s.mouse_start = Point::new(100, 460);
+        s.mouse_end = Point::new(300, 500);
 
         let a = s.anchor(0).unwrap();
-        assert_eq!((a.x, a.avoid_bottom), (100, 516));
+        assert_eq!(a.place, Place::Below);
+        assert_eq!((a.x, a.avoid_bottom), (300, 516));
     }
 
     #[test]
