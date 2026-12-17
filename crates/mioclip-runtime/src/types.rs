@@ -31,6 +31,7 @@ pub struct Offer {
     pub builtin: bool,
     pub is_separator: bool,
     pub custom_icon: Option<String>,
+    pub options: Arc<HashMap<String, String>>,
 }
 
 /// One button currently on the bar.

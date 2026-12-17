@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::{
     settings::{self, Settings},
@@ -68,14 +69,33 @@ pub fn load_all(settings: &Settings) -> (Vec<ExtensionEntry>, Vec<Offer>) {
     entries.sort_by_key(|entry| position(entry));
     entries.shrink_to_fit();
 
-    let actions = compose(&entries, &settings.extension_icons);
+    let actions = compose(
+        &entries,
+        &settings.extension_icons,
+        &settings.extension_options,
+    );
     (entries, actions)
+}
+
+fn resolve_extension_options(
+    extension: &Extension,
+    stored: Option<&HashMap<String, String>>,
+) -> Arc<HashMap<String, String>> {
+    let mut map = HashMap::new();
+    for def in &extension.options {
+        if !matches!(def.kind, mioclip_ext::model::OptionType::Heading) {
+            map.insert(def.identifier.clone(), option_value(def, stored));
+        }
+    }
+    map.shrink_to_fit();
+    Arc::new(map)
 }
 
 /// Compile the enabled entries, in order, into the bar's action list.
 pub fn compose(
     entries: &[ExtensionEntry],
     custom_icons: &std::collections::HashMap<String, String>,
+    stored_options: &HashMap<String, HashMap<String, String>>,
 ) -> Vec<Offer> {
     let mut actions = Vec::new();
     for entry in entries {
@@ -86,6 +106,7 @@ pub fn compose(
                 builtin: false,
                 is_separator: true,
                 custom_icon: None,
+                options: Arc::default(),
             });
             continue;
         }
@@ -97,6 +118,7 @@ pub fn compose(
         };
         let id = entry_id(entry);
         let custom_icon = custom_icons.get(&id).cloned();
+        let ext_options = resolve_extension_options(extension, stored_options.get(&id));
         // Built-ins have no package directory; `script file` references in
         // them would be a mioclip bug, not a user's package.
         let base = (!is_builtin(entry)).then_some(entry.path.as_path());
@@ -112,6 +134,7 @@ pub fn compose(
                     builtin,
                     is_separator: false,
                     custom_icon: custom_icon.clone(),
+                    options: Arc::clone(&ext_options),
                 }));
             }
             Err(e) => tracing::warn!("{}: {e}", entry.name),
@@ -269,13 +292,6 @@ pub fn match_actions(
     actions: &[Offer],
     options: &HashMap<String, String>,
 ) -> Vec<Option<LiveButton>> {
-    let context = Context {
-        can_cut: selection.can_cut(),
-        can_paste: selection.can_paste(),
-        options,
-        ..Context::default()
-    };
-
     let mut raw_entries: Vec<Option<LiveButton>> = Vec::new();
 
     if selection.deferred {
@@ -305,11 +321,22 @@ pub fn match_actions(
             if offer.is_separator {
                 raw_entries.push(None);
             } else {
+                let effective_options = if !offer.options.is_empty() {
+                    &offer.options
+                } else {
+                    options
+                };
+                let offer_ctx = Context {
+                    can_cut: selection.can_cut(),
+                    can_paste: selection.can_paste(),
+                    options: effective_options,
+                    ..Context::default()
+                };
                 let Some(hit) =
                     offer
                         .action
                         .matcher
-                        .evaluate(&selection.text, &selection.process, &context)
+                        .evaluate(&selection.text, &selection.process, &offer_ctx)
                 else {
                     continue;
                 };
@@ -390,4 +417,60 @@ pub fn flatten_options(
     }
     flat.shrink_to_fit();
     flat
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mioclip_ext::registry::ExtensionState;
+
+    #[test]
+    fn compose_isolates_same_named_options_across_extensions() {
+        let make_entry = |id: &str, exe_default: &str, action_default: &str| -> ExtensionEntry {
+            let val = serde_json::json!({
+                "name": id,
+                "identifier": id,
+                "options": [
+                    { "identifier": "exe_path", "type": "string", "default value": exe_default },
+                    { "identifier": "action", "type": "string", "default value": action_default }
+                ],
+                "actions": [{ "title": id, "url": "https://example.com/?q={mioclip text}" }]
+            });
+            let built = Extension::from_value(&val).unwrap();
+            ExtensionEntry {
+                path: PathBuf::from(format!("{id}.mioclipext")),
+                identifier: Some(id.into()),
+                state: ExtensionState::Enabled,
+                warnings: Vec::new(),
+                error: None,
+                name: built.extension.name.clone(),
+                action_count: built.extension.actions.len(),
+                extension: Some(built.extension),
+            }
+        };
+
+        let entries = vec![
+            make_entry("ext.manggo", r"C:\Manggo\Manggo.exe", "selection-text"),
+            make_entry(
+                "ext.stranslate",
+                r"C:\STranslate\STranslate.exe",
+                "translate_force",
+            ),
+        ];
+        let mut stored = HashMap::new();
+        stored.insert(
+            "ext.manggo".into(),
+            HashMap::from([("exe_path".into(), r"D:\Portable\Manggo.exe".into())]),
+        );
+
+        let offers = compose(&entries, &HashMap::new(), &stored);
+        assert_eq!(offers.len(), 2);
+        assert_eq!(offers[0].options["exe_path"], r"D:\Portable\Manggo.exe");
+        assert_eq!(offers[0].options["action"], "selection-text");
+        assert_eq!(
+            offers[1].options["exe_path"],
+            r"C:\STranslate\STranslate.exe"
+        );
+        assert_eq!(offers[1].options["action"], "translate_force");
+    }
 }

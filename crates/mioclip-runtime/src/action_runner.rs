@@ -7,8 +7,15 @@ use super::types::Job;
 /// The action thread's body, split out so the borrow on the frame ends before
 /// it starts.
 pub fn run_job(job: Job, modifiers: mioclip_ext::keycombo::Modifiers) {
-    let Some(action) = job.actions.get(job.index).map(|offer| &offer.action) else {
+    let Some(offer) = job.actions.get(job.index) else {
         return;
+    };
+    let action = &offer.action;
+    let effective_options: &std::collections::HashMap<String, String> = if !offer.options.is_empty()
+    {
+        &offer.options
+    } else {
+        &job.options
     };
 
     // A deferred selection's text is read here and nowhere else. This is the
@@ -41,7 +48,7 @@ pub fn run_job(job: Job, modifiers: mioclip_ext::keycombo::Modifiers) {
             let context = Context {
                 can_paste: job.can_paste,
                 can_cut: job.can_cut,
-                options: &job.options,
+                options: effective_options,
                 ..Context::default()
             };
             match action.matcher.evaluate(&text, process, &context) {
@@ -58,7 +65,7 @@ pub fn run_job(job: Job, modifiers: mioclip_ext::keycombo::Modifiers) {
         action = %action.title,
         matched = %matched,
         full_text = %full_text,
-        options = ?job.options,
+        options = ?effective_options,
         "executing action with payload"
     );
 
@@ -71,7 +78,7 @@ pub fn run_job(job: Job, modifiers: mioclip_ext::keycombo::Modifiers) {
     let invocation = mioclip_exec::Invocation {
         full_text: &full_text,
         matched: &matched,
-        options: &job.options,
+        options: effective_options,
         modifiers,
         can_paste: job.can_paste,
         // The process the selection came from, for scripts that branch on the
