@@ -243,7 +243,7 @@ impl Engine {
                 is_editable,
                 prefer_place,
                 process,
-                hwnd: trigger.hwnd,
+                hwnd: hwnd.0 as isize,
                 mouse_start: trigger.mouse_start,
                 mouse_end: trigger.mouse_end,
                 trigger_kind: Some(trigger.kind),

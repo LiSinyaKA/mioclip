@@ -143,7 +143,7 @@ pub(super) fn run(
         // 6. Native run: executes command with concurrent pipe reading to prevent buffer deadlock
         let run_fn = Function::new(
             ctx.clone(),
-            move |cmd: String, args_json: String| -> String {
+            move |cmd: String, args_json: String, opts_json: String| -> String {
                 let now = Instant::now();
                 if now >= deadline {
                     return serde_json::json!({
@@ -154,12 +154,13 @@ pub(super) fn run(
                     .to_string();
                 }
 
+                let show_window = parse_show_window(&opts_json);
                 let mut command = Command::new(&cmd);
                 command.stdout(std::process::Stdio::piped());
                 command.stderr(std::process::Stdio::piped());
 
                 #[cfg(windows)]
-                {
+                if !show_window {
                     use std::os::windows::process::CommandExt;
                     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                     command.creation_flags(CREATE_NO_WINDOW);
@@ -257,18 +258,26 @@ pub(super) fn run(
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
         // 6b. Native spawn: launches detached GUI/CLI processes without blocking or stealing focus
-        let spawn_fn = Function::new(ctx.clone(), move |cmd: String, args_json: String| -> String {
-            let mut command = Command::new(&cmd);
-            command.stdin(std::process::Stdio::null());
-            command.stdout(std::process::Stdio::null());
-            command.stderr(std::process::Stdio::null());
+        let spawn_fn = Function::new(
+            ctx.clone(),
+            move |cmd: String, args_json: String, opts_json: String| -> String {
+                let show_window = parse_show_window(&opts_json);
+                let mut command = Command::new(&cmd);
+                command.stdin(std::process::Stdio::null());
+                command.stdout(std::process::Stdio::null());
+                command.stderr(std::process::Stdio::null());
 
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                command.creation_flags(CREATE_NO_WINDOW);
-            }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+                    command.creation_flags(if show_window {
+                        CREATE_NEW_CONSOLE
+                    } else {
+                        CREATE_NO_WINDOW
+                    });
+                }
 
             if let Ok(args_list) = serde_json::from_str::<Vec<String>>(&args_json) {
                 tracing::info!(cmd = %cmd, args_count = args_list.len(), "spawning detached process from JS");
@@ -278,13 +287,17 @@ pub(super) fn run(
                 tracing::info!(cmd = %cmd, "spawning detached process from JS");
             }
 
+            allow_foreground_process();
             match command.spawn() {
-                Ok(child) => serde_json::json!({
-                    "ok": true,
-                    "pid": child.id(),
-                    "error": ""
-                })
-                .to_string(),
+                Ok(child) => {
+                    let pid = child.id();
+                    serde_json::json!({
+                        "ok": true,
+                        "pid": pid,
+                        "error": ""
+                    })
+                    .to_string()
+                }
                 Err(e) => {
                     tracing::warn!(cmd = %cmd, error = %e, "failed to spawn detached process from JS");
                     serde_json::json!({
@@ -344,6 +357,10 @@ pub(super) fn run(
 
                 let effective_timeout = Duration::from_millis(timeout_ms).min(remaining);
                 let log_url = url.split('?').next().unwrap_or(&url);
+                if log_url.starts_with("http://127.0.0.1") || log_url.starts_with("http://localhost")
+                {
+                    allow_foreground_process();
+                }
                 tracing::info!(url = %log_url, method = %method, "executing fetch from JS");
 
                 let agent = crate::http::agent(effective_timeout, false);
@@ -570,11 +587,11 @@ globalThis.mioclip = {{
             __mioclip_native_clip_write(String(val));
         }}
     }},
-    run: function(cmd, args) {{
-        return JSON.parse(__mioclip_native_run(String(cmd), JSON.stringify(args || [])));
+    run: function(cmd, args, opts) {{
+        return JSON.parse(__mioclip_native_run(String(cmd), JSON.stringify(args || []), JSON.stringify(opts || {{}})));
     }},
-    spawn: function(cmd, args) {{
-        return JSON.parse(__mioclip_native_spawn(String(cmd), JSON.stringify(args || [])));
+    spawn: function(cmd, args, opts) {{
+        return JSON.parse(__mioclip_native_spawn(String(cmd), JSON.stringify(args || []), JSON.stringify(opts || {{}})));
     }},
     fetch: function(url, opts) {{
         var res = JSON.parse(__mioclip_native_fetch(String(url), JSON.stringify(opts || {{}})));
@@ -715,6 +732,31 @@ globalThis.sleep = function(ms) {{
             Ok(last_shown_text.borrow().clone())
         }
     })
+}
+
+fn allow_foreground_process() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+        if let Err(e) = AllowSetForegroundWindow(ASFW_ANY) {
+            tracing::warn!(error = %e, "AllowSetForegroundWindow(ASFW_ANY) failed");
+            #[cfg(debug_assertions)]
+            eprintln!("[mioclip] AllowSetForegroundWindow(ASFW_ANY) failed in js: {e}");
+        }
+    }
+}
+
+fn parse_show_window(opts_json: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(opts_json) else {
+        return false;
+    };
+    val.get("showWindow")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| {
+            !val.get("hideWindow")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true)
+        })
 }
 
 #[cfg(all(test, windows))]
@@ -881,8 +923,9 @@ mod tests {
         let inv = test_inv("test", "test", &options);
         let code = ScriptSource::Inline(
             r#"
-            const res = mioclip.spawn("cmd", ["/c", "exit", "0"]);
-            return res.ok && res.pid > 0 ? "spawn_ok" : "fail:" + res.error;
+            const s = mioclip.spawn("cmd", ["/c", "exit", "0"], { hideWindow: true });
+            const r = mioclip.run("cmd", ["/c", "echo", "ok"], { showWindow: false });
+            return s.ok && s.pid > 0 && r.code === 0 && r.stdout.trim() === "ok" ? "spawn_ok" : "fail";
             "#
             .into(),
         );

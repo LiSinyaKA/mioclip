@@ -534,14 +534,29 @@ impl Toolbar {
     pub fn dismiss() {
         MODEL.lock().unwrap().dismiss();
     }
-    /// Execute a current button and return whether to keep the toolbar visible.
-    pub fn run(revision: u32, index: u32) -> bool {
+    /// Execute a current button and return `"done"`, `"stay"`, or `"ignored"`.
+    pub fn run(revision: u32, index: u32) -> String {
         let mut m = MODEL.lock().unwrap();
-        if m.revision != revision || win::foreground_window() != Some(win::to_hwnd(m.source)) {
-            return false;
+        let fg = win::foreground_window();
+        if m.revision != revision || fg != Some(win::to_hwnd(m.source)) {
+            #[cfg(debug_assertions)]
+            eprintln!(
+                "[mioclip] Toolbar::run ignored: reason=rev_or_fg revision={revision} current_rev={} fg={fg:?} source={:#x} buttons_len={} index={index}",
+                m.revision,
+                m.source,
+                m.buttons.len(),
+            );
+            return "ignored".into();
         }
         let Some(button) = m.buttons.get(index as usize) else {
-            return false;
+            #[cfg(debug_assertions)]
+            eprintln!(
+                "[mioclip] Toolbar::run ignored: reason=missing_button revision={revision} current_rev={} fg={fg:?} source={:#x} buttons_len={} index={index}",
+                m.revision,
+                m.source,
+                m.buttons.len(),
+            );
+            return "ignored".into();
         };
         let source_snap = win::window_snapshot(win::to_hwnd(m.source), Some(&button.process));
         let policy = m.compiled_rules.action_policy_for_window(&source_snap);
@@ -549,6 +564,15 @@ impl Toolbar {
         let ext_id = m.actions[button.action].extension_id.clone();
         m.stats.record_extension(&ext_id, stats::LocalNow::now());
         let stay = job.actions[job.index].action.stay_visible;
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+            if let Err(e) = AllowSetForegroundWindow(ASFW_ANY) {
+                #[cfg(debug_assertions)]
+                eprintln!("[mioclip] Toolbar::run AllowSetForegroundWindow(ASFW_ANY) failed: {e}");
+                let _ = e;
+            }
+        }
         if !stay {
             // App.tsx owns the animated close after displaying button confirmation feedback;
             // clearing model state directly avoids racing with a redundant `hide` event.
@@ -561,7 +585,7 @@ impl Toolbar {
         }
         let modifiers = mioclip_exec::current_modifiers();
         std::thread::spawn(move || action_runner::run_job(job, modifiers));
-        stay
+        if stay { "stay".into() } else { "done".into() }
     }
     /// Drain deep-link URLs or file paths passed on cold startup.
     pub fn take_launch_args() -> String {

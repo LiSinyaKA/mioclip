@@ -144,16 +144,32 @@ MioClip 内置极速轻量 QuickJS 引擎，亚毫秒级冷启动，支持现代
 | `mioclip.openUrl(url)` | `function(url: string)` | 调用系统默认浏览器打开指定 URL |
 | `mioclip.pressKey(combo)` | `function(combo: string)` | 模拟硬件按键（如 `mioclip.pressKey("ctrl c")`） |
 | `mioclip.showText(text)` | `function(text: string)` | 在悬浮条上方弹出临时提示文本气泡 |
+| `mioclip.showSuccess(text?)` | `function(text?: string)` | 标记成功并展示可选提示文本 |
+| `mioclip.showFailure(text?)` | `function(text?: string)` | 中止动作并将失败原因返回/记录到日志 |
+| `mioclip.run(cmd, args?, opts?)` | `function` | 同步执行本地命令，返回 `{ stdout, stderr, code }` |
+| `mioclip.spawn(cmd, args?, opts?)` | `function` | 异步分离拉起桌面应用或命令行进程，返回 `{ ok, pid, error }` |
 
 ### 4.2 外部进程与网络请求
 
-#### `mioclip.run(command, args)`
-派生并同步执行本地命令行子进程，返回运行结果：
+#### `mioclip.run(command, args?, options?)`
+派生并同步执行本地命令行子进程，等待其退出并返回结果：
 ```javascript
-const res = mioclip.run("git", ["status", "--short"]);
+const res = mioclip.run("git", ["status", "--short"], { showWindow: false });
 // res 对象结构: { stdout: string, stderr: string, code: number }
+// options 可选: { showWindow?: boolean, hideWindow?: boolean }（Windows 默认隐藏控制台窗口）
 if (res.code === 0) {
   return res.stdout.trim() || "Worktree clean";
+}
+```
+
+#### `mioclip.spawn(command, args?, options?)`
+非阻塞、分离地拉起本地 GUI 桌面程序或独立进程，不等待子进程退出。在 Windows 上会自动执行前台激活交接（`AllowSetForegroundWindow(ASFW_ANY)`），确保单实例桌面工具（如翻译器、编辑器）首次点击即可顺畅弹出窗口：
+```javascript
+const res = mioclip.spawn(mioclip.options.exe_path, ["--action", "selection-text", mioclip.input.text]);
+// res 对象结构: { ok: boolean, pid: number, error: string }
+// options 可选: { showWindow?: boolean, hideWindow?: boolean }（默认对启动脚本/CLI 隐藏控制台黑框）
+if (!res.ok) {
+  mioclip.showFailure(`启动失败: ${res.error}`);
 }
 ```
 
@@ -201,10 +217,24 @@ if (response.ok) {
 | `secret` | 密码掩码输入框 (`•••••`) | **用于 API Key、Token 等敏感凭据**。前端自动掩码渲染，日志自动脱敏防泄露 |
 | `multiple` | 下拉选择单选框 | 提供枚举选择列表，需配合 `values` 与 `value labels` |
 | `boolean` | 开关切换器 (Toggle) | 布尔值开关，值为 `true` 或 `false` |
+| `path` / `file` | 路径输入框 + 原生浏览按钮 | 用于配置可执行文件或文件路径；支持 `%ENV%` 环境变量展开、可选 `filters`（默认不限制后缀，且弹窗始终可选 `All Files (*.*)`），以及声明式 `detect` 自动检测 |
 
 ### 5.2 配置项定义语法示例
 ```yaml
 options:
+  - identifier: exe_path
+    label: 可执行文件路径
+    type: path
+    filters: [exe]
+    default value: "%LOCALAPPDATA%\\Programs\\MyTool\\MyTool.exe"
+    detect:
+      env: [MYTOOL_EXE]                 # 1. 优先读取环境变量
+      app names: [com.example.MyTool]   # 2. 检索注册表 App Paths 与 Uninstall 记录
+      executable: MyTool.exe            # (InstallLocation 下拼装或从 DisplayIcon 提取)
+      candidates:                       # 3. 按顺序探测展开 %ENV% 后的候选路径
+        - "%LOCALAPPDATA%\\Programs\\MyTool\\MyTool.exe"
+        - "%PROGRAMFILES%\\MyTool\\MyTool.exe"
+
   - identifier: api_key
     label: API 密钥
     type: secret

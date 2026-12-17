@@ -29,7 +29,7 @@ export function confirmLabelFor(action?: Action): string {
   if (icon === 'mail' || title === '发邮件' || title === 'send email') return en ? 'Composing' : '已撰写';
   if (icon === 'upper' || title === '大写' || title === 'uppercase') return en ? 'Uppercased' : '已转大写';
   if (icon === 'lower' || title === '小写' || title === 'lowercase') return en ? 'Lowercased' : '已转小写';
-  if (icon === 'translate' || icon === 'st' || /翻译|translate|manggo/.test(title)) {
+  if (icon === 'translate' || icon === 'st' || /翻译|translate/.test(title)) {
     return en ? 'Translating' : '已发送翻译';
   }
   return en ? 'Done' : '已完成';

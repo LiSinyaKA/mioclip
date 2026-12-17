@@ -114,7 +114,7 @@ export function ExtensionList(props:{update:(id:string)=>void;items:Extension[];
           {(f.kind==='text'||f.kind==='multiline') && <Input accessibilityLabel={t(f.label)} multiline={f.kind==='multiline'} class="min-h-9 px-3 rounded-md border border-border text-foreground bg-background" value={patch()[f.id]??f.value??''} onChange={({value})=>update(f.id,value)}/>}
           {f.kind==='path' && <View class="flex-row items-center gap-2">
             <Input accessibilityLabel={t(f.label)} class="flex-1 min-w-0 min-h-9 px-3 rounded-md border border-border text-foreground bg-background" value={patch()[f.id]??f.value??''} onChange={({value})=>update(f.id,value)}/>
-            <Choice icon="folder" label={t('浏览')} selected={false} onPress={()=>{void Toolbar.pickFilePath((f.filters??['exe']).join(',')).then(picked=>{if(picked)update(f.id,picked);});}}/>
+            <Choice icon="folder" label={t('浏览')} selected={false} onPress={()=>{void Toolbar.pickFilePath((f.filters??[]).join(',')).then(picked=>{if(picked)update(f.id,picked);});}}/>
           </View>}
           {f.kind==='secret' && <Text class="text-muted-foreground text-[12px]">{t('暂不支持编辑密钥。')}</Text>}
         </View>)}

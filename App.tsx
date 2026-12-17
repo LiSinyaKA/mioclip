@@ -157,8 +157,8 @@ function MioClip() {
           controller={barController}
           onAction={index => {
             const bar = actions();
-            const stay = Toolbar.run(bar.rev, index);
-            if (!stay) {
+            const outcome = Toolbar.run(bar.rev, index);
+            if (outcome === 'done') {
               pendingActionExitRev = bar.rev;
               barController.playExit({
                 delayMs: reduceMotion() ? 240 : 360,
@@ -171,8 +171,10 @@ function MioClip() {
                   if (mainOpenRef) refreshState();
                 },
               });
-            } else if (mainOpenRef) {
-              refreshState();
+            } else if (outcome === 'stay') {
+              if (mainOpenRef) refreshState();
+            } else {
+              closeImmediate();
             }
           }}
         />
