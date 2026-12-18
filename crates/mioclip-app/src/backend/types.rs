@@ -1,0 +1,372 @@
+//! Serializable DTO types shared between the MioClip backend and NSH UI.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChoiceItem {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionField {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub hint: Option<String>,
+    pub kind: String,
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub choices: Option<Vec<ChoiceItem>>,
+    #[serde(default)]
+    pub filters: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionItem {
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub online: bool,
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub separator: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub builtin: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub custom_icon: Option<String>,
+    #[serde(default)]
+    pub default_icon: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<ExtensionField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionOffer {
+    pub title: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub separator: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppRuleItem {
+    pub pattern: String,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleItemView {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub kind: String,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub enabled: bool,
+    pub status: String,
+    #[serde(default)]
+    pub compat_reason: Option<String>,
+    #[serde(default)]
+    pub required_version: Option<String>,
+    #[serde(default)]
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleSubscriptionView {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub homepage: Option<String>,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub is_local: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub last_synced_ms: Option<u64>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub last_error_code: Option<String>,
+    #[serde(default)]
+    pub active_count: usize,
+    #[serde(default)]
+    pub total_count: usize,
+    #[serde(default)]
+    pub incompatible_count: usize,
+    #[serde(default)]
+    pub rules: Vec<RuleItemView>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodayStats {
+    #[serde(default)]
+    pub popups: u64,
+    #[serde(default)]
+    pub runs: u64,
+    #[serde(default)]
+    pub extensions: HashMap<String, u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageBucket {
+    pub label: String,
+    pub tooltip: String,
+    #[serde(default)]
+    pub popups: u64,
+    #[serde(default)]
+    pub runs: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageTriggers {
+    #[serde(default)]
+    pub sel: u64,
+    #[serde(default)]
+    pub hold: u64,
+    #[serde(default)]
+    pub key: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageReport {
+    #[serde(default)]
+    pub range: String,
+    #[serde(default)]
+    pub days_span: u64,
+    #[serde(default)]
+    pub active_days: u64,
+    #[serde(default)]
+    pub stored_days: usize,
+    #[serde(default)]
+    pub popups: u64,
+    #[serde(default)]
+    pub runs: u64,
+    #[serde(default)]
+    pub triggers: UsageTriggers,
+    #[serde(default)]
+    pub buckets: Vec<UsageBucket>,
+    #[serde(default)]
+    pub extensions: HashMap<String, u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSnapshot {
+    #[serde(default)]
+    pub language: u8,
+    #[serde(default)]
+    pub appearance: u8,
+    #[serde(default = "default_click_feedback")]
+    pub click_feedback: u8,
+    #[serde(default)]
+    pub offset: i32,
+    #[serde(default = "default_hotkey")]
+    pub hotkey: String,
+    #[serde(default = "default_update_priority")]
+    pub update_priority: String,
+    #[serde(default)]
+    pub shortcut_enabled: bool,
+    #[serde(default = "default_accent")]
+    pub accent: String,
+    #[serde(default = "default_material")]
+    pub material: String,
+    #[serde(default)]
+    pub silent_start: bool,
+    #[serde(default)]
+    pub auto: bool,
+    #[serde(default)]
+    pub hold: bool,
+    #[serde(default)]
+    pub fallback: bool,
+    #[serde(default = "default_delay")]
+    pub delay: u32,
+    #[serde(default)]
+    pub extensions: Vec<ExtensionItem>,
+    #[serde(default)]
+    pub preview: Option<Vec<ActionOffer>>,
+    #[serde(default)]
+    pub apps: Vec<AppRuleItem>,
+    #[serde(default)]
+    pub sites: Vec<String>,
+    #[serde(default)]
+    pub subscriptions: Vec<RuleSubscriptionView>,
+    #[serde(default)]
+    pub active_rule_count: Option<usize>,
+    #[serde(default)]
+    pub today_stats: Option<TodayStats>,
+}
+
+fn default_click_feedback() -> u8 {
+    1
+}
+fn default_hotkey() -> String {
+    "Ctrl+Alt+Q".to_owned()
+}
+fn default_update_priority() -> String {
+    "mirror".to_owned()
+}
+fn default_accent() -> String {
+    "blue".to_owned()
+}
+fn default_material() -> String {
+    "window".to_owned()
+}
+fn default_delay() -> u32 {
+    500
+}
+
+impl Default for AppSnapshot {
+    fn default() -> Self {
+        Self {
+            language: 0,
+            appearance: 0,
+            click_feedback: 1,
+            offset: 0,
+            hotkey: default_hotkey(),
+            update_priority: default_update_priority(),
+            shortcut_enabled: false,
+            accent: default_accent(),
+            material: default_material(),
+            silent_start: false,
+            auto: false,
+            hold: false,
+            fallback: true,
+            delay: 500,
+            extensions: Vec::new(),
+            preview: None,
+            apps: Vec::new(),
+            sites: Vec::new(),
+            subscriptions: Vec::new(),
+            active_rule_count: Some(0),
+            today_stats: Some(TodayStats::default()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BarPayload {
+    pub x: f64,
+    pub y: f64,
+    pub rev: u32,
+    #[serde(default)]
+    pub place: Option<String>,
+    #[serde(default)]
+    pub labels: Vec<ActionOffer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallPreview {
+    pub ticket: String,
+    pub name: String,
+    pub id: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub previous: Option<String>,
+    #[serde(default)]
+    pub existing: bool,
+    #[serde(default)]
+    pub actions: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchUpdateItem {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub previous: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchFailedItem {
+    pub id: String,
+    pub name: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchUpdatePreview {
+    pub ticket: String,
+    #[serde(default)]
+    pub checked: usize,
+    #[serde(default)]
+    pub up_to_date: usize,
+    #[serde(default)]
+    pub updates: Vec<BatchUpdateItem>,
+    #[serde(default)]
+    pub failed: Vec<BatchFailedItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchUpdateResult {
+    #[serde(default)]
+    pub updated: usize,
+    #[serde(default)]
+    pub failed: Vec<BatchFailedItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubProbePreview {
+    #[serde(flatten)]
+    pub subscription: RuleSubscriptionView,
+    pub ticket: String,
+    #[serde(default)]
+    pub existing: bool,
+    #[serde(default)]
+    pub previous_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncResult {
+    #[serde(default)]
+    pub changed: bool,
+}

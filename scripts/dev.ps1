@@ -10,7 +10,7 @@
 param(
     # Tracing filter, in RUST_LOG syntax. `debug` turns on the capture chain's
     # per-selection reporting.
-    [string]$Log = 'mioclip_native=debug,mioclip_runtime=debug,mioclip_core=debug,mioclip_ext=info,mioclip_exec=debug',
+    [string]$Log = 'mioclip_app=debug,mioclip_runtime=debug,mioclip_core=debug,mioclip_ext=info,mioclip_exec=debug',
     # Run one of the examples instead of the app: spike, hooktest, corpus, clipprobe.
     [string]$Example = ''
 )

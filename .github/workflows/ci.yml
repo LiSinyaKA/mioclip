@@ -61,19 +61,14 @@ jobs:
       - name: Cache Cargo build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            .
-            ext/mioclip-native
+          workspaces: .
           cache-all-crates: true
 
       - name: Check code format
         run: cargo fmt --check
 
       - name: Run clippy
-        run: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run workspace tests
         run: cargo test --workspace
-
-      - name: Run mioclip-native tests
-        run: cargo test --manifest-path ext/mioclip-native/Cargo.toml --lib

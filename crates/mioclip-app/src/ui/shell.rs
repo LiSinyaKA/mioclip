@@ -1,0 +1,1184 @@
+//! Top-level application shell wiring windows, tray, shortcut, deep links,
+//! selection bar overlay, startup HUD, and all 6 pages (`App.tsx`).
+
+use std::{
+    cell::RefCell,
+    rc::{Rc, Weak},
+    sync::Arc,
+    time::Duration,
+};
+
+use nsh_base::theme;
+use nsh_core::{
+    desktop::{
+        Backdrop, QuitMode, Shortcut, TitleBarOptions, TitleBarStyle, WindowAttributes,
+        WindowFrame, WindowFrameStyle, WindowKind, WindowLevel, WindowPointerEvents,
+        WindowPosition,
+    },
+    element::desktop::{
+        MenuItem, WindowRef, current_window, open_window, quit, register_global_shortcut,
+        set_quit_mode, set_tray, title_bar, tray, unregister_all_global_shortcuts,
+        unregister_global_shortcut, window as app_window,
+    },
+    prelude::*,
+};
+
+use crate::{
+    backend::{AppBackend, AppSnapshot, BarPayload},
+    i18n::{t, t_owned},
+    ui::{
+        about::about_page,
+        action_bar::{
+            ActionBarState, BAR_HEIGHT, BAR_PAD_BOTTOM, BAR_PAD_TOP, BAR_PAD_X, BarPlace,
+            CONFIRM_PILL_MIN_WIDTH, ExitRequest, ExitVariant, SelectionBarController, bar_width,
+            confirm_label_for, selection_bar_overlay,
+        },
+        extensions::{ExtensionListParams, extensions_page},
+        installer::InstallerController,
+        overview::{OverviewParams, overview_page},
+        preferences::{PreferencesParams, ShortcutController, preferences_page},
+        rule_subscriptions::RuleSubscriptionController,
+        rules::{RulesPageParams, rules_page},
+        sidebar::{PAGES, app_icon, sidebar},
+        startup_hud::{StartupHudState, startup_hud_window},
+        statistics::statistics_page,
+        surface::{WindowMaterial, text_primary, ui_page_transition},
+        theme::apply_appearance,
+    },
+    updater::{UpdateDriver, UpdatePhase, UpdatePriority, UpdaterController, wall_clock_ms},
+};
+
+pub struct ShellConfig {
+    pub backend: Rc<dyn AppBackend>,
+    pub updater_driver: Arc<dyn UpdateDriver>,
+    pub initial_tab: usize,
+    pub headless_mode: bool,
+}
+
+fn apply_snapshot_env(snap: &AppSnapshot) {
+    thread_local! {
+        static LAST_ENV: RefCell<Option<(u8, u8, String, String)>> = const { RefCell::new(None) };
+    }
+    let next_key = (
+        snap.language,
+        snap.appearance,
+        snap.material.clone(),
+        snap.accent.clone(),
+    );
+    let changed = LAST_ENV.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        if borrow.as_ref() == Some(&next_key) {
+            false
+        } else {
+            *borrow = Some(next_key);
+            true
+        }
+    });
+    if changed {
+        apply_appearance(snap.language, snap.appearance, &snap.material, &snap.accent);
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum ToolbarEvent {
+    Empty,
+    Hide,
+    Show(ActionBarState),
+}
+
+pub(crate) fn parse_toolbar_event(raw: &str) -> ToolbarEvent {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return ToolbarEvent::Empty;
+    }
+    if trimmed == "hide" || trimmed == "null" || trimmed == "\"hide\"" {
+        return ToolbarEvent::Hide;
+    }
+    let Ok(payload) = serde_json::from_str::<BarPayload>(trimmed) else {
+        return ToolbarEvent::Empty;
+    };
+    ToolbarEvent::Show(ActionBarState {
+        x: payload.x,
+        y: payload.y,
+        rev: payload.rev,
+        place: BarPlace::parse(payload.place.as_deref()),
+        labels: payload.labels,
+    })
+}
+
+pub(crate) fn selection_bar_frame(state: &ActionBarState) -> (f32, f32, f32, f32) {
+    let total_w =
+        (bar_width(&state.labels) + BAR_PAD_X * 2.0).max(CONFIRM_PILL_MIN_WIDTH + BAR_PAD_X * 2.0);
+    let total_h = BAR_HEIGHT + BAR_PAD_TOP + BAR_PAD_BOTTOM;
+    let win_x = (state.x - (total_w as f64 / 2.0)).round() as f32;
+    let win_y = (state.y - BAR_PAD_TOP as f64).round() as f32;
+    (win_x, win_y, total_w, total_h)
+}
+
+pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
+    let backend = cfg.backend.clone();
+    let initial_snap = backend.snapshot();
+    apply_snapshot_env(&initial_snap);
+
+    let headless = cfg.headless_mode;
+    let launch_args = if headless {
+        Vec::new()
+    } else {
+        backend.take_launch_args()
+    };
+    let silent_launch =
+        !headless && initial_snap.silent_start && !launch_args.iter().any(|a| !a.trim().is_empty());
+
+    let tray_auto = signal(initial_snap.auto);
+    let tray_hold = signal(initial_snap.hold);
+    let snapshot = signal(initial_snap);
+    let tab = signal(cfg.initial_tab.min(PAGES.len() - 1));
+    let stats_tick = signal(0_u64);
+    let main_open = signal(!silent_launch);
+    let main_win: Stored<Option<WindowRef>> = stored(None);
+    let global_err = signal(None::<String>);
+
+    let bar_open = signal(false);
+    let bar_state = signal(ActionBarState::default());
+    let bar_ctrl = SelectionBarController::new();
+    let bar_win: Stored<Option<WindowRef>> = stored(None);
+    let pending_action_exit_rev: Stored<Option<u32>> = stored(None);
+    let guard_gen: Stored<u64> = stored(0);
+    let hwnd_sync_gen: Stored<u64> = stored(0);
+
+    let hud = StartupHudState::new();
+    let owner = Owner::current();
+
+    let updater =
+        UpdaterController::new(Arc::clone(&cfg.updater_driver), wall_clock_ms, move || {
+            UpdatePriority::from_str_value(&snapshot.get().update_priority)
+        });
+
+    let backend_snap = backend.clone();
+    let refresh_snapshot: Rc<dyn Fn()> = Rc::new(move || {
+        let next = backend_snap.snapshot();
+        apply_snapshot_env(&next);
+        if untracked(|| tray_auto.try_get()) != Some(next.auto) {
+            let _ = tray_auto.try_set(next.auto);
+        }
+        if untracked(|| tray_hold.try_get()) != Some(next.hold) {
+            let _ = tray_hold.try_set(next.hold);
+        }
+        let _ = snapshot.try_set(next);
+        if let Some(n) = untracked(|| stats_tick.try_get()) {
+            let _ = stats_tick.try_set(n + 1);
+        }
+    });
+
+    let refresh_show = refresh_snapshot.clone();
+    let show_main: Rc<dyn Fn()> = Rc::new(move || {
+        hud.dismiss();
+        refresh_show();
+        let _ = main_open.try_set(true);
+        let _ = main_win.try_with(|slot| {
+            if let Some(wr) = slot {
+                wr.focus();
+            }
+        });
+    });
+
+    let stop_active_bar_guard: Rc<dyn Fn()> = Rc::new(move || {
+        let _ = guard_gen.try_with(|g| *g += 1);
+        let _ = hwnd_sync_gen.try_with(|g| *g += 1);
+    });
+
+    let close_selection_bar_immediate: Rc<dyn Fn()> = {
+        let ctrl = bar_ctrl.clone();
+        let stop = stop_active_bar_guard.clone();
+        Rc::new(move || {
+            stop();
+            let _ = pending_action_exit_rev.try_with(|r| *r = None);
+            ctrl.cancel_exit();
+            let existing = bar_win.try_with(|slot| slot.take()).flatten();
+            if let Some(wr) = existing {
+                wr.close();
+            }
+            let _ = bar_open.try_set(false);
+        })
+    };
+
+    let dismiss_selection_bar: Rc<dyn Fn()> = {
+        let ctrl = bar_ctrl.clone();
+        let stop = stop_active_bar_guard.clone();
+        let close_imm = close_selection_bar_immediate.clone();
+        Rc::new(move || {
+            if !untracked(|| bar_open.try_get()).unwrap_or(false) {
+                return;
+            }
+            stop();
+            let cur_place = bar_state
+                .try_get()
+                .map(|s| s.place)
+                .unwrap_or(BarPlace::Below);
+            let close_done = close_imm.clone();
+            ctrl.play_exit(ExitRequest {
+                delay_ms: None,
+                variant: ExitVariant::Dismiss,
+                place: cur_place,
+                confirm_text: None,
+                on_done: Box::new(move || close_done()),
+            });
+        })
+    };
+
+    let backend_hotkey = backend.clone();
+    let backend_hotkey_save = backend.clone();
+    let backend_hotkey_resume = backend.clone();
+    let close_hk = close_selection_bar_immediate.clone();
+    let refresh_hk = refresh_snapshot.clone();
+    let hk_registered = signal(None::<String>);
+    let hk_pending = signal(false);
+    let hk_error = signal(None::<String>);
+    let hk_paused = signal(false);
+    let shortcut_ctrl = ShortcutController {
+        registered: hk_registered,
+        pending: hk_pending,
+        error: hk_error,
+        bind_fn: Rc::new(
+            move |spec: String,
+                  enable: bool,
+                  save: bool,
+                  on_done: Option<Box<dyn FnOnce(bool)>>| {
+                if hk_pending.get_untracked() {
+                    if let Some(cb) = on_done {
+                        cb(false);
+                    }
+                    return;
+                }
+                hk_error.set(None);
+                let trimmed = spec.trim().to_owned();
+                let key = trimmed.to_ascii_lowercase();
+                let persist_shortcut = {
+                    let b_save = backend_hotkey_save.clone();
+                    let close = close_hk.clone();
+                    let refresh = refresh_hk.clone();
+                    move |val: &str, en: bool| -> Result<(), String> {
+                        close();
+                        let err = b_save.change("shortcut", val, en);
+                        if !err.is_empty() {
+                            Err(err)
+                        } else {
+                            refresh();
+                            Ok(())
+                        }
+                    }
+                };
+
+                if headless {
+                    if enable
+                        && (trimmed.is_empty()
+                            || Shortcut::parse(&trimmed, cfg!(target_os = "macos")).is_err())
+                    {
+                        hk_error.set(Some(t("快捷键已被占用或格式无效").to_owned()));
+                        if let Some(cb) = on_done {
+                            cb(false);
+                        }
+                        return;
+                    }
+                    if save && let Err(err) = persist_shortcut(&trimmed, enable) {
+                        hk_error.set(Some(err));
+                        if let Some(cb) = on_done {
+                            cb(false);
+                        }
+                        return;
+                    }
+                    hk_registered.set(if enable && !key.is_empty() {
+                        Some(key)
+                    } else {
+                        None
+                    });
+                    if let Some(cb) = on_done {
+                        cb(true);
+                    }
+                    return;
+                }
+
+                let b = backend_hotkey.clone();
+                hk_pending.set(true);
+                owner.run(|| {
+                    spawn(async move {
+                        let old = hk_registered.get_untracked();
+                        let was_paused = hk_paused.get_untracked();
+                        if enable && (was_paused || old.as_deref() != Some(key.as_str())) {
+                            if trimmed.is_empty()
+                                || Shortcut::parse(&trimmed, cfg!(target_os = "macos")).is_err()
+                            {
+                                let _ = hk_error
+                                    .try_set(Some(t("快捷键已被占用或格式无效").to_owned()));
+                                let _ = hk_pending.try_set(false);
+                                if let Some(cb) = on_done {
+                                    cb(false);
+                                }
+                                return;
+                            }
+                            let key_log = key.clone();
+                            let ans = owner.run(|| {
+                                register_global_shortcut(&key, move || {
+                                    tracing::debug!(shortcut = %key_log, "global hotkey pressed");
+                                    if !b.trigger() {
+                                        let _ = global_err
+                                            .try_set(Some(t("快捷键尚未启用").to_owned()));
+                                    }
+                                })
+                            });
+                            if !ans.await {
+                                let _ = hk_error
+                                    .try_set(Some(t("快捷键已被占用或格式无效").to_owned()));
+                                let _ = hk_pending.try_set(false);
+                                if let Some(cb) = on_done {
+                                    cb(false);
+                                }
+                                return;
+                            }
+                        }
+                        if save && let Err(err) = persist_shortcut(&trimmed, enable) {
+                            if enable && (was_paused || old.as_deref() != Some(key.as_str())) {
+                                unregister_global_shortcut(&key);
+                            }
+                            let _ = hk_error.try_set(Some(err));
+                            let _ = hk_pending.try_set(false);
+                            if let Some(cb) = on_done {
+                                cb(false);
+                            }
+                            return;
+                        }
+                        if !was_paused
+                            && let Some(prev) = old
+                            && (!enable || prev != key)
+                        {
+                            unregister_global_shortcut(&prev);
+                        }
+                        let _ = hk_paused.try_set(false);
+                        let _ = hk_registered.try_set(if enable && !key.is_empty() {
+                            Some(key)
+                        } else {
+                            None
+                        });
+                        let _ = hk_pending.try_set(false);
+                        if let Some(cb) = on_done {
+                            cb(true);
+                        }
+                    });
+                });
+            },
+        ),
+        pause_fn: Rc::new(move || {
+            if !headless && let Some(prev) = hk_registered.get_untracked() {
+                unregister_global_shortcut(&prev);
+                hk_paused.set(true);
+            }
+        }),
+        resume_fn: Rc::new(move || {
+            if !headless && hk_paused.get_untracked() {
+                hk_paused.set(false);
+                if let Some(prev) = hk_registered.get_untracked() {
+                    let b = backend_hotkey_resume.clone();
+                    let prev_log = prev.clone();
+                    owner.run(|| {
+                        spawn(async move {
+                            let _ = register_global_shortcut(&prev, move || {
+                                tracing::debug!(shortcut = %prev_log, "global hotkey pressed");
+                                if !b.trigger() {
+                                    let _ =
+                                        global_err.try_set(Some(t("快捷键尚未启用").to_owned()));
+                                }
+                            })
+                            .await;
+                        });
+                    });
+                }
+            }
+        }),
+    };
+
+    let backend_change = backend.clone();
+    let ref_after_ch = refresh_snapshot.clone();
+    let close_on_ch = close_selection_bar_immediate.clone();
+    let on_change: crate::ui::ChangeCallback = Rc::new(move |key: &str, val: &str, en: bool| {
+        close_on_ch();
+        global_err.set(None);
+        let err = backend_change.change(key, val, en);
+        if !err.is_empty() {
+            global_err.set(Some(err));
+        } else {
+            ref_after_ch();
+        }
+    });
+
+    let installer = InstallerController::new(backend.clone(), {
+        let r = refresh_snapshot.clone();
+        move || r()
+    });
+    let sub_ctrl = RuleSubscriptionController::new(
+        backend.clone(),
+        {
+            let r = refresh_snapshot.clone();
+            move || r()
+        },
+        move || {
+            tab.set(5);
+            updater.check_in_background(true);
+        },
+    );
+
+    let route_link_or_path: Rc<dyn Fn(String)> = {
+        let inst = installer.clone();
+        let subs = sub_ctrl.clone();
+        let show_route = show_main.clone();
+        Rc::new(move |raw: String| {
+            let trimmed = raw
+                .trim()
+                .trim_matches(|c| c == '"' || c == '\'')
+                .trim()
+                .to_owned();
+            if trimmed.is_empty() {
+                return;
+            }
+            if let Some(rest) = trimmed.strip_prefix("mioclip://") {
+                if let Ok(parsed) = url::Url::parse(&trimmed) {
+                    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+                    let url_param = parsed
+                        .query_pairs()
+                        .find(|(k, _)| k == "url" || k == "src")
+                        .map(|(_, v)| v.into_owned());
+                    if host.contains("rule") || host.contains("sub") {
+                        tab.set(2);
+                        show_route();
+                        if url_param.is_some() || parsed.query().is_some() {
+                            subs.probe_source("url", trimmed);
+                        } else {
+                            subs.open_link_prompt(None);
+                        }
+                        return;
+                    } else if host.contains("install") || host.contains("ext") {
+                        tab.set(1);
+                        show_route();
+                        if let Some(u) = url_param.filter(|u| !u.trim().is_empty()) {
+                            inst.prepare_url(u);
+                        } else {
+                            inst.open_link(None);
+                        }
+                        return;
+                    }
+                }
+                if !rest.is_empty() {
+                    tab.set(1);
+                    show_route();
+                }
+                return;
+            }
+
+            let uri = if trimmed.starts_with("file://") {
+                trimmed.clone()
+            } else {
+                url::Url::from_file_path(&trimmed)
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|_| trimmed.clone())
+            };
+            let lower = uri.to_ascii_lowercase();
+            if lower.ends_with(".miocliprules") || lower.ends_with(".json") {
+                tab.set(2);
+                show_route();
+                subs.handle_dropped_uris(&[uri], &[]);
+            } else if lower.ends_with(".mioclipextz")
+                || lower.ends_with(".popclipextz")
+                || lower.ends_with(".zip")
+            {
+                tab.set(1);
+                show_route();
+                inst.handle_dropped_uris(&[uri], &[]);
+            }
+        })
+    };
+
+    if !headless {
+        set_quit_mode(QuitMode::Explicit);
+
+        // Reactive system tray menu matching App.tsx 1:1.
+        let show_t1 = show_main.clone();
+        let show_t2 = show_main.clone();
+        let show_click = show_main.clone();
+        let ch_auto = on_change.clone();
+        let ch_hold = on_change.clone();
+        let close_quit = close_selection_bar_immediate.clone();
+        let backend_quit = backend.clone();
+        effect(move || {
+            let auto = tray_auto.get();
+            let hold = tray_hold.get();
+            let _ = crate::i18n::language();
+            let show_1 = show_t1.clone();
+            let show_2 = show_t2.clone();
+            let show_clk = show_click.clone();
+            let ch_a = ch_auto.clone();
+            let ch_h = ch_hold.clone();
+            let close_q = close_quit.clone();
+            let b_q = backend_quit.clone();
+            set_tray(
+                tray()
+                    .icon(app_icon())
+                    .tooltip("MioClip")
+                    .menu([
+                        MenuItem::new(t("显示主界面")).on_select(move || show_1()),
+                        MenuItem::new(t("打开扩展中心")).on_select(move || {
+                            tab.set(1);
+                            global_err.set(None);
+                            show_2();
+                        }),
+                        MenuItem::separator(),
+                        MenuItem::new(t("划词弹出"))
+                            .checked(auto)
+                            .on_select(move || ch_a("auto", "", !auto)),
+                        MenuItem::new(t("长按粘贴"))
+                            .checked(hold)
+                            .on_select(move || ch_h("hold", "", !hold)),
+                        MenuItem::separator(),
+                        MenuItem::new(t("退出")).on_select(move || {
+                            close_q();
+                            b_q.dismiss();
+                            quit();
+                        }),
+                    ])
+                    .on_click(move |_| show_clk()),
+            );
+        });
+
+        let snap0 = snapshot.get_untracked();
+        if snap0.shortcut_enabled && !snap0.hotkey.trim().is_empty() {
+            shortcut_ctrl.bind(snap0.hotkey.clone(), true, false);
+        }
+        if silent_launch {
+            let sub_text = if snap0.shortcut_enabled && !snap0.hotkey.is_empty() {
+                format!("{} {}", t("划词即刻弹出，或按"), snap0.hotkey)
+            } else if snap0.auto {
+                t("选中文本即刻弹出工具条").to_owned()
+            } else if snap0.hold {
+                t("长按输入区即可弹出粘贴").to_owned()
+            } else {
+                t("点击托盘图标打开主界面").to_owned()
+            };
+            hud.show(SharedString::from(sub_text));
+        }
+
+        // Launch CLI deep-links/packages
+        for arg in launch_args {
+            route_link_or_path(arg);
+        }
+
+        // Listen to second instances (`SecondInstance::current` already strips argv[0])
+        let route_si = route_link_or_path.clone();
+        let show_si = show_main.clone();
+        spawn(async move {
+            loop {
+                let second = next_second_instance().await;
+                let non_empty: Vec<String> = second
+                    .args
+                    .into_iter()
+                    .filter(|a| !a.trim().is_empty())
+                    .collect();
+                if non_empty.is_empty() {
+                    show_si();
+                } else {
+                    for arg in non_empty {
+                        route_si(arg);
+                    }
+                    show_si();
+                }
+            }
+        });
+
+        // Selection bar native event pump + dynamic overlay window lifecycle
+        type ToolbarHandlerSlot = Rc<RefCell<Option<Weak<dyn Fn(String)>>>>;
+        let weak_slot: ToolbarHandlerSlot = Rc::new(RefCell::new(None));
+        let handle_toolbar_event: Rc<dyn Fn(String)> = {
+            let b_show = backend.clone();
+            let b_act = backend.clone();
+            let ctrl_bar = bar_ctrl.clone();
+            let dismiss_fn = dismiss_selection_bar.clone();
+            let close_fn = close_selection_bar_immediate.clone();
+            let stop_guard = stop_active_bar_guard.clone();
+            let ref_act = refresh_snapshot.clone();
+            let weak_for_tasks = Rc::clone(&weak_slot);
+
+            Rc::new(move |raw: String| match parse_toolbar_event(&raw) {
+                ToolbarEvent::Empty => {}
+                ToolbarEvent::Hide => {
+                    if untracked(|| bar_open.try_get()).unwrap_or(false) {
+                        let cur_rev = bar_state.get_untracked().rev;
+                        let pending_same = pending_action_exit_rev
+                            .try_with(|r| *r == Some(cur_rev))
+                            .unwrap_or(false);
+                        if pending_same {
+                            return;
+                        }
+                    }
+                    dismiss_fn();
+                }
+                ToolbarEvent::Show(mut next_st) => {
+                    for label in &mut next_st.labels {
+                        label.title = t(&label.title).to_owned();
+                    }
+                    let _ = pending_action_exit_rev.try_with(|r| *r = None);
+                    let (win_x, win_y, total_w, total_h) = selection_bar_frame(&next_st);
+                    let next_place = next_st.place;
+
+                    ctrl_bar.cancel_exit();
+                    bar_state.set(next_st);
+                    bar_open.set(true);
+
+                    let existing = bar_win.try_with(|slot| slot.clone()).flatten();
+                    if let Some(wr) = existing {
+                        wr.set_bounds(WindowFrame {
+                            x: Some(px(win_x)),
+                            y: Some(px(win_y)),
+                            width: Some(px(total_w)),
+                            height: Some(px(total_h)),
+                            animated: Some(false),
+                        });
+                        ctrl_bar.play_enter(next_place);
+                    } else {
+                        let mut bar_attrs = WindowAttributes::for_kind(WindowKind::Overlay);
+                        bar_attrs.transparent = Some(true);
+                        bar_attrs.shadow = Some(false);
+                        bar_attrs.focusable = Some(false);
+                        bar_attrs.activate = Some(false);
+                        bar_attrs.taskbar = Some(false);
+                        bar_attrs.resizable = Some(false);
+                        bar_attrs.frame = Some(WindowFrameStyle::None);
+                        bar_attrs.backdrop = Some(Backdrop::None);
+                        bar_attrs.level = Some(WindowLevel::Floating);
+                        bar_attrs.pointer_events = Some(WindowPointerEvents::BoxNone);
+
+                        let stop_oc = stop_guard.clone();
+                        let b_click = b_act.clone();
+                        let ctrl_content = ctrl_bar.clone();
+                        let ctrl_done = ctrl_bar.clone();
+                        let close_act = close_fn.clone();
+                        let stop_act = stop_guard.clone();
+                        let ref_in = ref_act.clone();
+
+                        let opened = owner.run(|| {
+                            open_window(
+                                app_window()
+                                    .id("selection")
+                                    .kind(WindowKind::Overlay)
+                                    .title("MioClip Actions")
+                                    .default_position(WindowPosition::At(point(
+                                        px(win_x),
+                                        px(win_y),
+                                    )))
+                                    .default_size(size(px(total_w), px(total_h)))
+                                    .attributes(bar_attrs)
+                                    .on_open_change(move |ev| {
+                                        if !ev.open {
+                                            let _ = bar_win.try_with(|slot| *slot = None);
+                                            let _ = bar_open.try_set(false);
+                                            stop_oc();
+                                        }
+                                    })
+                                    .content(move || {
+                                        let b_click_in = b_click.clone();
+                                        let close_in = close_act.clone();
+                                        let stop_in = stop_act.clone();
+                                        let ref_inner = ref_in.clone();
+                                        let ctrl_done_in = ctrl_done.clone();
+                                        selection_bar_overlay(
+                                            bar_state,
+                                            ctrl_content.clone(),
+                                            move || snapshot.get().click_feedback,
+                                            move |idx| {
+                                                let cur = bar_state.get_untracked();
+                                                let outcome = b_click_in.run(cur.rev, idx as u32);
+                                                if untracked(|| main_open.try_get())
+                                                    .unwrap_or(false)
+                                                {
+                                                    ref_inner();
+                                                } else if let Some(n) =
+                                                    untracked(|| stats_tick.try_get())
+                                                {
+                                                    let _ = stats_tick.try_set(n + 1);
+                                                }
+                                                if outcome == "done" {
+                                                    if snapshot.get_untracked().click_feedback == 1
+                                                    {
+                                                        let _ = pending_action_exit_rev
+                                                            .try_with(|r| *r = Some(cur.rev));
+                                                        stop_in();
+                                                        let confirm_txt =
+                                                            confirm_label_for(cur.labels.get(idx));
+                                                        let close_done = close_in.clone();
+                                                        ctrl_done_in.play_exit(ExitRequest {
+                                                            delay_ms: None,
+                                                            variant: ExitVariant::Confirm,
+                                                            place: cur.place,
+                                                            confirm_text: Some(confirm_txt),
+                                                            on_done: Box::new(move || close_done()),
+                                                        });
+                                                    } else {
+                                                        close_in();
+                                                    }
+                                                } else if outcome == "stay" {
+                                                    ref_inner();
+                                                } else {
+                                                    close_in();
+                                                }
+                                            },
+                                        )
+                                    }),
+                            )
+                        });
+                        let _ = bar_win.try_with(|slot| *slot = opened);
+                    }
+
+                    if untracked(|| main_open.try_get()).unwrap_or(false) {
+                        ref_act();
+                    } else if let Some(n) = untracked(|| stats_tick.try_get()) {
+                        let _ = stats_tick.try_set(n + 1);
+                    }
+
+                    // Schedule bar HWND registration polls (16ms, 50ms) and foreground guard (100ms).
+                    let sync_tok = hwnd_sync_gen
+                        .try_with(|g| {
+                            *g += 1;
+                            *g
+                        })
+                        .unwrap_or(0);
+                    let guard_tok = guard_gen
+                        .try_with(|g| {
+                            *g += 1;
+                            *g
+                        })
+                        .unwrap_or(0);
+
+                    let b_sync = b_show.clone();
+                    let weak_sync = Rc::clone(&weak_for_tasks);
+                    owner.run(|| {
+                        spawn(async move {
+                            timer(Duration::from_millis(16)).await;
+                            if !hwnd_sync_gen.try_with(|g| *g == sync_tok).unwrap_or(false)
+                                || !untracked(|| bar_open.try_get()).unwrap_or(false)
+                            {
+                                return;
+                            }
+                            let raw = b_sync.poll();
+                            if !raw.is_empty()
+                                && let Some(h) =
+                                    weak_sync.borrow().as_ref().and_then(|w| w.upgrade())
+                            {
+                                h(raw);
+                                return;
+                            }
+                            timer(Duration::from_millis(34)).await;
+                            if !hwnd_sync_gen.try_with(|g| *g == sync_tok).unwrap_or(false)
+                                || !untracked(|| bar_open.try_get()).unwrap_or(false)
+                            {
+                                return;
+                            }
+                            let raw = b_sync.poll();
+                            if !raw.is_empty()
+                                && let Some(h) =
+                                    weak_sync.borrow().as_ref().and_then(|w| w.upgrade())
+                            {
+                                h(raw);
+                            }
+                        });
+                    });
+
+                    let b_guard = b_show.clone();
+                    let weak_guard = Rc::clone(&weak_for_tasks);
+                    owner.run(|| {
+                        spawn(async move {
+                            loop {
+                                timer(Duration::from_millis(100)).await;
+                                if !guard_gen.try_with(|g| *g == guard_tok).unwrap_or(false)
+                                    || !untracked(|| bar_open.try_get()).unwrap_or(false)
+                                {
+                                    break;
+                                }
+                                let raw = b_guard.poll();
+                                if !raw.is_empty()
+                                    && let Some(h) =
+                                        weak_guard.borrow().as_ref().and_then(|w| w.upgrade())
+                                {
+                                    h(raw);
+                                }
+                            }
+                        });
+                    });
+                }
+            })
+        };
+        *weak_slot.borrow_mut() = Some(Rc::downgrade(&handle_toolbar_event));
+
+        let b_pump = backend.clone();
+        let handle_pump = handle_toolbar_event.clone();
+        spawn(async move {
+            let initial = b_pump.poll();
+            if !initial.is_empty() {
+                handle_pump(initial);
+            }
+            while let Ok(raw) = b_pump.wait_event().await {
+                if !raw.is_empty() {
+                    handle_pump(raw);
+                }
+            }
+            drop(handle_pump);
+        });
+
+        let close_cleanup = close_selection_bar_immediate.clone();
+        let b_cleanup = backend.clone();
+        cleanup(move || {
+            updater.dispose();
+            unregister_all_global_shortcuts();
+            close_cleanup();
+            b_cleanup.dismiss();
+            set_tray(None);
+        });
+
+        // Initial background update check & startup rule subscription sync
+        let upd_boot = updater;
+        let b_sync_boot = backend.clone();
+        let ref_sync_boot = refresh_snapshot.clone();
+        spawn(async move {
+            timer(Duration::from_millis(1200)).await;
+            upd_boot.check_in_background(false);
+            if let Ok(done) = b_sync_boot
+                .sync_subscriptions("@startup".to_owned(), false)
+                .await
+                && done.changed
+            {
+                ref_sync_boot();
+            }
+        });
+    }
+
+    let inst_drop = installer.clone();
+    let sub_drop = sub_ctrl.clone();
+    let build_main_content = {
+        let backend_c = backend.clone();
+        let on_change_c = on_change.clone();
+        let refresh_c = refresh_snapshot.clone();
+        let apply_hk_c = shortcut_ctrl.clone();
+        let inst_c = installer.clone();
+        let sub_c = sub_ctrl.clone();
+
+        move || {
+            if !headless {
+                let wr = current_window();
+                let _ = main_win.try_with(|slot| *slot = Some(wr.clone()));
+                let refresh_focus = refresh_c.clone();
+                let backend_focus = backend_c.clone();
+                let owner_focus = owner;
+                wr.on_focus_change(move |focused| {
+                    if focused {
+                        let refresh_inner = refresh_focus.clone();
+                        let b_sub = backend_focus.clone();
+                        owner_focus.run(|| {
+                            spawn(async move {
+                                refresh_inner();
+                                updater.check_in_background(false);
+                                if let Ok(done) =
+                                    b_sub.sync_subscriptions(String::new(), false).await
+                                    && done.changed
+                                {
+                                    refresh_inner();
+                                }
+                            });
+                        });
+                    }
+                });
+                cleanup(move || {
+                    let _ = main_win.try_with(|slot| *slot = None);
+                });
+            }
+
+            let sb = sidebar(
+                move || {
+                    matches!(
+                        updater.phase.get(),
+                        UpdatePhase::Available | UpdatePhase::Downloading | UpdatePhase::Ready
+                    )
+                },
+                tab,
+                move || snapshot.get().auto,
+                move || snapshot.get().hold,
+                move || {
+                    snapshot
+                        .get()
+                        .extensions
+                        .iter()
+                        .filter(|e| e.enabled && e.error.is_none() && !e.separator)
+                        .count()
+                },
+                move || {
+                    let s = snapshot.get();
+                    let sub_active: usize = s
+                        .subscriptions
+                        .iter()
+                        .filter(|sub| sub.enabled)
+                        .map(|sub| sub.active_count)
+                        .sum();
+                    s.active_rule_count
+                        .unwrap_or(sub_active + s.apps.len() + s.sites.len())
+                },
+                move |idx| {
+                    global_err.set(None);
+                    tab.set(idx);
+                },
+                {
+                    let ch = on_change_c.clone();
+                    move |k, v| ch(k, "", v)
+                },
+            );
+
+            let inst_dialogs = inst_c.clone();
+            let sub_dialogs = sub_c.clone();
+            let page_body = view()
+                .flex_1()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .child(
+                    view()
+                        .flex_shrink_0()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .window_drag(true)
+                        .style_with(move |s| {
+                            if headless {
+                                s.h(px(44.0)).pl(px(16.0)).pr(px(16.0))
+                            } else {
+                                let tb = title_bar();
+                                let h = tb.top.0.max(44.0);
+                                let pad = (tb.right.0 + 14.0).max(152.0);
+                                s.h(px(h)).pl(px(pad)).pr(px(pad))
+                            }
+                        })
+                        .child(
+                            text(move || t_owned(PAGES[tab.get().min(PAGES.len() - 1)]))
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_primary),
+                        ),
+                )
+                .child(ui_page_transition(
+                    move || tab.get(),
+                    scroll()
+                        .test_id("main-scroll")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .child(
+                            view()
+                                .p(px(14.0))
+                                .pb(px(24.0))
+                                .gap(px(12.0))
+                                .child(when(
+                                    move || global_err.get().is_some(),
+                                    move || {
+                                        text(move || global_err.get().unwrap_or_default())
+                                            .text_size(px(13.0))
+                                            .text_color(move || theme().destructive)
+                                    },
+                                ))
+                                .child(when(move || tab.get() == 0, {
+                                    move || {
+                                        overview_page(OverviewParams {
+                                            get_snapshot: move || snapshot.get(),
+                                            on_open_extensions: Rc::new(move || tab.set(1)),
+                                            on_open_stats: Rc::new(move || tab.set(3)),
+                                            on_preview_action: Rc::new(|_| {}),
+                                        })
+                                    }
+                                }))
+                                .child(when(move || tab.get() == 1, {
+                                    let bc = backend_c.clone();
+                                    let chc = on_change_c.clone();
+                                    let rfc = refresh_c.clone();
+                                    let ic = inst_c.clone();
+                                    move || {
+                                        extensions_page(ExtensionListParams {
+                                            backend: bc.clone(),
+                                            installer: ic.clone(),
+                                            on_change: chc.clone(),
+                                            on_refresh_snapshot: rfc.clone(),
+                                            get_extensions: move || snapshot.get().extensions,
+                                        })
+                                    }
+                                }))
+                                .child(when(move || tab.get() == 2, {
+                                    let bc = backend_c.clone();
+                                    let chc = on_change_c.clone();
+                                    let sc = sub_c.clone();
+                                    move || {
+                                        rules_page(RulesPageParams {
+                                            backend: bc.clone(),
+                                            sub_ctrl: sc.clone(),
+                                            on_change: chc.clone(),
+                                            get_subs: move || snapshot.get().subscriptions,
+                                            get_apps: move || snapshot.get().apps,
+                                            get_sites: move || snapshot.get().sites,
+                                        })
+                                    }
+                                }))
+                                .child(when(move || tab.get() == 3, {
+                                    let bc = backend_c.clone();
+                                    move || {
+                                        statistics_page(
+                                            bc.clone(),
+                                            move || snapshot.get(),
+                                            stats_tick,
+                                        )
+                                    }
+                                }))
+                                .child(when(move || tab.get() == 4, {
+                                    let chc = on_change_c.clone();
+                                    let hkc = apply_hk_c.clone();
+                                    move || {
+                                        preferences_page(PreferencesParams {
+                                            get_snapshot: move || snapshot.get(),
+                                            on_change: chc.clone(),
+                                            shortcut: hkc.clone(),
+                                            allow_login_item: !headless,
+                                        })
+                                    }
+                                }))
+                                .child(when(move || tab.get() == 5, {
+                                    let chc = on_change_c.clone();
+                                    move || {
+                                        let chp = chc.clone();
+                                        about_page(
+                                            updater,
+                                            move || snapshot.get().update_priority,
+                                            Rc::new(move |next| {
+                                                chp("updatePriority", next, true);
+                                            }),
+                                        )
+                                    }
+                                })),
+                        ),
+                ))
+                .child(inst_dialogs.dialogs())
+                .child(sub_dialogs.dialogs());
+
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .flex_row()
+                .bg(
+                    move || match WindowMaterial::parse(&snapshot.get().material) {
+                        WindowMaterial::None => theme().background,
+                        WindowMaterial::Hud => AdaptiveColor::new(
+                            rgb(0xF4F5F7).opacity(0.48),
+                            rgb(0x1A1A1E).opacity(0.48),
+                        ),
+                        WindowMaterial::Window => AdaptiveColor::new(
+                            rgb(0xFFFFFF).opacity(0.0),
+                            rgb(0x000000).opacity(0.0),
+                        ),
+                    },
+                )
+                .on_file_drop({
+                    let idr = inst_drop.clone();
+                    let sdr = sub_drop.clone();
+                    move |ev: &FileDropEvent| {
+                        let has_rules = ev.uris.iter().chain(ev.links.iter()).any(|u| {
+                            let c = u.split('?').next().unwrap_or(u).to_ascii_lowercase();
+                            c.ends_with(".miocliprules") || c.ends_with(".json")
+                        });
+                        if has_rules {
+                            tab.set(2);
+                            sdr.handle_dropped_uris(&ev.uris, &ev.links);
+                        } else {
+                            tab.set(1);
+                            idr.handle_dropped_uris(&ev.uris, &ev.links);
+                        }
+                    }
+                })
+                .child(sb)
+                .child(page_body)
+        }
+    };
+
+    if headless {
+        return build_main_content().into_element();
+    }
+
+    let b_trim = backend.clone();
+    let b_open_ch = backend;
+    let main_window_el = app_window()
+        .id("main")
+        .kind(WindowKind::Normal)
+        .title("MioClip")
+        .default_size(size(px(910.0), px(620.0)))
+        .default_position(WindowPosition::Center)
+        .open(move || main_open.get())
+        .attributes(move || {
+            let mat = WindowMaterial::parse(&snapshot.get().material);
+            let mut attrs = WindowAttributes::for_kind(WindowKind::Normal);
+            attrs.close_on_press = Some(false);
+            attrs.min_size = Some(Some(size(px(760.0), px(500.0))));
+            attrs.backdrop = Some(mat.to_backdrop());
+            let mut tb = TitleBarOptions::default();
+            tb.style = TitleBarStyle::Hidden;
+            tb.height = Some(px(42.0));
+            attrs.title_bar = Some(tb);
+            attrs
+        })
+        .on_open_change(move |ev| {
+            let _ = main_open.try_set(ev.open);
+            if !ev.open {
+                b_open_ch.trim_memory();
+            }
+        })
+        .on_close_press(move |_| {
+            main_open.set(false);
+            b_trim.trim_memory();
+        })
+        .content(build_main_content);
+
+    let hud_el = startup_hud_window(hud, move || {
+        show_main();
+    });
+
+    view().child(main_window_el).child(hud_el).into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_toolbar_event_handles_empty_and_hide() {
+        assert_eq!(parse_toolbar_event(""), ToolbarEvent::Empty);
+        assert_eq!(parse_toolbar_event("   \n"), ToolbarEvent::Empty);
+        assert_eq!(parse_toolbar_event("not json"), ToolbarEvent::Empty);
+        assert_eq!(parse_toolbar_event("hide"), ToolbarEvent::Hide);
+        assert_eq!(parse_toolbar_event("null"), ToolbarEvent::Hide);
+        assert_eq!(parse_toolbar_event("\"hide\""), ToolbarEvent::Hide);
+    }
+
+    #[test]
+    fn parse_toolbar_event_parses_show_payload_and_frame() {
+        let raw = r#"{"x":320.0,"y":180.0,"place":"above","rev":7,"labels":[{"title":"Copy","icon":"copy","separator":false}]}"#;
+        let ToolbarEvent::Show(state) = parse_toolbar_event(raw) else {
+            panic!("expected ToolbarEvent::Show");
+        };
+        assert_eq!(state.x, 320.0);
+        assert_eq!(state.y, 180.0);
+        assert_eq!(state.rev, 7);
+        assert_eq!(state.place, BarPlace::Above);
+        assert_eq!(state.labels.len(), 1);
+        assert_eq!(state.labels[0].title, "Copy");
+
+        let (win_x, win_y, total_w, total_h) = selection_bar_frame(&state);
+        assert!(total_w >= CONFIRM_PILL_MIN_WIDTH + BAR_PAD_X * 2.0);
+        assert_eq!(total_h, BAR_HEIGHT + BAR_PAD_TOP + BAR_PAD_BOTTOM);
+        assert_eq!(win_x, (320.0 - f64::from(total_w) / 2.0).round() as f32);
+        assert_eq!(win_y, (180.0 - f64::from(BAR_PAD_TOP)).round() as f32);
+    }
+}

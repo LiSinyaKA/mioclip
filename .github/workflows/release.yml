@@ -65,9 +65,7 @@ jobs:
       - name: Cache Cargo build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            .
-            ext/mioclip-native
+          workspaces: .
           cache-directories: .nsh/rust/target
           cache-all-crates: true
           cache-on-failure: true
@@ -91,7 +89,7 @@ jobs:
             Write-Host 'Inno Setup already installed'
           }
 
-      - name: Check NSH app and native crate
+      - name: Check pure-Rust NSH app
         run: nsh check
 
       - name: Package Windows installer and portable bundle

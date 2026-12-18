@@ -319,7 +319,8 @@ mod tests {
 
         let var_name = format!("MIOCLIP_EXE_TEST_{}", std::process::id());
         unsafe { std::env::set_var(&var_name, &exe_str) };
-        let found_env = detect_installed_executable(&[var_name.clone()], &[], None, &[]);
+        let found_env =
+            detect_installed_executable(std::slice::from_ref(&var_name), &[], None, &[]);
         assert_eq!(found_env.as_deref(), Some(exe_str.as_str()));
         unsafe { std::env::remove_var(&var_name) };
 

@@ -10,4 +10,3 @@ dhat-heap.json
 
 # Native Shell generated project and build products
 /.nsh/
-/ext/**/target/

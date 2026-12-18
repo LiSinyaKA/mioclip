@@ -8,8 +8,7 @@
 
 | Crate / 目录 | 职责与定位 | 关键文件 |
 | :--- | :--- | :--- |
-| **`App.tsx` / `src/ui/`** | NSH 桌面界面（Action Bar、主界面、托盘、规则订阅、用量统计、i18n） | [`App.tsx`](App.tsx), [`src/ui/i18n.ts`](src/ui/i18n.ts) |
-| **`ext/mioclip-native`** | NSH 原生桥接扩展（窗口生命周期、快捷键、统计、安装与订阅桥接） | [`src/lib.rs`](ext/mioclip-native/src/lib.rs), [`src/stats.rs`](ext/mioclip-native/src/stats.rs) |
+| **`crates/mioclip-app`** | 纯 Rust + NSH 原生桌面端（主界面、动作条、托盘、规则订阅、用量统计、i18n、后端模型、自动更新） | [`src/lib.rs`](crates/mioclip-app/src/lib.rs), [`src/ui/shell.rs`](crates/mioclip-app/src/ui/shell.rs), [`src/backend/mod.rs`](crates/mioclip-app/src/backend/mod.rs) |
 | **`crates/mioclip-runtime`** | 选区抓词后台线程、配置持久化、规则订阅管理、动作目录与调度 | [`src/capture.rs`](crates/mioclip-runtime/src/capture.rs), [`src/settings.rs`](crates/mioclip-runtime/src/settings.rs) |
 | **`crates/mioclip-ext`** | PopClip 扩展清单解析、Matcher 匹配引擎、动作编译器 | [`src/matching.rs`](crates/mioclip-ext/src/matching.rs), [`src/runtime.rs`](crates/mioclip-ext/src/runtime.rs) |
 | **`crates/mioclip-exec`** | 扩展执行引擎（QuickJS、PowerShell、Shell、URL 模板、按键操作） | [`src/lib.rs`](crates/mioclip-exec/src/lib.rs) |
@@ -67,8 +66,8 @@
 
 1. 🚨 **Git 提交红线**：**严禁在未经用户明确指令允许时执行 `git commit`**。
 2. ⚡ **UI 异步原则**：前端渲染与交互循环禁止阻塞或高频轮询，耗时 IO/抓词任务留在 Rust 后台线程处理。
-3. 🌐 **国际化规范**：禁止硬编码单一语言业务文案，UI 文案须使用 [`src/ui/i18n.ts`](src/ui/i18n.ts) 的 `t(...)` / `english()` 映射中英文。
+3. 🌐 **国际化规范**：禁止硬编码单一语言业务文案，UI 文案须使用 [`crates/mioclip-app/src/i18n.rs`](crates/mioclip-app/src/i18n.rs) 的 `t(...)` / `t_owned(...)` / `tr(...)` 映射中英文。
 4. 🧪 **验证标准**：任务完成前必须依次执行验证：
-   - `cargo test --workspace` 与 `cargo test --manifest-path ext/mioclip-native/Cargo.toml --lib`
-   - `cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo fmt --check`
-   - `nsh check` 与 `nsh test tests/App.test.tsx`
+   - `cargo fmt --check` 与 `cargo clippy --workspace --all-targets -- -D warnings`
+   - `cargo test --workspace`
+   - `nsh check` 与 `nsh test`

@@ -93,8 +93,8 @@
 ## 技术栈
 
 - **核心语言**：[Rust 2024 Edition](https://www.rust-lang.org/) (MSRV 1.92+)
-- **桌面框架**：[NSH (`nsh` 0.10.0)](https://github.com/longbridge/nsh)（Direct2D 原生渲染 + TypeScript JSX）
-- **脚本运行时**：内嵌 [QuickJS](https://bellard.org/quickjs/)（`quickjs-jit`，NSH 与扩展动作共享单一引擎）
+- **桌面框架**：[NSH (`nsh` 0.10.0)](https://github.com/longbridge/nsh)（纯 Rust Direct2D 原生界面渲染，无前端 JS UI 运行时）
+- **脚本运行时**：内嵌 [QuickJS](https://bellard.org/quickjs/)（`quickjs-jit`，仅用于 PopClip / MioClip 扩展动作脚本）
 - **Windows 底层集成**：Win32 鼠标/键盘钩子、UI Automation (`TextPattern2`)、COM/OLE 数据对象、原生托盘与全局热键
 - **网络与序列化**：`ureq`（`rustls` + 系统根证书校验）、`serde`、`serde_json`、`yaml_serde`
 
@@ -105,19 +105,17 @@
 需要 **Rust 1.92+** 与 **NSH CLI (`nsh` 0.10.0)**。
 
 ```powershell
-# 启动开发热重载模式（读取当前 %LOCALAPPDATA%\com.unifan.mioclip 配置）
+# 启动开发模式（读取当前 %LOCALAPPDATA%\com.unifan.mioclip 配置）
 nsh run
 
-# 类型检查与原生扩展 crate 编译检查
+# 检查纯 Rust NSH 应用编译
 nsh check
 
-# 运行 NSH UI 集成测试与单元测试
-nsh test tests/App.test.tsx
-nsh test tests/Updater.test.tsx
+# 运行 NSH 全量测试（cargo test 与无头 UI 集成测试）
+nsh test
 
 # 运行全部 Rust 工作区测试与 Clippy 静态检查
 cargo test --workspace
-cargo test --manifest-path ext/mioclip-native/Cargo.toml --lib
 cargo clippy --workspace --all-targets -- -D warnings
 
 # 构建本地可独立运行的 Windows 可执行文件 (.nsh/out/MioClip/MioClip.exe)

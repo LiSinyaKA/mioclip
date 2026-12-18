@@ -93,8 +93,8 @@ User settings are stored under `%LOCALAPPDATA%\com.unifan.mioclip\` (with clean 
 ## Tech Stack
 
 - **Language**: [Rust 2024 Edition](https://www.rust-lang.org/) (MSRV 1.92+)
-- **UI Runtime**: [NSH (`nsh` 0.10.0)](https://github.com/longbridge/nsh) (Direct2D native rendering + TypeScript JSX)
-- **Script Engine**: Embedded [QuickJS](https://bellard.org/quickjs/) (`quickjs-jit`) shared across NSH and extension actions
+- **UI Runtime**: [NSH (`nsh` 0.10.0)](https://github.com/longbridge/nsh) (Pure Rust Direct2D native UI, zero JavaScript UI VM)
+- **Script Engine**: Embedded [QuickJS](https://bellard.org/quickjs/) (`quickjs-jit`) for PopClip/MioClip extension scripts
 - **Windows Integration**: Raw Win32 Hooks, UI Automation (`TextPattern2`), COM/OLE DataObject, Native Tray & Global Hotkeys
 - **Networking & Serialization**: `ureq` (`rustls` + platform verifier), `serde`, `serde_json`, `yaml_serde`
 
@@ -105,19 +105,17 @@ User settings are stored under `%LOCALAPPDATA%\com.unifan.mioclip\` (with clean 
 Requires **Rust 1.92+** and **NSH CLI (`nsh` 0.10.0)**.
 
 ```powershell
-# Launch MioClip in development hot-reload mode (uses real %LOCALAPPDATA%\com.unifan.mioclip config)
+# Launch MioClip in development mode (uses real %LOCALAPPDATA%\com.unifan.mioclip config)
 nsh run
 
-# Typecheck TypeScript + compile native bridge crate
+# Check pure-Rust NSH app compilation
 nsh check
 
-# Run NSH UI integration tests and unit tests
-nsh test tests/App.test.tsx
-nsh test tests/Updater.test.tsx
+# Run NSH test suite (cargo test + headless UI tests)
+nsh test
 
 # Run all Rust workspace tests and clippy checks
 cargo test --workspace
-cargo test --manifest-path ext/mioclip-native/Cargo.toml --lib
 cargo clippy --workspace --all-targets -- -D warnings
 
 # Build standalone local Windows executable (.nsh/out/MioClip/MioClip.exe)
