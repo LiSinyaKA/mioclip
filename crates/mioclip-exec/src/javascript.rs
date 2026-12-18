@@ -20,6 +20,343 @@ const SCRIPT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Memory limit for QuickJS runtime (32 MB).
 const MEMORY_LIMIT: usize = 32 * 1024 * 1024;
 
+const WEB_POLYFILLS: &str = r##"
+(function() {
+    if (!globalThis.TextEncoder) {
+        globalThis.TextEncoder = function TextEncoder() {
+            this.encoding = "utf-8";
+        };
+        globalThis.TextEncoder.prototype.encode = function(input) {
+            var str = input === undefined || input === null ? "" : String(input);
+            var bin = unescape(encodeURIComponent(str));
+            var out = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) {
+                out[i] = bin.charCodeAt(i);
+            }
+            return out;
+        };
+    }
+
+    if (!globalThis.TextDecoder) {
+        globalThis.TextDecoder = function TextDecoder() {
+            this.encoding = "utf-8";
+        };
+        globalThis.TextDecoder.prototype.decode = function(bytes) {
+            if (!bytes) return "";
+            var view = bytes instanceof Uint8Array
+                ? bytes
+                : (bytes.buffer
+                    ? new Uint8Array(bytes.buffer, bytes.byteOffset || 0, bytes.byteLength)
+                    : new Uint8Array(bytes));
+            var bin = "";
+            for (var i = 0; i < view.length; i++) {
+                bin += String.fromCharCode(view[i]);
+            }
+            return decodeURIComponent(escape(bin));
+        };
+    }
+
+    function decodeQueryPart(str) {
+        return decodeURIComponent(String(str).replace(/\+/g, " "));
+    }
+
+    function encodeQueryPart(str) {
+        return encodeURIComponent(String(str)).replace(/[!'()~]/g, function(ch) {
+            return "%" + ch.charCodeAt(0).toString(16).toUpperCase();
+        }).replace(/%20/g, "+");
+    }
+
+    if (!globalThis.URLSearchParams) {
+        globalThis.URLSearchParams = function URLSearchParams(init) {
+            this._pairs = [];
+            this._onChange = null;
+            if (typeof init === "string") {
+                this._parse(init);
+            } else if (Array.isArray(init)) {
+                for (var i = 0; i < init.length; i++) {
+                    if (Array.isArray(init[i]) && init[i].length >= 2) {
+                        this._pairs.push([String(init[i][0]), String(init[i][1])]);
+                    }
+                }
+            } else if (init && typeof init === "object") {
+                var keys = Object.keys(init);
+                for (var j = 0; j < keys.length; j++) {
+                    this._pairs.push([String(keys[j]), String(init[keys[j]])]);
+                }
+            }
+        };
+        globalThis.URLSearchParams.prototype._parse = function(raw) {
+            this._pairs = [];
+            var q = String(raw || "");
+            if (q.charAt(0) === "?") q = q.slice(1);
+            if (!q) return;
+            var parts = q.split("&");
+            for (var i = 0; i < parts.length; i++) {
+                if (!parts[i]) continue;
+                var eq = parts[i].indexOf("=");
+                if (eq < 0) {
+                    this._pairs.push([decodeQueryPart(parts[i]), ""]);
+                } else {
+                    this._pairs.push([decodeQueryPart(parts[i].slice(0, eq)), decodeQueryPart(parts[i].slice(eq + 1))]);
+                }
+            }
+        };
+        globalThis.URLSearchParams.prototype._notify = function() {
+            if (typeof this._onChange === "function") this._onChange();
+        };
+        globalThis.URLSearchParams.prototype.append = function(name, value) {
+            this._pairs.push([String(name), String(value)]);
+            this._notify();
+        };
+        globalThis.URLSearchParams.prototype.set = function(name, value) {
+            var key = String(name), val = String(value), replaced = false, next = [];
+            for (var i = 0; i < this._pairs.length; i++) {
+                if (this._pairs[i][0] === key) {
+                    if (!replaced) {
+                        next.push([key, val]);
+                        replaced = true;
+                    }
+                } else {
+                    next.push(this._pairs[i]);
+                }
+            }
+            if (!replaced) next.push([key, val]);
+            this._pairs = next;
+            this._notify();
+        };
+        globalThis.URLSearchParams.prototype["delete"] = function(name) {
+            var key = String(name);
+            this._pairs = this._pairs.filter(function(p) { return p[0] !== key; });
+            this._notify();
+        };
+        globalThis.URLSearchParams.prototype.get = function(name) {
+            var key = String(name);
+            for (var i = 0; i < this._pairs.length; i++) {
+                if (this._pairs[i][0] === key) return this._pairs[i][1];
+            }
+            return null;
+        };
+        globalThis.URLSearchParams.prototype.getAll = function(name) {
+            var key = String(name), out = [];
+            for (var i = 0; i < this._pairs.length; i++) {
+                if (this._pairs[i][0] === key) out.push(this._pairs[i][1]);
+            }
+            return out;
+        };
+        globalThis.URLSearchParams.prototype.has = function(name) {
+            return this.get(name) !== null;
+        };
+        globalThis.URLSearchParams.prototype.keys = function() {
+            return this._pairs.map(function(p) { return p[0]; })[Symbol.iterator]();
+        };
+        globalThis.URLSearchParams.prototype.values = function() {
+            return this._pairs.map(function(p) { return p[1]; })[Symbol.iterator]();
+        };
+        globalThis.URLSearchParams.prototype.entries = function() {
+            return this._pairs.map(function(p) { return [p[0], p[1]]; })[Symbol.iterator]();
+        };
+        globalThis.URLSearchParams.prototype[Symbol.iterator] = globalThis.URLSearchParams.prototype.entries;
+        globalThis.URLSearchParams.prototype.forEach = function(cb, thisArg) {
+            for (var i = 0; i < this._pairs.length; i++) {
+                cb.call(thisArg, this._pairs[i][1], this._pairs[i][0], this);
+            }
+        };
+        globalThis.URLSearchParams.prototype.toString = function() {
+            return this._pairs.map(function(p) {
+                return encodeQueryPart(p[0]) + "=" + encodeQueryPart(p[1]);
+            }).join("&");
+        };
+    }
+
+    if (!globalThis.URL) {
+        function parseUrlParts(raw, base) {
+            var input = String(raw || "").trim();
+            if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(input)) {
+                if (!base) {
+                    throw new TypeError("Invalid URL: " + input);
+                }
+                var b = new globalThis.URL(String(base));
+                if (input.indexOf("//") === 0) {
+                    input = b.protocol + input;
+                } else if (input.charAt(0) === "/") {
+                    input = b.origin + input;
+                } else if (input.charAt(0) === "?") {
+                    input = b.origin + b.pathname + input;
+                } else if (input.charAt(0) === "#") {
+                    input = b.origin + b.pathname + b.search + input;
+                } else {
+                    var dir = b.pathname.replace(/[^/]*$/, "");
+                    input = b.origin + dir + input;
+                }
+            }
+            var m = input.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)(\/\/([^/?#]*))?([^?#]*)(\?[^#]*)?(#.*)?$/);
+            if (!m) {
+                throw new TypeError("Invalid URL: " + input);
+            }
+            var protocol = m[1].toLowerCase();
+            var hasAuthority = !!m[2];
+            var auth = m[3] || "";
+            var username = "", password = "", host = "", hostname = "", port = "";
+            if (hasAuthority) {
+                var at = auth.lastIndexOf("@");
+                var hostport = at >= 0 ? auth.slice(at + 1) : auth;
+                if (at >= 0) {
+                    var userinfo = auth.slice(0, at);
+                    var uc = userinfo.indexOf(":");
+                    username = uc >= 0 ? userinfo.slice(0, uc) : userinfo;
+                    password = uc >= 0 ? userinfo.slice(uc + 1) : "";
+                }
+                host = hostport;
+                var hc = hostport.lastIndexOf(":");
+                if (hc >= 0 && hostport.indexOf("]") < hc) {
+                    hostname = hostport.slice(0, hc);
+                    port = hostport.slice(hc + 1);
+                } else {
+                    hostname = hostport;
+                }
+            }
+            var pathname = m[4] || (hasAuthority ? "/" : "");
+            var search = m[5] || "";
+            if (search === "?") search = "";
+            var hash = m[6] || "";
+            if (hash === "#") hash = "";
+            return {
+                protocol: protocol,
+                hasAuthority: hasAuthority,
+                username: username,
+                password: password,
+                host: host,
+                hostname: hostname,
+                port: port,
+                pathname: pathname,
+                search: search,
+                hash: hash
+            };
+        }
+
+        globalThis.URL = function URL(input, base) {
+            var self = this;
+            var state = parseUrlParts(input, base);
+            var params = new globalThis.URLSearchParams(state.search);
+            params._onChange = function() {
+                var q = params.toString();
+                state.search = q ? "?" + q : "";
+            };
+
+            function formatHref() {
+                var auth = "";
+                if (state.hasAuthority) {
+                    auth = "//";
+                    if (state.username || state.password) {
+                        auth += state.username + (state.password ? ":" + state.password : "") + "@";
+                    }
+                    auth += state.host;
+                }
+                return state.protocol + auth + state.pathname + state.search + state.hash;
+            }
+
+            Object.defineProperties(self, {
+                protocol: {
+                    get: function() { return state.protocol; },
+                    set: function(v) { state.protocol = String(v).replace(/:?$/, ":").toLowerCase(); },
+                    enumerable: true
+                },
+                username: {
+                    get: function() { return state.username; },
+                    set: function(v) { state.username = String(v); },
+                    enumerable: true
+                },
+                password: {
+                    get: function() { return state.password; },
+                    set: function(v) { state.password = String(v); },
+                    enumerable: true
+                },
+                hostname: {
+                    get: function() { return state.hostname; },
+                    set: function(v) {
+                        state.hostname = String(v);
+                        state.host = state.port ? state.hostname + ":" + state.port : state.hostname;
+                    },
+                    enumerable: true
+                },
+                port: {
+                    get: function() { return state.port; },
+                    set: function(v) {
+                        state.port = String(v);
+                        state.host = state.port ? state.hostname + ":" + state.port : state.hostname;
+                    },
+                    enumerable: true
+                },
+                host: {
+                    get: function() { return state.host; },
+                    set: function(v) {
+                        state.host = String(v);
+                        var hc = state.host.lastIndexOf(":");
+                        if (hc >= 0 && state.host.indexOf("]") < hc) {
+                            state.hostname = state.host.slice(0, hc);
+                            state.port = state.host.slice(hc + 1);
+                        } else {
+                            state.hostname = state.host;
+                            state.port = "";
+                        }
+                    },
+                    enumerable: true
+                },
+                origin: {
+                    get: function() {
+                        return state.hasAuthority ? state.protocol + "//" + state.host : "null";
+                    },
+                    enumerable: true
+                },
+                pathname: {
+                    get: function() { return state.pathname; },
+                    set: function(v) {
+                        var s = String(v);
+                        state.pathname = s && s.charAt(0) !== "/" && state.hasAuthority ? "/" + s : s;
+                    },
+                    enumerable: true
+                },
+                search: {
+                    get: function() { return state.search; },
+                    set: function(v) {
+                        var s = String(v || "");
+                        if (s && s.charAt(0) !== "?") s = "?" + s;
+                        if (s === "?") s = "";
+                        state.search = s;
+                        params._parse(s);
+                    },
+                    enumerable: true
+                },
+                hash: {
+                    get: function() { return state.hash; },
+                    set: function(v) {
+                        var s = String(v || "");
+                        if (s && s.charAt(0) !== "#") s = "#" + s;
+                        if (s === "#") s = "";
+                        state.hash = s;
+                    },
+                    enumerable: true
+                },
+                searchParams: {
+                    get: function() { return params; },
+                    enumerable: true
+                },
+                href: {
+                    get: formatHref,
+                    set: function(v) {
+                        state = parseUrlParts(v);
+                        params._parse(state.search);
+                    },
+                    enumerable: true
+                }
+            });
+            self.toString = formatHref;
+            self.toJSON = formatHref;
+        };
+    }
+})();
+"##;
+
 pub(super) fn run(
     source: &ScriptSource,
     base: Option<&Path>,
@@ -652,6 +989,9 @@ globalThis.sleep = function(ms) {{
 "#
         );
 
+        ctx.eval::<(), _>(WEB_POLYFILLS)
+            .map_err(|e| ExecError::JavaScript(format!("Polyfill error: {e}")))?;
+
         ctx.eval::<(), _>(bootstrap_code)
             .map_err(|e| ExecError::JavaScript(format!("Bootstrap error: {e}")))?;
 
@@ -897,6 +1237,38 @@ mod tests {
         );
         let res = run(&code, None, None, &inv).unwrap();
         assert_eq!(res, Some("SGVsbG8= | Hello".into()));
+    }
+
+    #[test]
+    fn javascript_text_encoder_and_decoder_utf8() {
+        let options = HashMap::new();
+        let inv = test_inv("你好a", "你好a", &options);
+        let code = ScriptSource::Inline(
+            r#"
+            const bytes = new TextEncoder().encode(mioclip.input.text);
+            const roundtrip = new TextDecoder().decode(bytes);
+            return bytes.length + "|" + roundtrip;
+            "#
+            .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(res, Some("7|你好a".into()));
+    }
+
+    #[test]
+    fn javascript_url_and_search_params() {
+        let options = HashMap::new();
+        let inv = test_inv("test", "test", &options);
+        let code = ScriptSource::Inline(
+            r#"
+            const u = new URL("https://example.com/p?utm_source=x&id=42#h");
+            u.searchParams.delete("utm_source");
+            return u.pathname + "|" + u.searchParams.get("id") + "|" + u.toString();
+            "#
+            .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(res, Some("/p|42|https://example.com/p?id=42#h".into()));
     }
 
     #[test]
