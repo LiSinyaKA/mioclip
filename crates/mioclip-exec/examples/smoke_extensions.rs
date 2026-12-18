@@ -496,5 +496,36 @@ fn main() {
     assert!(head.starts_with("POST / ") && body == "hello pot");
     passed += 1;
 
+    // 15. SottoTranslate (validation + detect + optional live invocation with --live-sotto)
+    let b = load_bundle(&ext_root, "SottoTranslate.mioclipext");
+    assert!(
+        matches!(exec_action(&b, 0, "hello", &[("exe_path", "")]), Err(ExecError::JavaScript(m)) if m.contains("Sotto.exe"))
+    );
+    assert!(
+        matches!(exec_action(&b, 0, "hello", &[("exe_path", r"C:\__missing__\Sotto.exe")]), Err(ExecError::JavaScript(m)) if m.contains("启动 Sotto 失败"))
+    );
+    if std::env::args().any(|a| a == "--live-sotto") {
+        let detected = mioclip_core::win::detect_installed_executable(
+            &["SOTTO_EXE".into()],
+            &["Sotto".into(), "doyuli.Sotto".into()],
+            Some("Sotto.exe"),
+            &[
+                r"%LOCALAPPDATA%\Programs\Sotto\Sotto.exe".into(),
+                r"%PROGRAMFILES%\Sotto\Sotto.exe".into(),
+            ],
+        )
+        .expect("Sotto.exe should be detected on this machine");
+        let eff = exec_action(
+            &b,
+            0,
+            "Hello Sotto from MioClip",
+            &[("exe_path", &detected)],
+        )
+        .expect("live Sotto CLI invocation failed");
+        assert_eq!(eff, Effect::None);
+        println!("LIVE_SOTTO_OK: detected={detected}");
+    }
+    passed += 1;
+
     println!("SMOKE_EXTENSIONS_OK: {passed} extension suites passed end-to-end.");
 }

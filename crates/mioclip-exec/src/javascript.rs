@@ -524,7 +524,13 @@ pub(super) fn run_outcome(
                 }
 
                 let show_window = parse_show_window(&opts_json);
+                let stdin_text = parse_stdin(&opts_json);
                 let mut command = Command::new(&cmd);
+                command.stdin(if stdin_text.is_some() {
+                    std::process::Stdio::piped()
+                } else {
+                    std::process::Stdio::null()
+                });
                 command.stdout(std::process::Stdio::piped());
                 command.stderr(std::process::Stdio::piped());
 
@@ -555,6 +561,15 @@ pub(super) fn run_outcome(
                         .to_string();
                     }
                 };
+
+                let stdin_handle = stdin_text.and_then(|text| {
+                    child.stdin.take().map(|mut stdin| {
+                        std::thread::spawn(move || {
+                            use std::io::Write;
+                            let _ = stdin.write_all(text.as_bytes());
+                        })
+                    })
+                });
 
                 // Asynchronously drain stdout and stderr to avoid filling the OS pipe buffer
                 let stdout_handle = child.stdout.take().map(|mut out| {
@@ -599,6 +614,9 @@ pub(super) fn run_outcome(
 
                 let stdout_bytes = stdout_handle.and_then(|h| h.join().ok()).unwrap_or_default();
                 let stderr_bytes = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+                if let Some(h) = stdin_handle {
+                    let _ = h.join();
+                }
 
                 match status_res {
                     Ok(status) => {
@@ -633,8 +651,13 @@ pub(super) fn run_outcome(
             ctx.clone(),
             move |cmd: String, args_json: String, opts_json: String| -> String {
                 let show_window = parse_show_window(&opts_json);
+                let stdin_text = parse_stdin(&opts_json);
                 let mut command = Command::new(&cmd);
-                command.stdin(std::process::Stdio::null());
+                command.stdin(if stdin_text.is_some() {
+                    std::process::Stdio::piped()
+                } else {
+                    std::process::Stdio::null()
+                });
                 command.stdout(std::process::Stdio::null());
                 command.stderr(std::process::Stdio::null());
 
@@ -660,8 +683,14 @@ pub(super) fn run_outcome(
 
             allow_foreground_process();
             match command.spawn() {
-                Ok(child) => {
+                Ok(mut child) => {
                     let pid = child.id();
+                    if let (Some(text), Some(mut stdin)) = (stdin_text, child.stdin.take()) {
+                        std::thread::spawn(move || {
+                            use std::io::Write;
+                            let _ = stdin.write_all(text.as_bytes());
+                        });
+                    }
                     serde_json::json!({
                         "ok": true,
                         "pid": pid,
@@ -999,6 +1028,8 @@ globalThis.mioclip = {{
 }};
 
 globalThis.fetch = globalThis.mioclip.fetch;
+globalThis.mioclip.run.supportsStdin = true;
+globalThis.mioclip.spawn.supportsStdin = true;
 
 // PopClip standard specification alignment
 globalThis.popclip = {{
@@ -1142,6 +1173,13 @@ fn allow_foreground_process() {
             eprintln!("[mioclip] AllowSetForegroundWindow(ASFW_ANY) failed in js: {e}");
         }
     }
+}
+
+fn parse_stdin(opts_json: &str) -> Option<String> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(opts_json) else {
+        return None;
+    };
+    val.get("stdin").and_then(|v| v.as_str()).map(str::to_owned)
 }
 
 fn parse_show_window(opts_json: &str) -> bool {
@@ -1492,5 +1530,31 @@ mod tests {
         );
         let res = run(&code, None, None, &inv).unwrap();
         assert_eq!(res, Some("boolean:true|string:0".into()));
+    }
+
+    #[test]
+    fn javascript_run_and_spawn_support_utf8_stdin() {
+        let options = HashMap::new();
+        let inv = test_inv("sample", "sample", &options);
+        let code = ScriptSource::Inline(
+            r#"
+            if (mioclip.run.supportsStdin !== true || mioclip.spawn.supportsStdin !== true) {
+                return "missing_flag";
+            }
+            const res = mioclip.run(
+                "powershell.exe",
+                [
+                    "-NoProfile",
+                    "-Command",
+                    "[Console]::InputEncoding=[Text.Encoding]::UTF8;[Console]::OutputEncoding=[Text.Encoding]::UTF8;[Console]::In.ReadToEnd()"
+                ],
+                { stdin: "你好 Sotto" }
+            );
+            return res.code === 0 ? res.stdout.trim() : ("err:" + res.stderr);
+            "#
+            .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(res, Some("你好 Sotto".into()));
     }
 }

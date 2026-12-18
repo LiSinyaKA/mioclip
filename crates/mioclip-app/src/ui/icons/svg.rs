@@ -254,6 +254,9 @@ mod tests {
         let paste_plain_svg = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 12v-1h6v1"/><path d="M11 17h2"/><path d="M12 11v6"/></svg>"#;
         assert!(valid_inline_svg(Some(paste_plain_svg)).is_some());
 
+        let sotto_svg = r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 1.75h7A2.75 2.75 0 0 1 14.25 4.5v5a2.75 2.75 0 0 1-2.75 2.75H7.2c-.4 0-.7.1-1.05.35L3.85 14.35c-.35.25-.75.02-.75-.4v-1.7a2.75 2.75 0 0 1-1.35-2.75v-5A2.75 2.75 0 0 1 4.5 1.75Z"/><path d="M9.7 5.05c-.43-.5-1.05-.7-1.64-.7-.94 0-1.6.52-1.6 1.25 0 1.62 3.4.94 3.4 2.73 0 .78-.74 1.29-1.7 1.29-.75 0-1.44-.28-1.91-.82"/></svg>"#;
+        assert!(valid_inline_svg(Some(sotto_svg)).is_some());
+
         let oversized = format!(
             r#"<svg viewBox="0 0 24 24"><path d="{}"/></svg>"#,
             "M0 0 ".repeat(MAX_INLINE_SVG_BYTES / 5 + 10)
