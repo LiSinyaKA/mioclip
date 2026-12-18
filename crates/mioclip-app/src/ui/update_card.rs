@@ -1,4 +1,4 @@
-//! App auto-updater card matching `src/ui/UpdateCard.tsx`.
+//! App auto-updater card.
 
 use std::rc::Rc;
 

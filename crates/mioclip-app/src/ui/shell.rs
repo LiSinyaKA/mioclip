@@ -1,5 +1,5 @@
 //! Top-level application shell wiring windows, tray, shortcut, deep links,
-//! selection bar overlay, startup HUD, and all 6 pages (`App.tsx`).
+//! selection bar overlay, startup HUD, and all 6 pages.
 
 use std::{
     cell::RefCell,
@@ -499,7 +499,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
     if !headless {
         set_quit_mode(QuitMode::Explicit);
 
-        // Reactive system tray menu matching App.tsx 1:1.
+        // Reactive system tray menu.
         let show_t1 = show_main.clone();
         let show_t2 = show_main.clone();
         let show_click = show_main.clone();

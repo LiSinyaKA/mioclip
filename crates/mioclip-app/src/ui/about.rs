@@ -1,4 +1,4 @@
-//! About page matching `App.tsx:497-513`.
+//! About page.
 
 use std::rc::Rc;
 

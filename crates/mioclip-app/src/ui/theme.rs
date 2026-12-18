@@ -1,4 +1,4 @@
-//! Theme presets and appearance synchronization matching `src/ui/theme.ts`.
+//! Theme presets and appearance synchronization.
 
 use nsh_base::tokens_of;
 use nsh_core::prelude::*;

@@ -1,4 +1,4 @@
-//! Full headless UI integration tests ported from `tests/{App,About,Tooltip}.test.tsx`.
+//! Full headless UI integration tests for MioClip.
 
 use std::{
     collections::HashMap,

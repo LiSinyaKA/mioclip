@@ -1,4 +1,4 @@
-//! Reusable styled controls built on `nsh-base` matching `src/ui/controls.tsx` and `ButtonTooltip.tsx`.
+//! Reusable styled controls and button tooltips built on `nsh-base`.
 
 use std::rc::Rc;
 

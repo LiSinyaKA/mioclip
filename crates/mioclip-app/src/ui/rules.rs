@@ -1,4 +1,4 @@
-//! Rules page matching `src/ui/Rules.tsx` (`规则订阅`, `应用规则`, `网址规则`).
+//! Rules page (`规则订阅`, `应用规则`, `网址规则`).
 
 use std::rc::Rc;
 

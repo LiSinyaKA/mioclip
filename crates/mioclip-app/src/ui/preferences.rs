@@ -1,4 +1,4 @@
-//! Preferences page matching `App.tsx:474-496` and `src/ui/Preferences.tsx`.
+//! Preferences page.
 
 use std::rc::Rc;
 

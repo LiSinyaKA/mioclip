@@ -1,4 +1,4 @@
-//! Internationalization table matching `src/ui/i18n.ts`.
+//! Internationalization translation table (Simplified Chinese / English).
 
 use nsh_core::prelude::{SharedString, global, locale};
 

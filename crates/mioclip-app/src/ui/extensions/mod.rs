@@ -1,4 +1,4 @@
-//! Extension Center page matching `src/ui/ExtensionList.tsx`.
+//! Extension Center page.
 
 use std::{collections::HashMap, rc::Rc};
 

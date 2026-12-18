@@ -1,4 +1,4 @@
-//! Left navigation sidebar matching `src/ui/Sidebar.tsx`.
+//! Left navigation sidebar.
 
 use std::rc::Rc;
 

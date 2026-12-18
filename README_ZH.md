@@ -118,8 +118,11 @@ nsh test
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
-# 构建本地可独立运行的 Windows 可执行文件 (.nsh/out/MioClip/MioClip.exe)
+# 快速构建本地调试版 Windows 可执行文件 (target/debug/MioClip.exe)
 pwsh -NoProfile -File scripts/build-exe.ps1
+
+# 打包发布版 (.nsh/out/MioClip.zip)
+nsh package --target windows
 ```
 
 诊断探针与工具（位于 [`crates/mioclip-core`](crates/mioclip-core/examples) 与 [`crates/mioclip-ext`](crates/mioclip-ext/examples)）：

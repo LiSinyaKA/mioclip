@@ -1,4 +1,4 @@
-//! Extension installation & batch update controller matching `src/ui/Installer.tsx`.
+//! Extension installation & batch update controller.
 
 use std::rc::Rc;
 

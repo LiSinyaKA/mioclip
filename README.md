@@ -118,8 +118,11 @@ nsh test
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
-# Build standalone local Windows executable (.nsh/out/MioClip/MioClip.exe)
+# Build fast local dev Windows executable (target/debug/MioClip.exe)
 pwsh -NoProfile -File scripts/build-exe.ps1
+
+# Build release package (.nsh/out/MioClip.zip)
+nsh package --target windows
 ```
 
 Diagnostic probes in [`crates/mioclip-core`](crates/mioclip-core/examples) & [`crates/mioclip-ext`](crates/mioclip-ext/examples):

@@ -1,4 +1,4 @@
-//! Floating startup HUD toast matching `src/ui/StartupHud.tsx`.
+//! Floating startup HUD toast.
 
 use std::time::Duration;
 

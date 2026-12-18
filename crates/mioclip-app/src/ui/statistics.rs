@@ -1,4 +1,4 @@
-//! Statistics page matching `src/ui/Statistics.tsx`.
+//! Statistics page.
 
 use std::rc::Rc;
 

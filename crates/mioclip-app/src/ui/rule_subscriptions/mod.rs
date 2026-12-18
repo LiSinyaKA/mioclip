@@ -1,4 +1,4 @@
-//! Rule subscription management section & dialogs matching `src/ui/RuleSubscriptions.tsx`.
+//! Rule subscription management section & dialogs.
 
 use std::{collections::HashSet, rc::Rc};
 

@@ -1,4 +1,4 @@
-//! Custom extension icon picker dialog matching `src/ui/IconPickerDialog.tsx`.
+//! Custom extension icon picker dialog.
 
 use std::rc::Rc;
 

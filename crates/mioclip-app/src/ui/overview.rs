@@ -1,4 +1,4 @@
-//! Overview page matching `App.tsx`'s Overview tab (`386..455`).
+//! Overview page.
 
 use std::rc::Rc;
 

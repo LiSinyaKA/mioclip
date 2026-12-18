@@ -1,4 +1,4 @@
-//! Card surfaces and page transition motion matching `src/ui/Surface.tsx`.
+//! Card surfaces and page transition motion.
 
 use nsh_base::theme;
 use nsh_core::prelude::*;
