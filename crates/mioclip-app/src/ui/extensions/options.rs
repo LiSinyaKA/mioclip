@@ -278,11 +278,67 @@ fn render_option_field(
             )
         }
 
-        "secret" => col.child(
-            text(|| t_owned("暂不支持编辑密钥。"))
-                .text_size(px(12.0))
-                .text_color(text_muted),
-        ),
+        "secret" => {
+            let fid_get = fid.clone();
+            let fid_set = fid.clone();
+            let fid_clear = fid.clone();
+            let fid_hint = fid;
+            let configured = field.configured;
+            let mut row = view().flex_row().items_center().gap_2().child(
+                input()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(36.0))
+                    .px_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .bg(move || theme().background)
+                    .text_color(text_primary)
+                    .masked(true)
+                    .placeholder(move || {
+                        if configured {
+                            t_owned("已配置（留空保持不变，输入新值覆盖）").to_string()
+                        } else {
+                            t_owned("输入密钥...").to_string()
+                        }
+                    })
+                    .label(label_str)
+                    .value(move || drafts.get().get(&fid_get).cloned().unwrap_or_default())
+                    .on_change(move |v: &str| {
+                        let val = v.to_owned();
+                        drafts.update(|m| {
+                            if val.is_empty() {
+                                m.remove(&fid_set);
+                            } else {
+                                m.insert(fid_set.clone(), val);
+                            }
+                        });
+                    }),
+            );
+            if configured {
+                row = row.child(choice(
+                    None,
+                    || t_owned("清除"),
+                    false,
+                    false,
+                    move || {
+                        drafts.update(|m| {
+                            m.insert(fid_clear.clone(), String::new());
+                        });
+                    },
+                ));
+            }
+            let clear_notice = when(
+                move || configured && drafts.get().get(&fid_hint).is_some_and(|v| v.is_empty()),
+                || {
+                    text(|| t_owned("已标记清除，保存设置后生效。"))
+                        .text_size(px(11.5))
+                        .text_color(text_muted)
+                },
+            );
+            col.child(row).child(clear_notice)
+        }
 
         "multiline" => {
             let fid_get = fid.clone();

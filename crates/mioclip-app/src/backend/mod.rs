@@ -46,6 +46,10 @@ pub trait AppBackend: Send + Sync + 'static {
     fn trigger(&self) -> bool;
     fn poll(&self) -> String;
     fn dismiss(&self);
+    fn copy_text(&self, text: &str) -> bool {
+        let _ = text;
+        true
+    }
     fn run(&self, revision: u32, index: u32) -> String;
     fn run_async(&self, revision: u32, index: u32) -> LocalBoxFuture<'static, String> {
         let outcome = self.run(revision, index);
@@ -95,6 +99,16 @@ pub trait AppBackend: Send + Sync + 'static {
     ) -> LocalBoxFuture<'static, Result<(), String>>;
 }
 
+pub(crate) type PopupAnchor = (f64, f64, &'static str, isize);
+
+pub(crate) struct PreparedRun {
+    pub(crate) job: mioclip_runtime::types::Job,
+    pub(crate) modifiers: mioclip_ext::keycombo::Modifiers,
+    pub(crate) stay: bool,
+    pub(crate) needs_deferred_wait: bool,
+    pub(crate) anchor: Option<PopupAnchor>,
+}
+
 pub(crate) struct Model {
     pub(crate) prefs: Settings,
     pub(crate) subs: SubscriptionManager,
@@ -106,6 +120,7 @@ pub(crate) struct Model {
     pub(crate) options: Arc<HashMap<String, String>>,
     pub(crate) buttons: Vec<LiveButton>,
     pub(crate) source: isize,
+    pub(crate) last_anchor: Option<PopupAnchor>,
     pub(crate) event: String,
     pub(crate) revision: u32,
     pub(crate) started: bool,
@@ -221,6 +236,7 @@ pub(crate) static MODEL: LazyLock<Mutex<Model>> = LazyLock::new(|| {
         options: Arc::new(options),
         buttons: vec![],
         source: 0,
+        last_anchor: None,
         event: String::new(),
         revision: 0,
         started,
@@ -488,16 +504,7 @@ impl Model {
         Ok(())
     }
 
-    fn prepare_run(
-        &mut self,
-        revision: u32,
-        index: u32,
-    ) -> Option<(
-        mioclip_runtime::types::Job,
-        mioclip_ext::keycombo::Modifiers,
-        bool,
-        bool,
-    )> {
+    fn prepare_run(&mut self, revision: u32, index: u32) -> Option<PreparedRun> {
         let fg = win::foreground_window();
         if self.revision != revision || fg != Some(win::to_hwnd(self.source)) {
             return None;
@@ -509,6 +516,7 @@ impl Model {
         let ext_id = self.actions[button.action].extension_id.clone();
         self.stats.record_extension(&ext_id, stats::LocalNow::now());
         let stay = job.actions[job.index].action.stay_visible;
+        let anchor = self.last_anchor;
         let needs_deferred_wait = job.deferred.is_some()
             && !action_runner::is_direct_keystroke_builtin(
                 &job.actions[job.index].action,
@@ -528,8 +536,46 @@ impl Model {
             }
         }
         let modifiers = mioclip_exec::current_modifiers();
-        Some((job, modifiers, stay, needs_deferred_wait))
+        Some(PreparedRun {
+            job,
+            modifiers,
+            stay,
+            needs_deferred_wait,
+            anchor,
+        })
     }
+}
+
+fn deliver_feedback(anchor: Option<PopupAnchor>, feedback: action_runner::ActionFeedback) {
+    let Some((x, y, place, source_hwnd)) = anchor else {
+        return;
+    };
+    #[cfg(windows)]
+    if win::foreground_window() != Some(win::to_hwnd(source_hwnd)) {
+        return;
+    }
+    let (text, ok, pastable) = match feedback {
+        action_runner::ActionFeedback::Result { text, pastable } => (text, true, pastable),
+        action_runner::ActionFeedback::Error { message } => (message, false, false),
+    };
+    let mut m = MODEL.lock().unwrap();
+    let rev = m.revision.wrapping_add(1);
+    m.revision = rev;
+    m.buttons.clear();
+    m.source = source_hwnd;
+    m.shared.set_bar_hwnd(0);
+    m.event = json!({
+        "kind": "result",
+        "x": x,
+        "y": y,
+        "place": place,
+        "rev": rev,
+        "text": text,
+        "ok": ok,
+        "pastable": pastable,
+    })
+    .to_string();
+    EVENT_WAITER.notify();
 }
 
 fn offer_label(offer: &Offer, separator: bool, deferred_wait: bool) -> serde_json::Value {
@@ -624,10 +670,13 @@ fn deliver(event: Message) {
         stats::PopupTrigger::Selection
     };
     let rev = m.revision.wrapping_add(1);
+    let anchor_x = anchor.x as f64 / scale;
+    let place_str = if placed_above { "above" } else { "below" };
+    m.last_anchor = Some((anchor_x, y, place_str, s.hwnd));
     m.event = json!({
-        "x": anchor.x as f64 / scale,
+        "x": anchor_x,
         "y": y,
-        "place": if placed_above { "above" } else { "below" },
+        "place": place_str,
         "labels": labels,
         "rev": rev
     })
@@ -778,37 +827,63 @@ impl AppBackend for LiveBackend {
         MODEL.lock().unwrap().dismiss();
     }
 
+    fn copy_text(&self, text: &str) -> bool {
+        mioclip_core::capture::clipboard::write_text(text)
+    }
+
     fn run(&self, revision: u32, index: u32) -> String {
-        let Some((job, modifiers, stay, _)) = MODEL.lock().unwrap().prepare_run(revision, index)
-        else {
+        let Some(p) = MODEL.lock().unwrap().prepare_run(revision, index) else {
             return "ignored".into();
         };
-        std::thread::spawn(move || action_runner::run_job(job, modifiers));
+        let stay = p.stay;
+        let anchor = p.anchor;
+        std::thread::spawn(move || {
+            action_runner::run_job_with_callbacks(
+                p.job,
+                p.modifiers,
+                |_| {},
+                move |fb| deliver_feedback(anchor, fb),
+            );
+        });
         if stay { "stay".into() } else { "done".into() }
     }
 
     fn run_async(&self, revision: u32, index: u32) -> LocalBoxFuture<'static, String> {
         let prepared = MODEL.lock().unwrap().prepare_run(revision, index);
         Box::pin(async move {
-            let Some((job, modifiers, stay, needs_deferred_wait)) = prepared else {
+            let Some(p) = prepared else {
                 return "ignored".into();
             };
-            if !needs_deferred_wait {
-                std::thread::spawn(move || action_runner::run_job(job, modifiers));
+            let stay = p.stay;
+            let anchor = p.anchor;
+            if !p.needs_deferred_wait {
+                std::thread::spawn(move || {
+                    action_runner::run_job_with_callbacks(
+                        p.job,
+                        p.modifiers,
+                        |_| {},
+                        move |fb| deliver_feedback(anchor, fb),
+                    );
+                });
                 return if stay { "stay".into() } else { "done".into() };
             }
             let (tx, rx) = async_channel::bounded::<&'static str>(1);
             std::thread::spawn(move || {
-                action_runner::run_job_with_ready(job, modifiers, move |ok| {
-                    let code = if !ok {
-                        "empty"
-                    } else if stay {
-                        "stay"
-                    } else {
-                        "done"
-                    };
-                    let _ = tx.send_blocking(code);
-                });
+                action_runner::run_job_with_callbacks(
+                    p.job,
+                    p.modifiers,
+                    move |ok| {
+                        let code = if !ok {
+                            "empty"
+                        } else if stay {
+                            "stay"
+                        } else {
+                            "done"
+                        };
+                        let _ = tx.send_blocking(code);
+                    },
+                    move |fb| deliver_feedback(anchor, fb),
+                );
             });
             rx.recv().await.unwrap_or("empty").to_owned()
         })

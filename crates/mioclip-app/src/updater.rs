@@ -1006,4 +1006,59 @@ mod tests {
             });
         });
     }
+
+    #[test]
+    fn legacy_nsh_install_upgrades_seamlessly_to_slim_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let old_root = dir.path().join("MioClip");
+        let old_assets = old_root.join("nsh/assets");
+        std::fs::create_dir_all(&old_assets).unwrap();
+
+        let old_exe = old_root.join("MioClip.exe");
+        std::fs::write(&old_exe, b"legacy-29mb-exe").unwrap();
+        std::fs::write(old_root.join("dxcompiler.dll"), b"legacy-dxcompiler").unwrap();
+        std::fs::write(
+            old_root.join("nsh/app.json"),
+            br#"{"name":"MioClip","id":"com.unifan.mioclip","version":"0.1.3","appearance":"system","singleInstance":true}"#,
+        )
+        .unwrap();
+        let old_cfg = br#"{"id":"com.unifan.mioclip","version":"0.1.3","name":"MioClip","url":"https://github.com/mioclip/mioclip/releases/latest/download/latest.json","source":"runtime","publicKey":"gqSbIm+MHIIOBrOFN09NC7nxMlDWd8Zua9l8+ORRoRg=","build":4}"#;
+        std::fs::write(old_assets.join("nsh-updater.json"), old_cfg).unwrap();
+
+        // Build a slim pure-Rust update archive (no dxcompiler.dll) matching scripts/package-windows.ps1.
+        let zip_path = dir.path().join("MioClip-0.1.4-windows-x86_64.zip");
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("MioClip/MioClip.exe", opts).unwrap();
+            zip.write_all(b"slim-12mb-exe").unwrap();
+            zip.start_file("MioClip/nsh/app.json", opts).unwrap();
+            zip.write_all(
+                br#"{"name":"MioClip","id":"com.unifan.mioclip","version":"0.1.4","appearance":"system","singleInstance":true}"#,
+            )
+            .unwrap();
+            zip.start_file("MioClip/nsh/assets/nsh-updater.json", opts)
+                .unwrap();
+            zip.write_all(
+                br#"{"id":"com.unifan.mioclip","version":"0.1.4","name":"MioClip","url":"https://github.com/mioclip/mioclip/releases/latest/download/latest.json","source":"runtime","publicKey":"gqSbIm+MHIIOBrOFN09NC7nxMlDWd8Zua9l8+ORRoRg=","build":5}"#,
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+
+        let inst = Installation::of(&old_exe, "com.unifan.mioclip", old_cfg)
+            .expect("legacy install recognized by id + nsh-updater.json");
+        let new_exe = inst
+            .install(&zip_path)
+            .expect("slim archive installs cleanly");
+        inst.remove_leftovers();
+
+        assert_eq!(new_exe, old_exe);
+        assert_eq!(std::fs::read(&old_exe).unwrap(), b"slim-12mb-exe");
+        assert!(!old_root.join("dxcompiler.dll").exists());
+        let updated_meta =
+            std::fs::read_to_string(old_root.join("nsh/assets/nsh-updater.json")).unwrap();
+        assert!(updated_meta.contains(r#""version":"0.1.4""#));
+    }
 }

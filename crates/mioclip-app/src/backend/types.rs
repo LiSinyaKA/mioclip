@@ -25,6 +25,8 @@ pub struct ExtensionField {
     pub choices: Option<Vec<ChoiceItem>>,
     #[serde(default)]
     pub filters: Option<Vec<String>>,
+    #[serde(default)]
+    pub configured: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -281,6 +283,10 @@ impl Default for AppSnapshot {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BarPayload {
@@ -291,6 +297,21 @@ pub struct BarPayload {
     pub place: Option<String>,
     #[serde(default)]
     pub labels: Vec<ActionOffer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultPayload {
+    pub x: f64,
+    pub y: f64,
+    pub rev: u32,
+    #[serde(default)]
+    pub place: Option<String>,
+    pub text: String,
+    #[serde(default = "default_true")]
+    pub ok: bool,
+    #[serde(default)]
+    pub pastable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

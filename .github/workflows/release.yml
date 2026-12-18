@@ -41,10 +41,13 @@ jobs:
             }
           }
 
-      - name: Verify tag matches nsh.json version
+      - name: Verify tag and manifest versions match
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           $config = Get-Content -Raw nsh.json | ConvertFrom-Json
+          $cargoToml = Get-Content -Raw Cargo.toml
+          if ($cargoToml -notmatch '(?ms)\[workspace\.package\][^\[]*?version\s*=\s*"([^"]+)"') { throw 'Missing workspace.package.version in Cargo.toml' }
+          if ($Matches[1] -cne $config.version) { throw "Cargo.toml version ($($Matches[1])) must match nsh.json ($($config.version))" }
           if ($env:GITHUB_REF_NAME -cnotmatch '^v\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -cne "v$($config.version)") { throw 'Tag must match nsh.json' }
 
       - uses: dtolnay/rust-toolchain@stable
@@ -66,7 +69,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
-          cache-directories: .nsh/rust/target
           cache-all-crates: true
           cache-on-failure: true
 
@@ -75,10 +77,8 @@ jobs:
         with:
           version: ${{ env.NSH_VERSION }}
 
-      - name: Install Windows linker component and Inno Setup
+      - name: Ensure Inno Setup is installed
         run: |
-          nsh component add windows-linker
-          if ($LASTEXITCODE) { throw 'Failed to add windows-linker component' }
           $hasIscc = (Get-Command iscc -ErrorAction SilentlyContinue) -or
             (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe') -or
             (Test-Path 'C:\Program Files\Inno Setup 6\ISCC.exe')
@@ -92,31 +92,8 @@ jobs:
       - name: Check pure-Rust NSH app
         run: nsh check
 
-      - name: Package Windows installer and portable bundle
-        run: nsh package --target windows -o dist
-
-      - name: Assemble installer and update archive
-        run: |
-          New-Item -ItemType Directory release -Force | Out-Null
-          $config = Get-Content -Raw nsh.json | ConvertFrom-Json
-          $archive = "$($config.name)-$($config.version)-windows-x86_64.zip"
-          $installer = "$($config.name)-$($config.version)-windows-x86_64-setup.exe"
-          $stagePath = "dist/$($config.name)"
-          $embedded = Get-Content -Raw "$stagePath/nsh/assets/nsh-updater.json" | ConvertFrom-Json
-          if ($embedded.id -cne $config.id -or $embedded.version -cne $config.version -or $embedded.publicKey -cne $config.updater.publicKey) { throw 'Unexpected updater identity' }
-          if (!(Test-Path "dist/$archive")) { throw "Missing native NSH update archive: dist/$archive" }
-          Copy-Item "dist/$archive" "release/$archive"
-          $iscc = @(
-            (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
-            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
-            'C:\Program Files\Inno Setup 6\ISCC.exe'
-          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-          if (-not $iscc) { throw 'Inno Setup compiler (ISCC.exe) not found' }
-          $stageDir = (Resolve-Path $stagePath).Path
-          $releaseDir = (Resolve-Path 'release').Path
-          & $iscc '/Qp' "/DMyAppVersion=$($config.version)" "/DSourceDir=$stageDir" "/DOutputDir=$releaseDir" 'installer\MioClip.iss'
-          if ($LASTEXITCODE) { throw "ISCC.exe failed with exit code $LASTEXITCODE" }
-          if (!(Test-Path "release/$installer")) { throw "Missing bilingual installer: release/$installer" }
+      - name: Build slim release binary and Windows packages
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1
 
       - name: Sign release manifest
         if: startsWith(github.ref, 'refs/tags/v')

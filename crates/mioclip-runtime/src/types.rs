@@ -1,6 +1,6 @@
 use mioclip_ext::CompiledAction;
 use mioclip_ext::registry::ExtensionEntry;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// The identity an extension is known by in settings: identifier when it has
@@ -32,6 +32,7 @@ pub struct Offer {
     pub is_separator: bool,
     pub custom_icon: Option<String>,
     pub options: Arc<HashMap<String, String>>,
+    pub boolean_options: Arc<HashSet<String>>,
 }
 
 /// One button currently on the bar.

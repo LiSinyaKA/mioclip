@@ -39,10 +39,17 @@ pub fn is_direct_keystroke_builtin(action: &CompiledAction, policy: &ProcessActi
     direct_keystroke_step(action, policy).is_some()
 }
 
+/// UI-visible outcome produced by executing an extension action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionFeedback {
+    Result { text: String, pastable: bool },
+    Error { message: String },
+}
+
 /// The action thread's body, split out so the borrow on the frame ends before
 /// it starts.
 pub fn run_job(job: Job, modifiers: Modifiers) {
-    run_job_with_ready(job, modifiers, |_| {});
+    run_job_with_callbacks(job, modifiers, |_| {}, |_| {});
 }
 
 /// Executes `job` and notifies `on_ready(ok)` once any deferred selection fetch
@@ -51,6 +58,15 @@ pub fn run_job(job: Job, modifiers: Modifiers) {
 pub fn run_job_with_ready<F>(job: Job, modifiers: Modifiers, on_ready: F)
 where
     F: FnOnce(bool),
+{
+    run_job_with_callbacks(job, modifiers, on_ready, |_| {});
+}
+
+/// Executes `job` with both deferred-readiness and UI feedback (`ShowResult` / error) callbacks.
+pub fn run_job_with_callbacks<R, E>(job: Job, modifiers: Modifiers, on_ready: R, on_feedback: E)
+where
+    R: FnOnce(bool),
+    E: FnOnce(ActionFeedback),
 {
     let mut on_ready = Some(on_ready);
     let mut notify_ready = |ok: bool| {
@@ -84,6 +100,7 @@ where
             full_text: "",
             matched: "",
             options: effective_options,
+            boolean_options: Some(&offer.boolean_options),
             modifiers,
             can_paste: job.can_paste,
             process: &job.process,
@@ -167,6 +184,7 @@ where
         full_text: &full_text,
         matched: &matched,
         options: effective_options,
+        boolean_options: Some(&offer.boolean_options),
         modifiers,
         can_paste: job.can_paste,
         // The process the selection came from, for scripts that branch on the
@@ -180,8 +198,22 @@ where
         Ok(mioclip_exec::Effect::None) => {
             tracing::info!(action = %action.title, "action completed successfully");
         }
+        Ok(mioclip_exec::Effect::ShowResult { text, pastable }) => {
+            tracing::info!(
+                action = %action.title,
+                chars = text.chars().count(),
+                pastable,
+                "action produced UI result"
+            );
+            on_feedback(ActionFeedback::Result { text, pastable });
+        }
         Ok(effect) => tracing::info!(action = %action.title, ?effect, "action returned effect"),
-        Err(e) => tracing::error!(action = %action.title, error = %e, "action execution failed"),
+        Err(e) => {
+            tracing::error!(action = %action.title, error = %e, "action execution failed");
+            on_feedback(ActionFeedback::Error {
+                message: e.to_string(),
+            });
+        }
     }
 }
 

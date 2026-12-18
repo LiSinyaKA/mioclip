@@ -197,6 +197,7 @@ pub fn SelectionBarOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> im
                 let ctrl_click = ctrl.clone();
                 selection_bar_overlay(
                     actions,
+                    signal(None),
                     ctrl_inner,
                     || 1,
                     move |_| {
@@ -210,6 +211,8 @@ pub fn SelectionBarOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> im
                             }),
                         });
                     },
+                    |_| {},
+                    || {},
                 )
             },
         ))

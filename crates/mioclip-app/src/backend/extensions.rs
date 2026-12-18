@@ -54,7 +54,12 @@ pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
                 OptionType::Heading => "heading",
             };
             item["kind"] = json!(kind);
-            if !matches!(def.kind, OptionType::Secret | OptionType::Heading) {
+            if matches!(def.kind, OptionType::Secret) {
+                let is_configured = stored
+                    .and_then(|m| m.get(&def.identifier))
+                    .is_some_and(|v| !v.trim().is_empty());
+                item["configured"] = json!(is_configured);
+            } else if !matches!(def.kind, OptionType::Heading) {
                 item["value"] = json!(catalog::option_value(def, stored));
             }
             item
@@ -116,27 +121,39 @@ pub fn edit(entries: &[ExtensionEntry], prefs: &mut Settings, payload: &str) -> 
         .find(|e| entry_id(e) == id)
         .and_then(|e| e.extension.as_ref())
         .ok_or("找不到扩展")?;
-    for (key, value) in &changes {
+    let mut clear_keys = Vec::new();
+    let mut normalized_changes = HashMap::with_capacity(changes.len());
+    for (key, value) in changes {
         let def = ext
             .options
             .iter()
-            .find(|o| o.identifier == *key)
+            .find(|o| o.identifier == key)
             .ok_or("未知选项")?;
         let valid = match &def.kind {
-            OptionType::String { .. } | OptionType::Path { .. } => true,
+            OptionType::String { .. } | OptionType::Path { .. } | OptionType::Secret => true,
             OptionType::Boolean => matches!(value.as_str(), "0" | "1"),
-            OptionType::Multiple { values, .. } => values.contains(value),
-            OptionType::Secret | OptionType::Heading => false,
+            OptionType::Multiple { values, .. } => values.contains(&value),
+            OptionType::Heading => false,
         };
         if !valid {
             return Err(format!("选项无效：{key}"));
         }
+        if matches!(def.kind, OptionType::Secret) {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                clear_keys.push(key);
+            } else {
+                normalized_changes.insert(key, trimmed.to_owned());
+            }
+        } else {
+            normalized_changes.insert(key, value);
+        }
     }
-    prefs
-        .extension_options
-        .entry(id)
-        .or_default()
-        .extend(changes);
+    let entry = prefs.extension_options.entry(id).or_default();
+    for key in clear_keys {
+        entry.remove(&key);
+    }
+    entry.extend(normalized_changes);
     Ok(())
 }
 

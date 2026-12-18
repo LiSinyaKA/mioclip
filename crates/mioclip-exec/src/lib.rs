@@ -24,7 +24,7 @@ mod open;
 #[cfg(windows)]
 mod send;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mioclip_ext::keycombo::Modifiers;
 use mioclip_ext::model::Step;
@@ -48,6 +48,10 @@ pub struct Invocation<'a> {
     pub matched: &'a str,
     /// Resolved option values, by identifier.
     pub options: &'a HashMap<String, String>,
+    /// Option identifiers whose declared config type is `boolean`.
+    /// When `Some`, only these identifiers coerce `"0"` / `"1"` to JS booleans;
+    /// numeric string/multiple options stay strings.
+    pub boolean_options: Option<&'a HashSet<String>>,
     /// Modifier keys held when the button was clicked.
     pub modifiers: Modifiers,
     /// Whether the source app can accept a paste. Governs whether
@@ -129,15 +133,22 @@ pub fn run(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Effect, Exec
     if let Some(step) = action.before {
         steps::before(step, inv)?;
     }
-    let result = perform(action, inv)?;
+    let (result, explicit_show) = perform(action, inv)?;
     match action.after {
         Some(step) => steps::after(step, result.as_deref(), inv, action.restore_pasteboard),
+        None if explicit_show => Ok(result.map_or(Effect::None, |text| Effect::ShowResult {
+            text,
+            pastable: false,
+        })),
         None => Ok(Effect::None),
     }
 }
 
-/// The action itself. `Some` is text for the `after` step to work with.
-fn perform(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Option<String>, ExecError> {
+/// The action itself. `(Some(text), explicit_show)` holds text for `after` or direct `showText`.
+fn perform(
+    action: &CompiledAction,
+    inv: &Invocation<'_>,
+) -> Result<(Option<String>, bool), ExecError> {
     match &action.kind {
         CompiledKind::Url { template, flags } => {
             // Holding Alt asks for an exact-phrase search; the config
@@ -148,7 +159,7 @@ fn perform(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Option<Strin
             };
             let target = url::expand(template, inv.matched, inv.options, flags);
             open::url(&target)?;
-            Ok(None)
+            Ok((None, false))
         }
 
         CompiledKind::Keys { steps } => {
@@ -159,34 +170,42 @@ fn perform(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Option<Strin
                     "some chords have no key on the active keyboard layout"
                 );
             }
-            Ok(None)
+            Ok((None, false))
         }
 
-        CompiledKind::Builtin { command } => run_builtin(builtin::parse(command)?, inv),
+        CompiledKind::Builtin { command } => {
+            Ok((run_builtin(builtin::parse(command)?, inv)?, false))
+        }
 
         // A label. Several official extensions exist only to compute and show
         // a value, so this is a legitimate action, not a stub.
-        CompiledKind::Display => Ok(None),
+        CompiledKind::Display => Ok((None, false)),
 
         CompiledKind::Shell {
             source,
             interpreter,
             stdin,
-        } => shell::run(
-            source,
-            interpreter.as_deref(),
-            stdin.as_deref(),
-            action.base.as_deref(),
-            action.identifier.as_deref(),
-            inv,
-        ),
+        } => Ok((
+            shell::run(
+                source,
+                interpreter.as_deref(),
+                stdin.as_deref(),
+                action.base.as_deref(),
+                action.identifier.as_deref(),
+                inv,
+            )?,
+            false,
+        )),
 
-        CompiledKind::JavaScript { source } => javascript::run(
-            source,
-            action.base.as_deref(),
-            action.identifier.as_deref(),
-            inv,
-        ),
+        CompiledKind::JavaScript { source } => {
+            let out = javascript::run_outcome(
+                source,
+                action.base.as_deref(),
+                action.identifier.as_deref(),
+                inv,
+            )?;
+            Ok((out.text, out.explicit_show))
+        }
         CompiledKind::Module { .. } => Err(ExecError::NotImplemented("JavaScript module")),
 
         CompiledKind::Unsupported { kind, reason } => Err(ExecError::Unsupported { kind, reason }),
@@ -236,6 +255,45 @@ mod tests {
         assert_eq!(
             builtin::parse("frobnicate"),
             Err(ExecError::UnknownBuiltin("frobnicate".into()))
+        );
+    }
+
+    #[test]
+    fn javascript_show_text_emits_show_result_effect() {
+        let options = HashMap::new();
+        let action = CompiledAction {
+            title: "Pinyin".into(),
+            identifier: None,
+            icon: None,
+            matcher: mioclip_ext::Matcher::default(),
+            kind: CompiledKind::JavaScript {
+                source: mioclip_ext::ScriptSource::Inline("mioclip.showText('wén běn');".into()),
+            },
+            before: None,
+            after: None,
+            stay_visible: false,
+            restore_pasteboard: false,
+            base: None,
+        };
+        let inv = Invocation {
+            full_text: "文本",
+            matched: "文本",
+            options: &options,
+            boolean_options: None,
+            modifiers: Modifiers::default(),
+            can_paste: false,
+            process: "notepad.exe",
+            copy_shortcut: Default::default(),
+            paste_shortcut: Default::default(),
+            paste_settle_ms: None,
+        };
+        let eff = run(&action, &inv).unwrap();
+        assert_eq!(
+            eff,
+            Effect::ShowResult {
+                text: "wén běn".into(),
+                pastable: false,
+            }
         );
     }
 }

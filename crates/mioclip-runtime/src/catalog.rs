@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -91,6 +91,17 @@ fn resolve_extension_options(
     Arc::new(map)
 }
 
+fn resolve_boolean_options(extension: &Extension) -> Arc<HashSet<String>> {
+    let mut set: HashSet<String> = extension
+        .options
+        .iter()
+        .filter(|def| matches!(def.kind, mioclip_ext::model::OptionType::Boolean))
+        .map(|def| def.identifier.clone())
+        .collect();
+    set.shrink_to_fit();
+    Arc::new(set)
+}
+
 /// Compile the enabled entries, in order, into the bar's action list.
 pub fn compose(
     entries: &[ExtensionEntry],
@@ -107,6 +118,7 @@ pub fn compose(
                 is_separator: true,
                 custom_icon: None,
                 options: Arc::default(),
+                boolean_options: Arc::default(),
             });
             continue;
         }
@@ -119,6 +131,7 @@ pub fn compose(
         let id = entry_id(entry);
         let custom_icon = custom_icons.get(&id).cloned();
         let ext_options = resolve_extension_options(extension, stored_options.get(&id));
+        let bool_options = resolve_boolean_options(extension);
         // Built-ins have no package directory; `script file` references in
         // them would be a mioclip bug, not a user's package.
         let base = (!is_builtin(entry)).then_some(entry.path.as_path());
@@ -135,6 +148,7 @@ pub fn compose(
                     is_separator: false,
                     custom_icon: custom_icon.clone(),
                     options: Arc::clone(&ext_options),
+                    boolean_options: Arc::clone(&bool_options),
                 }));
             }
             Err(e) => tracing::warn!("{}: {e}", entry.name),

@@ -142,6 +142,7 @@ fn sample_snapshot() -> AppSnapshot {
                             },
                         ]),
                         filters: None,
+                        configured: false,
                     },
                     ExtensionField {
                         id: "auto_copy".into(),
@@ -151,6 +152,7 @@ fn sample_snapshot() -> AppSnapshot {
                         value: Some("0".into()),
                         choices: None,
                         filters: None,
+                        configured: false,
                     },
                     ExtensionField {
                         id: "note".into(),
@@ -160,6 +162,17 @@ fn sample_snapshot() -> AppSnapshot {
                         value: Some("default".into()),
                         choices: None,
                         filters: None,
+                        configured: false,
+                    },
+                    ExtensionField {
+                        id: "apiKey".into(),
+                        label: "API 密钥".into(),
+                        hint: None,
+                        kind: "secret".into(),
+                        value: None,
+                        choices: None,
+                        filters: None,
+                        configured: true,
                     },
                 ],
             },
@@ -285,6 +298,22 @@ impl AppBackend for MockBackend {
             "extension" => {
                 if let Some(ext) = st.snapshot.extensions.iter_mut().find(|e| e.id == value) {
                     ext.enabled = enabled;
+                }
+            }
+            "options" => {
+                if let Ok((id, changes)) =
+                    serde_json::from_str::<(String, HashMap<String, String>)>(value)
+                    && let Some(ext) = st.snapshot.extensions.iter_mut().find(|e| e.id == id)
+                {
+                    for field in &mut ext.fields {
+                        if let Some(next) = changes.get(&field.id) {
+                            if field.kind == "secret" {
+                                field.configured = !next.trim().is_empty();
+                            } else {
+                                field.value = Some(next.clone());
+                            }
+                        }
+                    }
                 }
             }
             "icon" => {
@@ -1116,5 +1145,38 @@ fn preferences_and_about_updater_full_flow() -> Result<(), String> {
     app.press("安装并重启")?;
     app.wait(Duration::from_millis(30))?;
     assert!(driver.installed.load(Ordering::Acquire));
+    Ok(())
+}
+
+#[test]
+fn secret_option_masked_input_save_and_clear_works() -> Result<(), String> {
+    let state = MockBackend::with_sample_data();
+    let mut app = start_app_with(
+        Arc::clone(&state),
+        MockUpdateDriver::with_update("0.2.0"),
+        1,
+    );
+
+    app.wait_for("id:extensions-enabled")?;
+    app.press("id:expand-cloud.translate")?;
+    app.wait_for("API 密钥")?;
+    assert!(!app.shows("暂不支持编辑密钥。"));
+    assert!(app.shows("清除"));
+
+    // Mark secret for clearing -> save -> configured flips false & clear button hides
+    app.press("清除")?;
+    app.wait_for("已标记清除，保存设置后生效。")?;
+    app.press("保存设置")?;
+    app.wait_for_gone("保存设置", Duration::from_secs(1))?;
+    app.wait_for_gone("清除", Duration::from_secs(1))?;
+
+    // Enter a new secret & save -> recorded in backend options payload
+    app.type_text("label:API 密钥", "sk-live-test-key")?;
+    app.wait_for("保存设置")?;
+    app.press("保存设置")?;
+    app.wait_for_gone("保存设置", Duration::from_secs(1))?;
+    assert!(state.lock().unwrap().changes.iter().any(|(k, v, _)| {
+        k == "options" && v.contains("apiKey") && v.contains("sk-live-test-key")
+    }));
     Ok(())
 }

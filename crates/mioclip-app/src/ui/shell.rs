@@ -24,14 +24,15 @@ use nsh_core::{
 };
 
 use crate::{
-    backend::{AppBackend, AppSnapshot, BarPayload},
-    i18n::{t, t_owned},
+    backend::{AppBackend, AppSnapshot, BarPayload, ResultPayload},
+    i18n::{english, t, t_owned},
     ui::{
         about::about_page,
         action_bar::{
             ActionBarState, BAR_HEIGHT, BAR_PAD_BOTTOM, BAR_PAD_TOP, BAR_PAD_X, BarPlace,
-            CONFIRM_PILL_MIN_WIDTH, ExitRequest, ExitVariant, SelectionBarController, bar_width,
-            confirm_label_for, selection_bar_overlay,
+            CONFIRM_PILL_MIN_WIDTH, ExitRequest, ExitVariant, ResultBubbleState,
+            SelectionBarController, bar_width, confirm_label_for, result_bubble_size,
+            selection_bar_overlay,
         },
         extensions::{ExtensionListParams, extensions_page},
         installer::InstallerController,
@@ -84,6 +85,7 @@ pub(crate) enum ToolbarEvent {
     Empty,
     Hide,
     Show(ActionBarState),
+    Result(ResultBubbleState),
 }
 
 pub(crate) fn parse_toolbar_event(raw: &str) -> ToolbarEvent {
@@ -93,6 +95,22 @@ pub(crate) fn parse_toolbar_event(raw: &str) -> ToolbarEvent {
     }
     if trimmed == "hide" || trimmed == "null" || trimmed == "\"hide\"" {
         return ToolbarEvent::Hide;
+    }
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
+        && val.get("kind").and_then(|v| v.as_str()) == Some("result")
+    {
+        if let Ok(res) = serde_json::from_value::<ResultPayload>(val) {
+            return ToolbarEvent::Result(ResultBubbleState {
+                x: res.x,
+                y: res.y,
+                rev: res.rev,
+                place: BarPlace::parse(res.place.as_deref()),
+                text: res.text,
+                ok: res.ok,
+                pastable: res.pastable,
+            });
+        }
+        return ToolbarEvent::Empty;
     }
     let Ok(payload) = serde_json::from_str::<BarPayload>(trimmed) else {
         return ToolbarEvent::Empty;
@@ -104,6 +122,20 @@ pub(crate) fn parse_toolbar_event(raw: &str) -> ToolbarEvent {
         place: BarPlace::parse(payload.place.as_deref()),
         labels: payload.labels,
     })
+}
+
+pub(crate) fn result_bubble_frame(state: &ResultBubbleState) -> (f32, f32, f32, f32) {
+    let (card_w, card_h) = result_bubble_size(state);
+    let total_w = (card_w + BAR_PAD_X * 2.0).max(CONFIRM_PILL_MIN_WIDTH + BAR_PAD_X * 2.0);
+    let total_h = card_h + BAR_PAD_TOP + BAR_PAD_BOTTOM;
+    let win_x = (state.x - (total_w as f64 / 2.0)).round() as f32;
+    let anchor_y = if state.place == BarPlace::Above {
+        state.y - (card_h - BAR_HEIGHT) as f64
+    } else {
+        state.y
+    };
+    let win_y = (anchor_y - BAR_PAD_TOP as f64).round() as f32;
+    (win_x, win_y, total_w, total_h)
 }
 
 pub(crate) fn selection_bar_frame(state: &ActionBarState) -> (f32, f32, f32, f32) {
@@ -140,6 +172,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
 
     let bar_open = signal(false);
     let bar_state = signal(ActionBarState::default());
+    let result_state = signal(None::<ResultBubbleState>);
     let bar_ctrl = SelectionBarController::new();
     let bar_win: Stored<Option<WindowRef>> = stored(None);
     let pending_action_exit_rev: Stored<Option<u32>> = stored(None);
@@ -198,6 +231,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
             if let Some(wr) = existing {
                 wr.close();
             }
+            let _ = result_state.try_set(None);
             let _ = bar_open.try_set(false);
         })
     };
@@ -604,124 +638,210 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
             let ref_act = refresh_snapshot.clone();
             let weak_for_tasks = Rc::clone(&weak_slot);
 
-            Rc::new(move |raw: String| match parse_toolbar_event(&raw) {
-                ToolbarEvent::Empty => {}
-                ToolbarEvent::Hide => {
-                    if untracked(|| bar_open.try_get()).unwrap_or(false) {
-                        let cur_rev = bar_state.get_untracked().rev;
-                        let pending_same = pending_action_exit_rev
-                            .try_with(|r| *r == Some(cur_rev))
-                            .unwrap_or(false);
-                        if pending_same {
+            Rc::new(move |raw: String| {
+                let (win_x, win_y, total_w, total_h, next_place, err_rev) =
+                    match parse_toolbar_event(&raw) {
+                        ToolbarEvent::Empty => return,
+                        ToolbarEvent::Hide => {
+                            if untracked(|| bar_open.try_get()).unwrap_or(false) {
+                                let cur_rev = bar_state.get_untracked().rev;
+                                let pending_same = pending_action_exit_rev
+                                    .try_with(|r| *r == Some(cur_rev))
+                                    .unwrap_or(false);
+                                if pending_same {
+                                    return;
+                                }
+                            }
+                            dismiss_fn();
                             return;
                         }
-                    }
-                    dismiss_fn();
-                }
-                ToolbarEvent::Show(mut next_st) => {
-                    for label in &mut next_st.labels {
-                        label.title = t(&label.title).to_owned();
-                    }
-                    let _ = pending_action_exit_rev.try_with(|r| *r = None);
-                    let (win_x, win_y, total_w, total_h) = selection_bar_frame(&next_st);
-                    let next_place = next_st.place;
+                        ToolbarEvent::Show(mut next_st) => {
+                            for label in &mut next_st.labels {
+                                label.title = t(&label.title).to_owned();
+                            }
+                            let _ = pending_action_exit_rev.try_with(|r| *r = None);
+                            let (wx, wy, tw, th) = selection_bar_frame(&next_st);
+                            let pl = next_st.place;
 
-                    ctrl_bar.cancel_exit();
-                    bar_state.set(next_st);
-                    bar_open.set(true);
+                            ctrl_bar.cancel_exit();
+                            let _ = result_state.try_set(None);
+                            bar_state.set(next_st);
+                            bar_open.set(true);
+                            (wx, wy, tw, th, pl, None)
+                        }
+                        ToolbarEvent::Result(res) => {
+                            let _ = pending_action_exit_rev.try_with(|r| *r = None);
+                            let (wx, wy, tw, th) = result_bubble_frame(&res);
+                            let pl = res.place;
+                            let res_rev = res.rev;
+                            let is_err = !res.ok;
 
-                    let existing = bar_win.try_with(|slot| slot.clone()).flatten();
-                    if let Some(wr) = existing {
-                        wr.set_bounds(WindowFrame {
-                            x: Some(px(win_x)),
-                            y: Some(px(win_y)),
-                            width: Some(px(total_w)),
-                            height: Some(px(total_h)),
-                            animated: Some(false),
-                        });
-                        ctrl_bar.play_enter(next_place);
-                    } else {
-                        let mut bar_attrs = WindowAttributes::for_kind(WindowKind::Overlay);
-                        bar_attrs.transparent = Some(true);
-                        bar_attrs.shadow = Some(false);
-                        bar_attrs.focusable = Some(false);
-                        bar_attrs.activate = Some(false);
-                        bar_attrs.taskbar = Some(false);
-                        bar_attrs.resizable = Some(false);
-                        bar_attrs.frame = Some(WindowFrameStyle::None);
-                        bar_attrs.backdrop = Some(Backdrop::None);
-                        bar_attrs.level = Some(WindowLevel::Floating);
-                        bar_attrs.pointer_events = Some(WindowPointerEvents::BoxNone);
+                            ctrl_bar.cancel_exit();
+                            bar_state.update(|st| {
+                                st.rev = res_rev;
+                                st.place = pl;
+                            });
+                            let _ = result_state.try_set(Some(res));
+                            bar_open.set(true);
+                            (wx, wy, tw, th, pl, is_err.then_some(res_rev))
+                        }
+                    };
 
-                        let stop_oc = stop_guard.clone();
-                        let b_click = b_act.clone();
-                        let ctrl_content = ctrl_bar.clone();
-                        let ctrl_done = ctrl_bar.clone();
-                        let close_act = close_fn.clone();
-                        let stop_act = stop_guard.clone();
-                        let ref_in = ref_act.clone();
-                        let owner_act = owner;
+                let existing = bar_win.try_with(|slot| slot.clone()).flatten();
+                if let Some(wr) = existing {
+                    wr.set_bounds(WindowFrame {
+                        x: Some(px(win_x)),
+                        y: Some(px(win_y)),
+                        width: Some(px(total_w)),
+                        height: Some(px(total_h)),
+                        animated: Some(false),
+                    });
+                    ctrl_bar.play_enter(next_place);
+                } else {
+                    let mut bar_attrs = WindowAttributes::for_kind(WindowKind::Overlay);
+                    bar_attrs.transparent = Some(true);
+                    bar_attrs.shadow = Some(false);
+                    bar_attrs.focusable = Some(false);
+                    bar_attrs.activate = Some(false);
+                    bar_attrs.taskbar = Some(false);
+                    bar_attrs.resizable = Some(false);
+                    bar_attrs.frame = Some(WindowFrameStyle::None);
+                    bar_attrs.backdrop = Some(Backdrop::None);
+                    bar_attrs.level = Some(WindowLevel::Floating);
+                    bar_attrs.pointer_events = Some(WindowPointerEvents::BoxNone);
 
-                        let opened = owner.run(|| {
-                            open_window(
-                                app_window()
-                                    .id("selection")
-                                    .kind(WindowKind::Overlay)
-                                    .title("MioClip Actions")
-                                    .default_position(WindowPosition::At(point(
-                                        px(win_x),
-                                        px(win_y),
-                                    )))
-                                    .default_size(size(px(total_w), px(total_h)))
-                                    .attributes(bar_attrs)
-                                    .on_open_change(move |ev| {
-                                        if !ev.open {
-                                            let _ = bar_win.try_with(|slot| *slot = None);
-                                            let _ = bar_open.try_set(false);
-                                            stop_oc();
-                                        }
-                                    })
-                                    .content(move || {
-                                        let b_click_in = b_click.clone();
-                                        let close_in = close_act.clone();
-                                        let stop_in = stop_act.clone();
-                                        let ref_inner = ref_in.clone();
-                                        let ctrl_done_in = ctrl_done.clone();
-                                        let owner_click = owner_act;
-                                        selection_bar_overlay(
-                                            bar_state,
-                                            ctrl_content.clone(),
-                                            move || snapshot.get().click_feedback,
-                                            move |idx| {
-                                                let cur = bar_state.get_untracked();
-                                                let is_deferred_wait = cur
-                                                    .labels
-                                                    .get(idx)
-                                                    .is_some_and(|a| a.deferred_wait);
-                                                if !is_deferred_wait {
-                                                    let outcome =
-                                                        b_click_in.run(cur.rev, idx as u32);
+                    let stop_oc = stop_guard.clone();
+                    let b_click = b_act.clone();
+                    let ctrl_content = ctrl_bar.clone();
+                    let ctrl_done = ctrl_bar.clone();
+                    let close_act = close_fn.clone();
+                    let stop_act = stop_guard.clone();
+                    let ref_in = ref_act.clone();
+                    let owner_act = owner;
+
+                    let opened = owner.run(|| {
+                        open_window(
+                            app_window()
+                                .id("selection")
+                                .kind(WindowKind::Overlay)
+                                .title("MioClip Actions")
+                                .default_position(WindowPosition::At(point(px(win_x), px(win_y))))
+                                .default_size(size(px(total_w), px(total_h)))
+                                .attributes(bar_attrs)
+                                .on_open_change(move |ev| {
+                                    if !ev.open {
+                                        let _ = bar_win.try_with(|slot| *slot = None);
+                                        let _ = bar_open.try_set(false);
+                                        stop_oc();
+                                    }
+                                })
+                                .content(move || {
+                                    let b_click_in = b_click.clone();
+                                    let close_in = close_act.clone();
+                                    let stop_in = stop_act.clone();
+                                    let ref_inner = ref_in.clone();
+                                    let ctrl_done_in = ctrl_done.clone();
+                                    let owner_click = owner_act;
+                                    let b_res_copy = b_click.clone();
+                                    let ctrl_res_copy = ctrl_done.clone();
+                                    let close_res_copy = close_in.clone();
+                                    let stop_res_copy = stop_in.clone();
+                                    let b_res_close = b_click.clone();
+                                    let close_res_dim = close_in.clone();
+                                    let ctrl_res_dim = ctrl_done.clone();
+                                    let stop_res_dim = stop_in.clone();
+                                    selection_bar_overlay(
+                                        bar_state,
+                                        result_state,
+                                        ctrl_content.clone(),
+                                        move || snapshot.get().click_feedback,
+                                        move |idx| {
+                                            let cur = bar_state.get_untracked();
+                                            let is_deferred_wait = cur
+                                                .labels
+                                                .get(idx)
+                                                .is_some_and(|a| a.deferred_wait);
+                                            if !is_deferred_wait {
+                                                let outcome = b_click_in.run(cur.rev, idx as u32);
+                                                if untracked(|| main_open.try_get())
+                                                    .unwrap_or(false)
+                                                {
+                                                    ref_inner();
+                                                } else if let Some(n) =
+                                                    untracked(|| stats_tick.try_get())
+                                                {
+                                                    let _ = stats_tick.try_set(n + 1);
+                                                }
+                                                if outcome == "done" {
+                                                    if snapshot.get_untracked().click_feedback == 1
+                                                    {
+                                                        let _ = pending_action_exit_rev
+                                                            .try_with(|r| *r = Some(cur.rev));
+                                                        stop_in();
+                                                        let confirm_txt =
+                                                            confirm_label_for(cur.labels.get(idx));
+                                                        let close_done = close_in.clone();
+                                                        ctrl_done_in.play_exit(ExitRequest {
+                                                            delay_ms: None,
+                                                            variant: ExitVariant::Confirm,
+                                                            place: cur.place,
+                                                            confirm_text: Some(confirm_txt),
+                                                            on_done: Box::new(move || {
+                                                                close_done();
+                                                            }),
+                                                        });
+                                                    } else {
+                                                        close_in();
+                                                    }
+                                                } else if outcome == "stay" {
+                                                    ref_inner();
+                                                } else {
+                                                    close_in();
+                                                }
+                                                return;
+                                            }
+
+                                            ctrl_done_in.begin_pending(idx);
+                                            let _ = pending_action_exit_rev
+                                                .try_with(|r| *r = Some(cur.rev));
+                                            stop_in();
+
+                                            let b_async = b_click_in.clone();
+                                            let ctrl_async = ctrl_done_in.clone();
+                                            let close_async = close_in.clone();
+                                            let ref_async = ref_inner.clone();
+                                            owner_click.run(|| {
+                                                spawn(async move {
+                                                    let outcome = b_async
+                                                        .run_async(cur.rev, idx as u32)
+                                                        .await;
                                                     if untracked(|| main_open.try_get())
                                                         .unwrap_or(false)
                                                     {
-                                                        ref_inner();
+                                                        ref_async();
                                                     } else if let Some(n) =
                                                         untracked(|| stats_tick.try_get())
                                                     {
                                                         let _ = stats_tick.try_set(n + 1);
                                                     }
+                                                    let still_active =
+                                                        untracked(|| bar_open.try_get())
+                                                            .unwrap_or(false)
+                                                            && untracked(|| bar_state.try_get())
+                                                                .is_some_and(|s| s.rev == cur.rev);
+                                                    if !still_active {
+                                                        return;
+                                                    }
+                                                    ctrl_async.clear_pending();
                                                     if outcome == "done" {
                                                         if snapshot.get_untracked().click_feedback
                                                             == 1
                                                         {
-                                                            let _ = pending_action_exit_rev
-                                                                .try_with(|r| *r = Some(cur.rev));
-                                                            stop_in();
                                                             let confirm_txt = confirm_label_for(
                                                                 cur.labels.get(idx),
                                                             );
-                                                            let close_done = close_in.clone();
-                                                            ctrl_done_in.play_exit(ExitRequest {
+                                                            let close_done = close_async.clone();
+                                                            ctrl_async.play_exit(ExitRequest {
                                                                 delay_ms: None,
                                                                 variant: ExitVariant::Confirm,
                                                                 place: cur.place,
@@ -731,170 +851,162 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                                                 }),
                                                             });
                                                         } else {
-                                                            close_in();
+                                                            close_async();
                                                         }
                                                     } else if outcome == "stay" {
-                                                        ref_inner();
+                                                        let _ = pending_action_exit_rev
+                                                            .try_with(|r| *r = None);
+                                                        ref_async();
                                                     } else {
-                                                        close_in();
-                                                    }
-                                                    return;
-                                                }
-
-                                                ctrl_done_in.begin_pending(idx);
-                                                let _ = pending_action_exit_rev
-                                                    .try_with(|r| *r = Some(cur.rev));
-                                                stop_in();
-
-                                                let b_async = b_click_in.clone();
-                                                let ctrl_async = ctrl_done_in.clone();
-                                                let close_async = close_in.clone();
-                                                let ref_async = ref_inner.clone();
-                                                owner_click.run(|| {
-                                                    spawn(async move {
-                                                        let outcome = b_async
-                                                            .run_async(cur.rev, idx as u32)
-                                                            .await;
-                                                        if untracked(|| main_open.try_get())
-                                                            .unwrap_or(false)
-                                                        {
-                                                            ref_async();
-                                                        } else if let Some(n) =
-                                                            untracked(|| stats_tick.try_get())
-                                                        {
-                                                            let _ = stats_tick.try_set(n + 1);
-                                                        }
-                                                        let still_active =
-                                                            untracked(|| bar_open.try_get())
-                                                                .unwrap_or(false)
-                                                                && untracked(|| {
-                                                                    bar_state.try_get()
-                                                                })
-                                                                .is_some_and(|s| s.rev == cur.rev);
-                                                        if !still_active {
-                                                            return;
-                                                        }
-                                                        ctrl_async.clear_pending();
-                                                        if outcome == "done" {
-                                                            if snapshot
-                                                                .get_untracked()
-                                                                .click_feedback
-                                                                == 1
-                                                            {
-                                                                let confirm_txt = confirm_label_for(
-                                                                    cur.labels.get(idx),
-                                                                );
-                                                                let close_done =
-                                                                    close_async.clone();
-                                                                ctrl_async.play_exit(ExitRequest {
-                                                                    delay_ms: None,
-                                                                    variant: ExitVariant::Confirm,
-                                                                    place: cur.place,
-                                                                    confirm_text: Some(confirm_txt),
-                                                                    on_done: Box::new(move || {
-                                                                        close_done();
-                                                                    }),
-                                                                });
-                                                            } else {
+                                                        ctrl_async.play_exit(ExitRequest {
+                                                            delay_ms: None,
+                                                            variant: ExitVariant::Dismiss,
+                                                            place: cur.place,
+                                                            confirm_text: None,
+                                                            on_done: Box::new(move || {
                                                                 close_async();
-                                                            }
-                                                        } else if outcome == "stay" {
-                                                            let _ = pending_action_exit_rev
-                                                                .try_with(|r| *r = None);
-                                                            ref_async();
-                                                        } else {
-                                                            ctrl_async.play_exit(ExitRequest {
-                                                                delay_ms: None,
-                                                                variant: ExitVariant::Dismiss,
-                                                                place: cur.place,
-                                                                confirm_text: None,
-                                                                on_done: Box::new(move || {
-                                                                    close_async();
-                                                                }),
-                                                            });
-                                                        }
-                                                    });
+                                                            }),
+                                                        });
+                                                    }
                                                 });
-                                            },
-                                        )
-                                    }),
-                            )
-                        });
-                        let _ = bar_win.try_with(|slot| *slot = opened);
-                    }
-
-                    if untracked(|| main_open.try_get()).unwrap_or(false) {
-                        ref_act();
-                    } else if let Some(n) = untracked(|| stats_tick.try_get()) {
-                        let _ = stats_tick.try_set(n + 1);
-                    }
-
-                    // Schedule bar HWND registration polls (16ms, 50ms) and foreground guard (100ms).
-                    let sync_tok = hwnd_sync_gen
-                        .try_with(|g| {
-                            *g += 1;
-                            *g
-                        })
-                        .unwrap_or(0);
-                    let guard_tok = guard_gen
-                        .try_with(|g| {
-                            *g += 1;
-                            *g
-                        })
-                        .unwrap_or(0);
-
-                    let b_sync = b_show.clone();
-                    let weak_sync = Rc::clone(&weak_for_tasks);
-                    owner.run(|| {
-                        spawn(async move {
-                            timer(Duration::from_millis(16)).await;
-                            if !hwnd_sync_gen.try_with(|g| *g == sync_tok).unwrap_or(false)
-                                || !untracked(|| bar_open.try_get()).unwrap_or(false)
-                            {
-                                return;
-                            }
-                            let raw = b_sync.poll();
-                            if !raw.is_empty()
-                                && let Some(h) =
-                                    weak_sync.borrow().as_ref().and_then(|w| w.upgrade())
-                            {
-                                h(raw);
-                                return;
-                            }
-                            timer(Duration::from_millis(34)).await;
-                            if !hwnd_sync_gen.try_with(|g| *g == sync_tok).unwrap_or(false)
-                                || !untracked(|| bar_open.try_get()).unwrap_or(false)
-                            {
-                                return;
-                            }
-                            let raw = b_sync.poll();
-                            if !raw.is_empty()
-                                && let Some(h) =
-                                    weak_sync.borrow().as_ref().and_then(|w| w.upgrade())
-                            {
-                                h(raw);
-                            }
-                        });
+                                            });
+                                        },
+                                        move |txt| {
+                                            let _ = b_res_copy.copy_text(&txt);
+                                            let res_cur = result_state.get_untracked();
+                                            let rev_now = res_cur
+                                                .as_ref()
+                                                .map(|r| r.rev)
+                                                .unwrap_or_else(|| bar_state.get_untracked().rev);
+                                            let place_now = res_cur
+                                                .as_ref()
+                                                .map(|r| r.place)
+                                                .unwrap_or(BarPlace::Below);
+                                            let _ = pending_action_exit_rev
+                                                .try_with(|r| *r = Some(rev_now));
+                                            stop_res_copy();
+                                            let _ = result_state.try_set(None);
+                                            let msg =
+                                                if english() { "Copied" } else { "已复制" };
+                                            let close_done = close_res_copy.clone();
+                                            ctrl_res_copy.play_exit(ExitRequest {
+                                                delay_ms: None,
+                                                variant: ExitVariant::Confirm,
+                                                place: place_now,
+                                                confirm_text: Some(msg.to_owned()),
+                                                on_done: Box::new(move || close_done()),
+                                            });
+                                        },
+                                        move || {
+                                            b_res_close.dismiss();
+                                            stop_res_dim();
+                                            let place_now = result_state
+                                                .get_untracked()
+                                                .map(|r| r.place)
+                                                .unwrap_or(BarPlace::Below);
+                                            let close_done = close_res_dim.clone();
+                                            ctrl_res_dim.play_exit(ExitRequest {
+                                                delay_ms: None,
+                                                variant: ExitVariant::Dismiss,
+                                                place: place_now,
+                                                confirm_text: None,
+                                                on_done: Box::new(move || close_done()),
+                                            });
+                                        },
+                                    )
+                                }),
+                        )
                     });
+                    let _ = bar_win.try_with(|slot| *slot = opened);
+                }
 
-                    let b_guard = b_show.clone();
-                    let weak_guard = Rc::clone(&weak_for_tasks);
+                if untracked(|| main_open.try_get()).unwrap_or(false) {
+                    ref_act();
+                } else if let Some(n) = untracked(|| stats_tick.try_get()) {
+                    let _ = stats_tick.try_set(n + 1);
+                }
+
+                // Schedule bar HWND registration polls (16ms, 50ms) and foreground guard (100ms).
+                let sync_tok = hwnd_sync_gen
+                    .try_with(|g| {
+                        *g += 1;
+                        *g
+                    })
+                    .unwrap_or(0);
+                let guard_tok = guard_gen
+                    .try_with(|g| {
+                        *g += 1;
+                        *g
+                    })
+                    .unwrap_or(0);
+
+                let b_sync = b_show.clone();
+                let weak_sync = Rc::clone(&weak_for_tasks);
+                owner.run(|| {
+                    spawn(async move {
+                        timer(Duration::from_millis(16)).await;
+                        if !hwnd_sync_gen.try_with(|g| *g == sync_tok).unwrap_or(false)
+                            || !untracked(|| bar_open.try_get()).unwrap_or(false)
+                        {
+                            return;
+                        }
+                        let raw = b_sync.poll();
+                        if !raw.is_empty()
+                            && let Some(h) = weak_sync.borrow().as_ref().and_then(|w| w.upgrade())
+                        {
+                            h(raw);
+                            return;
+                        }
+                        timer(Duration::from_millis(34)).await;
+                        if !hwnd_sync_gen.try_with(|g| *g == sync_tok).unwrap_or(false)
+                            || !untracked(|| bar_open.try_get()).unwrap_or(false)
+                        {
+                            return;
+                        }
+                        let raw = b_sync.poll();
+                        if !raw.is_empty()
+                            && let Some(h) = weak_sync.borrow().as_ref().and_then(|w| w.upgrade())
+                        {
+                            h(raw);
+                        }
+                    });
+                });
+
+                let b_guard = b_show.clone();
+                let weak_guard = Rc::clone(&weak_for_tasks);
+                owner.run(|| {
+                    spawn(async move {
+                        loop {
+                            timer(Duration::from_millis(100)).await;
+                            if !guard_gen.try_with(|g| *g == guard_tok).unwrap_or(false)
+                                || !untracked(|| bar_open.try_get()).unwrap_or(false)
+                            {
+                                break;
+                            }
+                            let raw = b_guard.poll();
+                            if !raw.is_empty()
+                                && let Some(h) =
+                                    weak_guard.borrow().as_ref().and_then(|w| w.upgrade())
+                            {
+                                h(raw);
+                            }
+                        }
+                    });
+                });
+
+                if let Some(err_rev) = err_rev {
+                    let b_err = b_show.clone();
+                    let dismiss_err = dismiss_fn.clone();
                     owner.run(|| {
                         spawn(async move {
-                            loop {
-                                timer(Duration::from_millis(100)).await;
-                                if !guard_gen.try_with(|g| *g == guard_tok).unwrap_or(false)
-                                    || !untracked(|| bar_open.try_get()).unwrap_or(false)
-                                {
-                                    break;
-                                }
-                                let raw = b_guard.poll();
-                                if !raw.is_empty()
-                                    && let Some(h) =
-                                        weak_guard.borrow().as_ref().and_then(|w| w.upgrade())
-                                {
-                                    h(raw);
-                                }
+                            timer(Duration::from_millis(2800)).await;
+                            let still = untracked(|| bar_open.try_get()).unwrap_or(false)
+                                && untracked(|| result_state.try_get())
+                                    .flatten()
+                                    .is_some_and(|r| r.rev == err_rev);
+                            if still {
+                                b_err.dismiss();
+                                dismiss_err();
                             }
                         });
                     });
@@ -1269,5 +1381,17 @@ mod tests {
         assert_eq!(total_h, BAR_HEIGHT + BAR_PAD_TOP + BAR_PAD_BOTTOM);
         assert_eq!(win_x, (320.0 - f64::from(total_w) / 2.0).round() as f32);
         assert_eq!(win_y, (180.0 - f64::from(BAR_PAD_TOP)).round() as f32);
+    }
+
+    #[test]
+    fn parse_toolbar_event_parses_result_payload() {
+        let raw = r#"{"kind":"result","x":300.0,"y":120.0,"place":"above","rev":9,"text":"wén běn","ok":true,"pastable":false}"#;
+        let ToolbarEvent::Result(res) = parse_toolbar_event(raw) else {
+            panic!("expected ToolbarEvent::Result");
+        };
+        assert_eq!(res.rev, 9);
+        assert_eq!(res.text, "wén běn");
+        assert!(res.ok);
+        assert_eq!(res.place, BarPlace::Above);
     }
 }

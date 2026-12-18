@@ -7,6 +7,10 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use mioclip_ext::ScriptSource;
@@ -14,8 +18,14 @@ use rquickjs::{Context, Function, Runtime, Value};
 
 use crate::{ExecError, Invocation, send};
 
-/// Default execution timeout for JavaScript actions.
+/// Default execution timeout for pure JavaScript computation and shell steps.
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Maximum per-request timeout allowed for `fetch(..., { timeout })`.
+const MAX_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Hard ceiling on total wall-clock execution time including HTTP requests.
+const MAX_TOTAL_SCRIPT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Memory limit for QuickJS runtime (32 MB).
 const MEMORY_LIMIT: usize = 32 * 1024 * 1024;
@@ -357,12 +367,27 @@ const WEB_POLYFILLS: &str = r##"
 })();
 "##;
 
+pub(super) struct JsOutcome {
+    pub text: Option<String>,
+    pub explicit_show: bool,
+}
+
+#[cfg(test)]
 pub(super) fn run(
     source: &ScriptSource,
     base: Option<&Path>,
     identifier: Option<&str>,
     inv: &Invocation<'_>,
 ) -> Result<Option<String>, ExecError> {
+    run_outcome(source, base, identifier, inv).map(|o| o.text)
+}
+
+pub(super) fn run_outcome(
+    source: &ScriptSource,
+    base: Option<&Path>,
+    identifier: Option<&str>,
+    inv: &Invocation<'_>,
+) -> Result<JsOutcome, ExecError> {
     let script_code = match source {
         ScriptSource::Inline(code) => code.clone(),
         ScriptSource::File(file_name) => {
@@ -393,16 +418,21 @@ pub(super) fn run(
     let runtime = Runtime::new().map_err(|e| ExecError::JavaScript(e.to_string()))?;
     runtime.set_memory_limit(MEMORY_LIMIT);
 
-    let deadline = Instant::now() + SCRIPT_TIMEOUT;
-    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > deadline)));
+    let started = Instant::now();
+    let deadline_ms = Arc::new(AtomicU64::new(SCRIPT_TIMEOUT.as_millis() as u64));
+    let interrupt_deadline = Arc::clone(&deadline_ms);
+    runtime.set_interrupt_handler(Some(Box::new(move || {
+        started.elapsed().as_millis() as u64 > interrupt_deadline.load(Ordering::Relaxed)
+    })));
 
     let context = Context::full(&runtime).map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
     // Track text passed to showText / showSuccess if script doesn't explicitly return
     let last_shown_text: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let explicit_show: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
     let explicit_failure: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
 
-    context.with(|ctx| -> Result<Option<String>, ExecError> {
+    context.with(|ctx| -> Result<JsOutcome, ExecError> {
         let globals = ctx.globals();
 
         // 1. Native open URL
@@ -430,10 +460,12 @@ pub(super) fn run(
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
         // 3. Native sleep (clamped to remaining deadline)
+        let sleep_deadline = Arc::clone(&deadline_ms);
         let sleep_fn = Function::new(ctx.clone(), move |ms: u64| {
-            let now = Instant::now();
-            if now < deadline {
-                let remaining = deadline.duration_since(now);
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let limit_ms = sleep_deadline.load(Ordering::Relaxed);
+            if elapsed_ms < limit_ms {
+                let remaining = Duration::from_millis(limit_ms - elapsed_ms);
                 let to_sleep = Duration::from_millis(ms).min(remaining);
                 if !to_sleep.is_zero() {
                     std::thread::sleep(to_sleep);
@@ -478,11 +510,11 @@ pub(super) fn run(
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
         // 6. Native run: executes command with concurrent pipe reading to prevent buffer deadlock
+        let run_deadline = Arc::clone(&deadline_ms);
         let run_fn = Function::new(
             ctx.clone(),
             move |cmd: String, args_json: String, opts_json: String| -> String {
-                let now = Instant::now();
-                if now >= deadline {
+                if started.elapsed().as_millis() as u64 >= run_deadline.load(Ordering::Relaxed) {
                     return serde_json::json!({
                         "stdout": "",
                         "stderr": "Execution deadline exceeded before process could start",
@@ -548,7 +580,9 @@ pub(super) fn run(
                     match child.try_wait() {
                         Ok(Some(status)) => break Ok(status),
                         Ok(None) => {
-                            if Instant::now() >= deadline {
+                            if started.elapsed().as_millis() as u64
+                                >= run_deadline.load(Ordering::Relaxed)
+                            {
                                 let _ = child.kill();
                                 let _ = child.wait();
                                 break Err("Command execution timed out after exceeding 10s script limit".to_string());
@@ -652,11 +686,12 @@ pub(super) fn run(
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
         // 7. Native fetch: handles HTTP requests with clamped timeout & preserves 4xx/5xx status
+        let fetch_deadline = Arc::clone(&deadline_ms);
         let fetch_fn = Function::new(
             ctx.clone(),
             move |url: String, opts_json: String| -> String {
-                let now = Instant::now();
-                if now >= deadline {
+                let elapsed = started.elapsed();
+                if elapsed >= MAX_TOTAL_SCRIPT_TIMEOUT {
                     return serde_json::json!({
                         "status": 504,
                         "statusText": "Gateway Timeout",
@@ -667,7 +702,7 @@ pub(super) fn run(
                     .to_string();
                 }
 
-                let remaining = deadline.duration_since(now);
+                let total_remaining = MAX_TOTAL_SCRIPT_TIMEOUT.saturating_sub(elapsed);
                 let mut method = "GET".to_string();
                 let mut body_str: Option<String> = None;
                 let mut headers_vec: Vec<(String, String)> = Vec::new();
@@ -692,7 +727,14 @@ pub(super) fn run(
                     }
                 }
 
-                let effective_timeout = Duration::from_millis(timeout_ms).min(remaining);
+                let effective_timeout = Duration::from_millis(
+                    timeout_ms.clamp(1, MAX_FETCH_TIMEOUT.as_millis() as u64),
+                )
+                .min(total_remaining);
+                let fetch_deadline_ms = (elapsed + effective_timeout + Duration::from_secs(5))
+                    .min(MAX_TOTAL_SCRIPT_TIMEOUT)
+                    .as_millis() as u64;
+                fetch_deadline.fetch_max(fetch_deadline_ms, Ordering::Relaxed);
                 let log_url = url.split('?').next().unwrap_or(&url);
                 if log_url.starts_with("http://127.0.0.1") || log_url.starts_with("http://localhost")
                 {
@@ -705,6 +747,10 @@ pub(super) fn run(
                 let mut req = ureq::http::Request::builder().method(method).uri(url.as_str());
                 for (k,v) in headers_vec { req = req.header(k,v); }
                 let result = req.body(body_str.unwrap_or_default()).map_err(ureq::Error::from).and_then(|req| agent.run(req));
+                let post_fetch_deadline_ms = (started.elapsed() + SCRIPT_TIMEOUT)
+                    .min(MAX_TOTAL_SCRIPT_TIMEOUT)
+                    .as_millis() as u64;
+                fetch_deadline.store(post_fetch_deadline_ms, Ordering::Relaxed);
                 match result {
                     Ok(mut resp) => {
                         let status = resp.status();
@@ -733,11 +779,16 @@ pub(super) fn run(
 
         // 8. Native showText and showFailure recorders
         let shown_slot = Rc::clone(&last_shown_text);
-        let show_text_fn = Function::new(ctx.clone(), move |text: String| -> String {
-            *shown_slot.borrow_mut() = Some(text.clone());
-            text
-        })
-        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        let explicit_show_slot = Rc::clone(&explicit_show);
+        let show_text_fn =
+            Function::new(ctx.clone(), move |text: String, is_explicit: bool| -> String {
+                *shown_slot.borrow_mut() = Some(text.clone());
+                if is_explicit && !text.is_empty() {
+                    *explicit_show_slot.borrow_mut() = true;
+                }
+                text
+            })
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
         globals
             .set("__mioclip_native_show_text", show_text_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
@@ -764,15 +815,16 @@ pub(super) fn run(
             .set("__mioclip_native_log", log_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
-        // 10. Construct options object (supports boolean and string representations)
+        // 10. Construct options object (convert declared booleans; keep strings as strings)
         let options_obj = rquickjs::Object::new(ctx.clone())
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
         for (k, v) in inv.options {
-            if v == "1" || v.eq_ignore_ascii_case("true") {
+            let is_bool_opt = inv.boolean_options.is_none_or(|set| set.contains(k));
+            if is_bool_opt && (v == "1" || v.eq_ignore_ascii_case("true")) {
                 options_obj
                     .set(k.as_str(), true)
                     .map_err(|e| ExecError::JavaScript(e.to_string()))?;
-            } else if v == "0" || v.eq_ignore_ascii_case("false") {
+            } else if is_bool_opt && (v == "0" || v.eq_ignore_ascii_case("false")) {
                 options_obj
                     .set(k.as_str(), false)
                     .map_err(|e| ExecError::JavaScript(e.to_string()))?;
@@ -887,11 +939,11 @@ globalThis.mioclip = {{
         return __mioclip_native_press_key(String(combo));
     }},
     showText: function(text) {{
-        return __mioclip_native_show_text(String(text));
+        return __mioclip_native_show_text(String(text), true);
     }},
     showSuccess: function(text) {{
         if (typeof text !== "undefined" && text !== null) {{
-            __mioclip_native_show_text(String(text));
+            __mioclip_native_show_text(String(text), false);
         }}
     }},
     showFailure: function(text) {{
@@ -945,6 +997,8 @@ globalThis.mioclip = {{
         }};
     }}
 }};
+
+globalThis.fetch = globalThis.mioclip.fetch;
 
 // PopClip standard specification alignment
 globalThis.popclip = {{
@@ -1058,19 +1112,23 @@ globalThis.sleep = function(ms) {{
         // Value conversion:
         // 1. If explicit return string or coerced value, use it.
         // 2. If null/undefined, fallback to last_shown_text from showText/showSuccess.
-        if resolved_val.is_null() || resolved_val.is_undefined() {
-            Ok(last_shown_text.borrow().clone())
+        let text = if resolved_val.is_null() || resolved_val.is_undefined() {
+            last_shown_text.borrow().clone()
         } else if let Some(js_str) = resolved_val.as_string() {
-            Ok(Some(
+            Some(
                 js_str
                     .to_string()
                     .map_err(|e| ExecError::JavaScript(e.to_string()))?,
-            ))
+            )
         } else if let Ok(coerced) = resolved_val.get::<rquickjs::Coerced<String>>() {
-            Ok(Some(coerced.0))
+            Some(coerced.0)
         } else {
-            Ok(last_shown_text.borrow().clone())
-        }
+            last_shown_text.borrow().clone()
+        };
+        Ok(JsOutcome {
+            text,
+            explicit_show: *explicit_show.borrow(),
+        })
     })
 }
 
@@ -1117,6 +1175,7 @@ mod tests {
             full_text: full,
             matched,
             options,
+            boolean_options: None,
             modifiers: Modifiers::default(),
             can_paste: true,
             process: "test.exe",
@@ -1380,5 +1439,58 @@ mod tests {
         assert!(matches!(res, Err(ExecError::InvalidScriptPath(..))));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn javascript_show_text_sets_explicit_show_flag() {
+        let options = HashMap::new();
+        let inv = test_inv("文本", "文本", &options);
+        let shown = run_outcome(
+            &ScriptSource::Inline("mioclip.showText('wén běn');".into()),
+            None,
+            None,
+            &inv,
+        )
+        .unwrap();
+        assert_eq!(shown.text.as_deref(), Some("wén běn"));
+        assert!(shown.explicit_show);
+
+        let plain = run_outcome(
+            &ScriptSource::Inline("return 'foo';".into()),
+            None,
+            None,
+            &inv,
+        )
+        .unwrap();
+        assert_eq!(plain.text.as_deref(), Some("foo"));
+        assert!(!plain.explicit_show);
+    }
+
+    #[test]
+    fn javascript_global_fetch_alias_exists() {
+        let options = HashMap::new();
+        let inv = test_inv("sample", "sample", &options);
+        let code = ScriptSource::Inline(
+            "return typeof fetch === 'function' && fetch === mioclip.fetch ? 'ok' : 'missing';"
+                .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(res, Some("ok".into()));
+    }
+
+    #[test]
+    fn javascript_typed_options_preserve_numeric_strings() {
+        let options = HashMap::from([("flag".into(), "1".into()), ("rate".into(), "0".into())]);
+        let bool_opts = std::collections::HashSet::from(["flag".into()]);
+        let inv = Invocation {
+            boolean_options: Some(&bool_opts),
+            ..test_inv("sample", "sample", &options)
+        };
+        let code = ScriptSource::Inline(
+            "return (typeof mioclip.options.flag) + ':' + mioclip.options.flag + '|' + (typeof mioclip.options.rate) + ':' + mioclip.options.rate;"
+                .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(res, Some("boolean:true|string:0".into()));
     }
 }

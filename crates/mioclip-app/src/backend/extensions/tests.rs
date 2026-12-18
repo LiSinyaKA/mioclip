@@ -47,29 +47,48 @@ fn reorder_preserves_missing_packages() {
 }
 
 #[test]
-fn secret_is_not_exposed_or_overwritten() {
+fn secret_is_not_exposed_and_can_be_updated_or_cleared() {
     let mut entries = catalog::builtin_entries();
-    let entry = entries
-        .iter_mut()
-        .find(|e| entry_id(e) == "mioclip.search")
+    let idx = entries
+        .iter()
+        .position(|e| entry_id(e) == "mioclip.search")
         .unwrap();
-    entry.extension.as_mut().unwrap().options[0].kind = OptionType::Secret;
+    entries[idx].extension.as_mut().unwrap().options[0].kind = OptionType::Secret;
     let mut prefs = Settings::default();
     prefs
         .extension_options
-        .entry(entry_id(entry))
+        .entry(entry_id(&entries[idx]))
         .or_default()
         .insert("engine".into(), "hidden-token".into());
-    assert!(!describe(entry, &prefs).to_string().contains("hidden-token"));
-    assert!(
-        edit(
-            &entries,
-            &mut prefs,
-            r#"["mioclip.search",{"engine":"overwrite"}]"#
-        )
-        .is_err()
+    let desc = describe(&entries[idx], &prefs);
+    assert!(!desc.to_string().contains("hidden-token"));
+    assert_eq!(desc["fields"][0]["configured"], true);
+    assert!(desc["fields"][0]["value"].is_null());
+
+    edit(
+        &entries,
+        &mut prefs,
+        r#"["mioclip.search",{"engine":"  sk-new-secret  "}]"#,
+    )
+    .unwrap();
+    let updated_desc = describe(&entries[idx], &prefs);
+    assert!(!updated_desc.to_string().contains("sk-new-secret"));
+    assert_eq!(updated_desc["fields"][0]["configured"], true);
+    assert_eq!(
+        catalog::flatten_options(&entries, &prefs.extension_options)["engine"],
+        "sk-new-secret"
     );
-    assert!(prefs.to_value().to_string().contains("hidden-token"));
+
+    edit(&entries, &mut prefs, r#"["mioclip.search",{"engine":""}]"#).unwrap();
+    let cleared_desc = describe(&entries[idx], &prefs);
+    assert_eq!(cleared_desc["fields"][0]["configured"], false);
+    assert!(
+        !prefs
+            .extension_options
+            .get("mioclip.search")
+            .unwrap()
+            .contains_key("engine")
+    );
 }
 
 #[test]

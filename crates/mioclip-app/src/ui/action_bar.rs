@@ -44,6 +44,17 @@ pub struct ActionBarState {
     pub labels: Vec<ActionOffer>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResultBubbleState {
+    pub x: f64,
+    pub y: f64,
+    pub rev: u32,
+    pub place: BarPlace,
+    pub text: String,
+    pub ok: bool,
+    pub pastable: bool,
+}
+
 impl Default for ActionBarState {
     fn default() -> Self {
         Self {
@@ -197,6 +208,165 @@ pub fn confirmation_pill(label: impl IntoReactive<SharedString>, anim: Option<&M
                 .letter_spacing(px(-0.13))
                 .text_color(text_primary),
         );
+    if let Some(m) = anim {
+        v = v.bind_motion(m);
+    }
+    v
+}
+
+const RESULT_MAX_DISPLAY_CHARS: usize = 240;
+const RESULT_MAX_DISPLAY_LINES: usize = 6;
+
+fn result_display_text(raw: &str) -> String {
+    let lines: Vec<&str> = raw.lines().collect();
+    let line_truncated = lines.len() > RESULT_MAX_DISPLAY_LINES;
+    let joined = if line_truncated {
+        lines[..RESULT_MAX_DISPLAY_LINES].join("\n")
+    } else {
+        raw.to_owned()
+    };
+    if joined.chars().count() <= RESULT_MAX_DISPLAY_CHARS {
+        return if line_truncated {
+            format!("{joined}…")
+        } else {
+            joined
+        };
+    }
+    let mut out: String = joined.chars().take(RESULT_MAX_DISPLAY_CHARS).collect();
+    out.push('…');
+    out
+}
+
+pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
+    let display = result_display_text(&state.text);
+    let mut max_line_px = 0.0_f32;
+    let mut explicit_lines = 0usize;
+    for line in display.lines() {
+        explicit_lines += 1;
+        let line_px: f32 = line
+            .chars()
+            .map(|c| if (c as u32) > 127 { 13.0 } else { 7.6 })
+            .sum();
+        max_line_px = max_line_px.max(line_px);
+    }
+    explicit_lines = explicit_lines.max(1);
+    let extra_w = if state.ok { 84.0 } else { 66.0 };
+    let card_w = (max_line_px + extra_w).ceil().clamp(176.0, 380.0);
+    let content_w = (card_w - extra_w).max(80.0);
+    let mut wrapped_lines = 0usize;
+    for line in display.lines() {
+        let line_px: f32 = line
+            .chars()
+            .map(|c| if (c as u32) > 127 { 13.0 } else { 7.6 })
+            .sum();
+        wrapped_lines += ((line_px / content_w).ceil() as usize).max(1);
+    }
+    let total_lines = wrapped_lines.max(explicit_lines).clamp(1, 6);
+    let card_h = if total_lines == 1 {
+        BAR_HEIGHT
+    } else {
+        (total_lines as f32 * 19.0 + 22.0).max(BAR_HEIGHT)
+    };
+    (card_w, card_h)
+}
+
+fn bubble_icon_btn(
+    ic: IconName,
+    tip: SharedString,
+    tid: &'static str,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view().child(
+        button()
+            .test_id(tid)
+            .accessibility_label(tip.clone())
+            .tooltip(button_tooltip(tip))
+            .w(px(28.0))
+            .h(px(28.0))
+            .items_center()
+            .justify_center()
+            .rounded(px(7.0))
+            .hover(|s| {
+                s.bg(AdaptiveColor::new(
+                    rgb(0x000000).opacity(0.07),
+                    rgb(0xFFFFFF).opacity(0.12),
+                ))
+            })
+            .active(|s| {
+                s.bg(AdaptiveColor::new(
+                    rgb(0x000000).opacity(0.13),
+                    rgb(0xFFFFFF).opacity(0.18),
+                ))
+            })
+            .on_press(on_press)
+            .child(icon(ic, 14.5, 2.0, move || theme().popover_foreground)),
+    )
+}
+
+pub fn result_bubble(
+    state: ResultBubbleState,
+    on_copy: impl Fn(String) + 'static,
+    on_close: impl Fn() + 'static,
+    anim: Option<&Motion>,
+) -> View {
+    let (card_w, card_h) = result_bubble_size(&state);
+    let en = english();
+    let copy_tip: SharedString = if en { "Copy" } else { "复制" }.into();
+    let close_tip: SharedString = if en { "Close" } else { "关闭" }.into();
+    let display_text = result_display_text(&state.text);
+    let text_to_copy = state.text;
+
+    let mut v = view()
+        .test_id("result-bubble")
+        .w(px(card_w))
+        .min_h(px(card_h))
+        .px(px(12.0))
+        .py(px(7.0))
+        .rounded(px(11.0))
+        .bg(AdaptiveColor::new(
+            rgb(0xFFFFFF).opacity(0.96),
+            rgb(0x242426).opacity(0.95),
+        ))
+        .border_1()
+        .border_color(AdaptiveColor::new(
+            rgb(0x000000).opacity(0.08),
+            rgb(0xFFFFFF).opacity(0.13),
+        ))
+        .shadow_xl()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child((!state.ok).then(|| {
+            icon(IconName::AlertCircle, 15.0, 2.0, move || {
+                theme().destructive
+            })
+        }))
+        .child(
+            text(display_text)
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .style_with(move |s| {
+                    if state.ok {
+                        s.text_color(text_primary)
+                    } else {
+                        s.text_color(move || theme().destructive)
+                    }
+                }),
+        )
+        .child(state.ok.then(|| {
+            bubble_icon_btn(IconName::Copy, copy_tip, "result-copy-btn", move || {
+                on_copy(text_to_copy.clone());
+            })
+        }))
+        .child(bubble_icon_btn(
+            IconName::X,
+            close_tip,
+            "result-close-btn",
+            on_close,
+        ));
+
     if let Some(m) = anim {
         v = v.bind_motion(m);
     }
@@ -670,12 +840,17 @@ impl SelectionBarController {
 
 pub fn selection_bar_overlay(
     actions: Signal<ActionBarState>,
+    result: Signal<Option<ResultBubbleState>>,
     controller: SelectionBarController,
     click_feedback: impl Fn() -> u8 + 'static,
     on_action: impl Fn(usize) + 'static,
+    on_copy_result: impl Fn(String) + 'static,
+    on_close_result: impl Fn() + 'static,
 ) -> View {
     let click_feedback: Rc<dyn Fn() -> u8> = Rc::new(click_feedback);
     let on_action: Rc<dyn Fn(usize)> = Rc::new(on_action);
+    let on_copy_result: Rc<dyn Fn(String)> = Rc::new(on_copy_result);
+    let on_close_result: Rc<dyn Fn()> = Rc::new(on_close_result);
 
     let overlay_owner = Owner::current();
     let confirm_label = signal(None::<SharedString>);
@@ -934,7 +1109,20 @@ pub fn selection_bar_overlay(
             .otherwise(move || {
                 let cf = click_feedback.clone();
                 let cb = on_action.clone();
+                let on_cp = on_copy_result.clone();
+                let on_cl = on_close_result.clone();
                 dynamic(move || {
+                    if let Some(res) = result.get() {
+                        let cp = on_cp.clone();
+                        let cl = on_cl.clone();
+                        return result_bubble(
+                            res,
+                            move |txt| cp(txt),
+                            move || cl(),
+                            Some(&bar_motion),
+                        )
+                        .into_element();
+                    }
                     let current = actions.get();
                     let _ = crate::i18n::language();
                     let cf_inner = cf.clone();
@@ -969,5 +1157,24 @@ mod tests {
             Some("译AI🚀".to_owned())
         );
         assert_eq!(custom_text_caption(Some("text:   ")), None);
+    }
+
+    #[test]
+    fn result_display_text_truncates_long_and_multiline_cjk_safely() {
+        let short = "zhōng wén";
+        assert_eq!(result_display_text(short), short);
+
+        let long_cjk = "汉".repeat(300);
+        let cut = result_display_text(&long_cjk);
+        assert!(cut.ends_with('…'));
+        assert_eq!(cut.chars().count(), RESULT_MAX_DISPLAY_CHARS + 1);
+
+        let many_lines = (1..=10)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let cut_lines = result_display_text(&many_lines);
+        assert!(cut_lines.ends_with('…'));
+        assert_eq!(cut_lines.lines().count(), RESULT_MAX_DISPLAY_LINES);
     }
 }

@@ -251,6 +251,9 @@ mod tests {
         let stranslate_svg = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.25V5.25M1.5 5.25H16.5M13.5 5.25Q12.8 13.5 3.75 18M5.25 9Q6.5 13 14.25 17.5M12 21.75L17.25 11.25L22.5 21.75M12.75 20.25H17.25"/></svg>"#;
         assert_eq!(count_svg_primitives(stranslate_svg), Some(1));
 
+        let paste_plain_svg = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 12v-1h6v1"/><path d="M11 17h2"/><path d="M12 11v6"/></svg>"#;
+        assert!(valid_inline_svg(Some(paste_plain_svg)).is_some());
+
         let oversized = format!(
             r#"<svg viewBox="0 0 24 24"><path d="{}"/></svg>"#,
             "M0 0 ".repeat(MAX_INLINE_SVG_BYTES / 5 + 10)

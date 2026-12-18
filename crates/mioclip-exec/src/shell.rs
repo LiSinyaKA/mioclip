@@ -21,6 +21,16 @@ use mioclip_ext::ScriptSource;
 /// waiting with a bar in front of them; ten seconds is generosity.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+struct TempFileGuard(Option<PathBuf>);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 pub(super) fn run(
     source: &ScriptSource,
     interpreter: Option<&str>,
@@ -29,10 +39,18 @@ pub(super) fn run(
     identifier: Option<&str>,
     inv: &Invocation<'_>,
 ) -> Result<Option<String>, crate::ExecError> {
-    let (program, args, _script) = plan(source, interpreter, base)?;
+    let (program, args, temp_script) = plan(source, interpreter, base)?;
+    let _temp_guard = TempFileGuard(temp_script);
 
     let mut command = Command::new(&program);
     command.args(args);
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
 
     // The variable set is PopClip's documented one, minus the values that
     // cannot exist here (HTML/RTF are macOS capture tiers). Present but empty
@@ -154,8 +172,8 @@ fn plan(
     source: &ScriptSource,
     interpreter: Option<&str>,
     base: Option<&Path>,
-) -> Result<(PathBuf, Vec<String>, PathBuf), crate::ExecError> {
-    let script = match source {
+) -> Result<(PathBuf, Vec<String>, Option<PathBuf>), crate::ExecError> {
+    let (script, temp_script) = match source {
         ScriptSource::Inline(code) => {
             let suffix = match interpreter
                 .unwrap_or_default()
@@ -169,7 +187,7 @@ fn plan(
             };
             let path = std::env::temp_dir().join(format!("mioclip-{}-{suffix}", unique_name()));
             std::fs::write(&path, code).map_err(|e| crate::ExecError::Io(e.to_string()))?;
-            path
+            (path.clone(), Some(path))
         }
         ScriptSource::File(name) => {
             let path = base
@@ -180,7 +198,7 @@ fn plan(
                     name: name.to_string(),
                 });
             }
-            path
+            (path, None)
         }
     };
 
@@ -204,7 +222,7 @@ fn plan(
         .map(String::from)
         .chain([script.to_string_lossy().into_owned()])
         .collect();
-    Ok((PathBuf::from(program), args, script))
+    Ok((PathBuf::from(program), args, temp_script))
 }
 
 /// Wait for the child, with a timeout enforced by polling — the standard
@@ -266,6 +284,7 @@ mod tests {
             full_text: matched,
             matched,
             options,
+            boolean_options: None,
             modifiers: mioclip_ext::keycombo::Modifiers::default(),
             can_paste: false,
             process: "tests.exe",

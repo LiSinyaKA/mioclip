@@ -92,7 +92,12 @@ fn translate_en(key: &str) -> Option<&'static str> {
         "内置动作" => "Built-in action",
         "收起" => "Collapse",
         "说明与设置" => "Details and options",
-        "暂不支持编辑密钥。" => "Editing secrets is unavailable.",
+        "已配置（留空保持不变，输入新值覆盖）" => {
+            "Configured (leave blank to keep, or enter new value)"
+        }
+        "输入密钥..." => "Enter secret...",
+        "清除" => "Clear",
+        "已标记清除，保存设置后生效。" => "Marked to clear; save settings to apply.",
         "保存设置" => "Save",
         "取消更改" => "Cancel",
         "打开链接" => "Open link",
