@@ -48,6 +48,12 @@ const UIA_TEXT_PATTERN2_ID: i32 = 10024;
 /// that does support `TextPattern`. Ten levels covers the observed nesting.
 const MAX_ANCESTOR_WALK: usize = 10;
 
+/// Web DOM trees (Chromium / Edge / Electron / Gecko) often nest 12–20+ layout
+/// containers (`Group`, `Pane`, `Hyperlink`) under `Document` (`RootWebArea`).
+/// Web fast-climb skips intermediate containers so a deeper walk still uses fewer
+/// cross-process COM calls.
+const MAX_WEB_ANCESTOR_WALK: usize = 24;
+
 /// How far up the ancestor chain to hunt for an editable container (stopping
 /// immediately at `ControlType::Document | ControlType::Window`).
 const MAX_EDITABLE_ANCESTOR_WALK: usize = 16;
@@ -408,8 +414,9 @@ impl UiaCapture {
         if let Some(el) = focused
             && let Ok(walker) = self.automation.get_control_view_walker()
         {
+            let is_web = is_web_element(&el);
             let mut current = el;
-            for depth in 0..MAX_ANCESTOR_WALK {
+            for depth in 0..ancestor_walk_limit(is_web) {
                 let Ok(parent) = walker.get_parent(&current) else {
                     tracing::debug!(depth, "ancestor walk ran out of parents");
                     break;
@@ -417,27 +424,32 @@ impl UiaCapture {
                 current = parent;
                 let ct = current.get_control_type().ok();
                 let is_doc_or_win = matches!(ct, Some(ControlType::Document | ControlType::Window));
-                if !is_doc_or_win && allow_focused_edit {
-                    chain_editable = chain_editable || is_element_editable(&current);
-                }
-                let probe = try_text_pattern(&current, false, chain_editable);
-                merge_range_editable(&mut focused_range_editable, probe.range_editable);
-                match probe.read {
-                    RangeRead::Located(outcome) => {
-                        tracing::debug!("found selection {} level(s) above focus", depth + 1);
-                        return UiaAttempt {
-                            control_type: focused_ct,
-                            focused_editable: Some(outcome.is_editable),
-                            outcome: Some(*outcome),
-                            text_only: None,
-                        };
+                if should_probe_ancestor(is_web, ct) {
+                    if !is_doc_or_win && allow_focused_edit {
+                        chain_editable = chain_editable || is_element_editable(&current);
                     }
-                    RangeRead::TextOnly(text) if focused_text_only.is_none() => {
-                        tracing::debug!("text {} level(s) above focus, but no geometry", depth + 1);
-                        focused_text_only = Some(text);
+                    let probe = try_text_pattern(&current, false, chain_editable);
+                    merge_range_editable(&mut focused_range_editable, probe.range_editable);
+                    match probe.read {
+                        RangeRead::Located(outcome) => {
+                            tracing::debug!("found selection {} level(s) above focus", depth + 1);
+                            return UiaAttempt {
+                                control_type: focused_ct,
+                                focused_editable: Some(outcome.is_editable),
+                                outcome: Some(*outcome),
+                                text_only: None,
+                            };
+                        }
+                        RangeRead::TextOnly(text) if focused_text_only.is_none() => {
+                            tracing::debug!(
+                                "text {} level(s) above focus, but no geometry",
+                                depth + 1
+                            );
+                            focused_text_only = Some(text);
+                        }
+                        RangeRead::NoPattern => without_pattern += 1,
+                        _ => {}
                     }
-                    RangeRead::NoPattern => without_pattern += 1,
-                    _ => {}
                 }
                 if is_doc_or_win {
                     break;
@@ -522,6 +534,7 @@ impl UiaCapture {
         let leaf_ct = element.get_control_type().ok();
         tracing::debug!(control_type = ?leaf_ct, "element under the cursor");
 
+        let is_web = is_web_element(&element);
         let mut chain_editable = is_element_editable(&element);
         let mut text_only = None;
         let mut range_editable = None;
@@ -552,32 +565,34 @@ impl UiaCapture {
             );
         };
         let mut current = element;
-        for depth in 0..MAX_ANCESTOR_WALK {
+        for depth in 0..ancestor_walk_limit(is_web) {
             let Ok(parent) = walker.get_parent(&current) else {
                 break;
             };
             current = parent;
             let ct = current.get_control_type().ok();
             let is_doc_or_win = matches!(ct, Some(ControlType::Document | ControlType::Window));
-            if !is_doc_or_win {
-                chain_editable = chain_editable || is_element_editable(&current);
-            }
-            let probe = try_text_pattern(&current, false, chain_editable);
-            merge_range_editable(&mut range_editable, probe.range_editable);
-            match probe.read {
-                RangeRead::Located(outcome) => {
-                    tracing::debug!("found selection {} level(s) above the cursor", depth + 1);
-                    let out_ed = outcome.is_editable;
-                    return (
-                        leaf_ct,
-                        PatternProbe {
-                            read: RangeRead::Located(outcome),
-                            range_editable: Some(out_ed),
-                        },
-                    );
+            if should_probe_ancestor(is_web, ct) {
+                if !is_doc_or_win {
+                    chain_editable = chain_editable || is_element_editable(&current);
                 }
-                RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
-                _ => {}
+                let probe = try_text_pattern(&current, false, chain_editable);
+                merge_range_editable(&mut range_editable, probe.range_editable);
+                match probe.read {
+                    RangeRead::Located(outcome) => {
+                        tracing::debug!("found selection {} level(s) above the cursor", depth + 1);
+                        let out_ed = outcome.is_editable;
+                        return (
+                            leaf_ct,
+                            PatternProbe {
+                                read: RangeRead::Located(outcome),
+                                range_editable: Some(out_ed),
+                            },
+                        );
+                    }
+                    RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
+                    _ => {}
+                }
             }
             if is_doc_or_win {
                 break;
@@ -632,8 +647,9 @@ impl UiaCapture {
                 resolve_focused_editable(!allow_focused_edit, chain_editable, range_editable);
             return attempt;
         };
+        let is_web = is_web_element(&focused);
         let mut current = focused;
-        for depth in 0..MAX_ANCESTOR_WALK {
+        for depth in 0..ancestor_walk_limit(is_web) {
             let Ok(parent) = walker.get_parent(&current) else {
                 tracing::debug!(depth, "ancestor walk ran out of parents");
                 break;
@@ -641,24 +657,26 @@ impl UiaCapture {
             current = parent;
             let ct = current.get_control_type().ok();
             let is_doc_or_win = matches!(ct, Some(ControlType::Document | ControlType::Window));
-            if !is_doc_or_win && allow_focused_edit {
-                chain_editable = chain_editable || is_element_editable(&current);
-            }
-            let probe = try_text_pattern(&current, false, chain_editable);
-            merge_range_editable(&mut range_editable, probe.range_editable);
-            match probe.read {
-                RangeRead::Located(outcome) => {
-                    tracing::debug!("found selection {} level(s) above focus", depth + 1);
-                    attempt.focused_editable = Some(outcome.is_editable);
-                    attempt.outcome = Some(*outcome);
-                    return attempt;
+            if should_probe_ancestor(is_web, ct) {
+                if !is_doc_or_win && allow_focused_edit {
+                    chain_editable = chain_editable || is_element_editable(&current);
                 }
-                RangeRead::TextOnly(text) if attempt.text_only.is_none() => {
-                    tracing::debug!("text {} level(s) above focus, but no geometry", depth + 1);
-                    attempt.text_only = Some(text);
+                let probe = try_text_pattern(&current, false, chain_editable);
+                merge_range_editable(&mut range_editable, probe.range_editable);
+                match probe.read {
+                    RangeRead::Located(outcome) => {
+                        tracing::debug!("found selection {} level(s) above focus", depth + 1);
+                        attempt.focused_editable = Some(outcome.is_editable);
+                        attempt.outcome = Some(*outcome);
+                        return attempt;
+                    }
+                    RangeRead::TextOnly(text) if attempt.text_only.is_none() => {
+                        tracing::debug!("text {} level(s) above focus, but no geometry", depth + 1);
+                        attempt.text_only = Some(text);
+                    }
+                    RangeRead::NoPattern => without_pattern += 1,
+                    _ => {}
                 }
-                RangeRead::NoPattern => without_pattern += 1,
-                _ => {}
             }
             if is_doc_or_win {
                 break;
@@ -676,6 +694,18 @@ impl UiaCapture {
             resolve_focused_editable(!allow_focused_edit, chain_editable, range_editable);
         attempt
     }
+}
+
+fn ancestor_walk_limit(is_web: bool) -> usize {
+    if is_web {
+        MAX_WEB_ANCESTOR_WALK
+    } else {
+        MAX_ANCESTOR_WALK
+    }
+}
+
+fn should_probe_ancestor(is_web: bool, ct: Option<ControlType>) -> bool {
+    !is_web || matches!(ct, Some(ControlType::Edit | ControlType::Document))
 }
 
 fn merge_range_editable(slot: &mut Option<bool>, next: Option<bool>) {
@@ -931,5 +961,22 @@ mod tests {
             Some(false)
         );
         assert_eq!(resolve_focused_editable(false, false, None), None);
+    }
+
+    #[test]
+    fn web_fast_climb_skips_layout_containers_and_probes_edit_and_document() {
+        assert_eq!(ancestor_walk_limit(false), MAX_ANCESTOR_WALK);
+        assert_eq!(ancestor_walk_limit(true), MAX_WEB_ANCESTOR_WALK);
+
+        assert!(should_probe_ancestor(false, Some(ControlType::Group)));
+        assert!(should_probe_ancestor(false, Some(ControlType::Hyperlink)));
+
+        assert!(!should_probe_ancestor(true, Some(ControlType::Group)));
+        assert!(!should_probe_ancestor(true, Some(ControlType::Pane)));
+        assert!(!should_probe_ancestor(true, Some(ControlType::Hyperlink)));
+        assert!(!should_probe_ancestor(true, Some(ControlType::Window)));
+        assert!(!should_probe_ancestor(true, None));
+        assert!(should_probe_ancestor(true, Some(ControlType::Edit)));
+        assert!(should_probe_ancestor(true, Some(ControlType::Document)));
     }
 }

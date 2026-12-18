@@ -397,6 +397,7 @@ impl Engine {
                             triggered_by_user,
                             profile.suppress_non_ibeam,
                             profile.cursor_exempt,
+                            profile.is_browser,
                         )
                 }
             }

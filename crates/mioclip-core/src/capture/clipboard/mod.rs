@@ -150,6 +150,7 @@ impl ClipboardTier {
     ///
     /// The gate is the cursor shape at press and release, modulated by declarative
     /// rule flags (`suppress_non_ibeam` and `cursor_exempt`).
+    #[allow(clippy::too_many_arguments)]
     pub fn should_attempt(
         &self,
         trigger: &Trigger,
@@ -157,6 +158,7 @@ impl ClipboardTier {
         triggered_by_user: bool,
         suppress_non_ibeam: bool,
         cursor_exempt: bool,
+        is_browser: bool,
     ) -> bool {
         if stood_down() {
             return false;
@@ -184,11 +186,13 @@ impl ClipboardTier {
             return cursor_exempt;
         }
 
-        // Arrow or hand: allow Chromium document/text/group controls.
+        // Arrow or hand: allow Chromium document/text/group controls, plus dragged links in browsers.
         matches!(
             control_type,
             Some(ControlType::Group | ControlType::Document | ControlType::Text)
-        )
+        ) || (is_browser
+            && trigger.kind == crate::hook::gesture::TriggerKind::Drag
+            && control_type == Some(ControlType::Hyperlink))
     }
 
     /// Make the foreground app copy its selection using the default `Ctrl+C`, and read it back.
@@ -591,15 +595,78 @@ fn should_attempt_does_not_bypass_suppress_non_ibeam_via_saw_ibeam() {
         release_ms: 0,
         clipboard_sequence: 0,
     };
-    assert!(
-        !ClipboardTier.should_attempt(&trigger, Some(ControlType::Button), false, true, false,)
-    );
+    assert!(!ClipboardTier.should_attempt(
+        &trigger,
+        Some(ControlType::Button),
+        false,
+        true,
+        false,
+        false,
+    ));
     assert!(!ClipboardTier.should_attempt(
         &trigger,
         Some(ControlType::Button),
         false,
         false,
         false,
+        false,
+    ));
+}
+
+#[test]
+fn should_attempt_allows_hyperlink_only_for_browser_drags() {
+    use crate::hook::gesture::TriggerKind;
+    use crate::types::{Point, PosLevel};
+
+    let hand = load_cursor(IDC_HAND);
+    let drag = Trigger {
+        kind: TriggerKind::Drag,
+        mouse_start: Point::new(10, 10),
+        mouse_end: Point::new(300, 200),
+        fallback_pos_level: PosLevel::MouseDual,
+        hwnd: 0,
+        down_cursor: hand,
+        up_cursor: hand,
+        saw_ibeam: false,
+        release_ms: 0,
+        clipboard_sequence: 0,
+    };
+    let dbl = Trigger {
+        kind: TriggerKind::DoubleClick,
+        ..drag
+    };
+
+    assert!(ClipboardTier.should_attempt(
+        &drag,
+        Some(ControlType::Hyperlink),
+        false,
+        false,
+        false,
+        true,
+    ));
+    assert!(!ClipboardTier.should_attempt(
+        &drag,
+        Some(ControlType::Hyperlink),
+        false,
+        false,
+        false,
+        false,
+    ));
+    assert!(!ClipboardTier.should_attempt(
+        &dbl,
+        Some(ControlType::Hyperlink),
+        false,
+        false,
+        false,
+        true,
+    ));
+    assert!(!ClipboardTier.should_attempt(
+        &drag,
+        Some(ControlType::Hyperlink),
+        false,
+        true,
+        false,
+        true,
     ));
 }
 
