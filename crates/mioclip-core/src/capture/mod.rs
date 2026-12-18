@@ -73,6 +73,7 @@ impl Engine {
     /// rather than an automatic gesture. It relaxes the clipboard tier's guards, since an explicit
     /// request carries intent that an automatic mouse drag does not.
     pub fn capture(&self, trigger: &Trigger, triggered_by_user: bool) -> Option<Selection> {
+        let capture_started = std::time::Instant::now();
         let hwnd = win::foreground_window()?;
         let trigger_hwnd = win::to_hwnd(trigger.hwnd);
         if !triggered_by_user
@@ -260,6 +261,8 @@ impl Engine {
             });
         }
 
+        let cursor_in_fg = !point_hwnd.is_invalid() && win::same_root_window(point_hwnd, hwnd);
+        let uia_started = std::time::Instant::now();
         let attempt = if profile.uia_skip {
             uia::UiaAttempt::default()
         } else {
@@ -269,30 +272,54 @@ impl Engine {
                 trigger.mouse_end
             };
             match &self.uia {
+                Some(uia) if triggered_by_user => uia.capture_for_hotkey(uia_point, cursor_in_fg),
                 Some(uia) => uia.capture(uia_point),
                 None => uia::UiaAttempt::default(),
             }
         };
+        let uia_ms = uia_started.elapsed().as_millis() as u64;
 
-        let is_editable = if profile.editable == EditablePolicy::Never {
-            false
-        } else {
-            attempt
-                .outcome
-                .as_ref()
-                .map(|o| o.is_editable)
-                .unwrap_or_else(|| {
-                    self.resolve_editability(
-                        hwnd,
-                        trigger,
-                        trigger_hwnd,
-                        point_hwnd,
-                        &process,
-                        &profile,
-                        is_ibeam,
-                    )
-                    .0
-                })
+        let mut cached_editable: Option<(bool, u64)> = None;
+        let focused_editable_hint = attempt.focused_editable;
+        let mut resolve_editable = || -> (bool, u64) {
+            if let Some(cached) = cached_editable {
+                return cached;
+            }
+            let ed_started = std::time::Instant::now();
+            let val = if profile.editable == EditablePolicy::Never {
+                false
+            } else if triggered_by_user {
+                match focused_editable_hint {
+                    Some(true) => true,
+                    Some(false) => !profile.is_browser && win::is_window_editable(hwnd, &process),
+                    None => {
+                        self.resolve_editability(
+                            hwnd,
+                            trigger,
+                            trigger_hwnd,
+                            point_hwnd,
+                            &process,
+                            &profile,
+                            is_ibeam,
+                        )
+                        .0
+                    }
+                }
+            } else {
+                self.resolve_editability(
+                    hwnd,
+                    trigger,
+                    trigger_hwnd,
+                    point_hwnd,
+                    &process,
+                    &profile,
+                    is_ibeam,
+                )
+                .0
+            };
+            let res = (val, ed_started.elapsed().as_millis() as u64);
+            cached_editable = Some(res);
+            res
         };
 
         let base = Selection {
@@ -301,15 +328,24 @@ impl Engine {
             process: process.clone(),
             hwnd: hwnd.0 as isize,
             trigger_kind: Some(trigger.kind),
-            is_editable,
+            is_editable: false,
             prefer_place,
             ..Default::default()
         };
 
         if let Some(outcome) = attempt.outcome {
+            tracing::debug!(
+                process = %process,
+                triggered_by_user,
+                uia_ms,
+                total_ms = capture_started.elapsed().as_millis() as u64,
+                chars = outcome.text.chars().count(),
+                "captured text via UIA"
+            );
             return Some(Selection {
                 text: outcome.text,
                 method: outcome.method,
+                is_editable: outcome.is_editable,
                 pos_level: PosLevel::SelFull,
                 start_top: Point::new(outcome.first_rect.left, outcome.first_rect.top),
                 start_bottom: Point::new(outcome.first_rect.left, outcome.first_rect.bottom),
@@ -320,13 +356,19 @@ impl Engine {
         }
 
         if let Some(text) = attempt.text_only {
+            let (is_editable, editable_ms) = resolve_editable();
             tracing::debug!(
                 process = %process,
+                triggered_by_user,
+                uia_ms,
+                editable_ms,
+                total_ms = capture_started.elapsed().as_millis() as u64,
                 chars = text.chars().count(),
                 "UIA text with no geometry; anchoring to the mouse"
             );
             return Some(Selection {
                 text,
+                is_editable,
                 method: CaptureMethod::UiAutomation,
                 pos_level: trigger.fallback_pos_level,
                 ..base
@@ -335,6 +377,8 @@ impl Engine {
 
         tracing::debug!(
             process = %process,
+            triggered_by_user,
+            uia_ms,
             control_type = ?attempt.control_type,
             "UIA yielded no selection; falling through"
         );
@@ -428,30 +472,50 @@ impl Engine {
             }
         }
 
-        if allow_synthetic_keys
-            && let Some(text) = self
-                .clipboard
-                .fetch_on_demand_with(profile.staged_write_ms, profile.copy_shortcut)
-            && !text.trim().is_empty()
-        {
-            tracing::debug!(
-                process = %process,
-                chars = text.chars().count(),
-                "captured text via clipboard fallback"
-            );
-            return Some(Selection {
-                text,
-                deferred: false,
-                method: CaptureMethod::Clipboard,
-                pos_level: trigger.fallback_pos_level,
-                ..base
-            });
+        let mut clipboard_ms = 0u64;
+        if allow_synthetic_keys {
+            let cb_started = std::time::Instant::now();
+            let text_opt = if triggered_by_user {
+                self.clipboard
+                    .fetch_on_demand_for_user(profile.staged_write_ms, profile.copy_shortcut)
+            } else {
+                self.clipboard
+                    .fetch_on_demand_with(profile.staged_write_ms, profile.copy_shortcut)
+            };
+            clipboard_ms = cb_started.elapsed().as_millis() as u64;
+            if let Some(text) = text_opt
+                && !text.trim().is_empty()
+            {
+                let (is_editable, editable_ms) = resolve_editable();
+                tracing::debug!(
+                    process = %process,
+                    triggered_by_user,
+                    uia_ms,
+                    editable_ms,
+                    clipboard_ms,
+                    total_ms = capture_started.elapsed().as_millis() as u64,
+                    chars = text.chars().count(),
+                    "captured text via clipboard fallback"
+                );
+                return Some(Selection {
+                    text,
+                    is_editable,
+                    deferred: false,
+                    method: CaptureMethod::Clipboard,
+                    pos_level: trigger.fallback_pos_level,
+                    ..base
+                });
+            }
         }
 
         if trigger.kind == crate::hook::gesture::TriggerKind::DoubleClick {
+            let (is_editable, editable_ms) = resolve_editable();
             if is_editable {
                 tracing::debug!(
                     process = %process,
+                    uia_ms,
+                    editable_ms,
+                    total_ms = capture_started.elapsed().as_millis() as u64,
                     "double click in editable area with no selection; offering paste"
                 );
                 return Some(Selection {
@@ -467,8 +531,40 @@ impl Engine {
                     ..base
                 });
             }
-            tracing::debug!("double click yielded no selection on non-editable control; declined");
+            tracing::debug!(
+                process = %process,
+                uia_ms,
+                editable_ms,
+                total_ms = capture_started.elapsed().as_millis() as u64,
+                "double click yielded no selection on non-editable control; declined"
+            );
             return None;
+        }
+
+        if triggered_by_user {
+            let (is_editable, editable_ms) = resolve_editable();
+            if is_editable {
+                tracing::debug!(
+                    process = %process,
+                    uia_ms,
+                    editable_ms,
+                    clipboard_ms,
+                    total_ms = capture_started.elapsed().as_millis() as u64,
+                    "hotkey in editable area with no selection; offering paste"
+                );
+                return Some(Selection {
+                    text: String::new(),
+                    deferred: false,
+                    method: if profile.uia_skip {
+                        CaptureMethod::Clipboard
+                    } else {
+                        CaptureMethod::UiAutomation
+                    },
+                    pos_level: trigger.fallback_pos_level,
+                    is_editable: true,
+                    ..base
+                });
+            }
         }
 
         let is_drag_on_scrollbar_or_control = matches!(
@@ -497,8 +593,13 @@ impl Engine {
             && text_cursor
             && !is_drag_on_scrollbar_or_control
         {
+            let (is_editable, editable_ms) = resolve_editable();
             tracing::debug!(
                 process = %process,
+                triggered_by_user,
+                uia_ms,
+                editable_ms,
+                total_ms = capture_started.elapsed().as_millis() as u64,
                 is_ibeam,
                 "UIA yielded no selection on I-Beam text drag, using non-invasive deferred capture"
             );
@@ -512,8 +613,14 @@ impl Engine {
             });
         }
 
+        let (_, editable_ms) = cached_editable.unwrap_or((false, 0));
         tracing::debug!(
             process = %process,
+            triggered_by_user,
+            uia_ms,
+            editable_ms,
+            clipboard_ms,
+            total_ms = capture_started.elapsed().as_millis() as u64,
             kind = ?trigger.kind,
             is_ibeam,
             saw_ibeam = trigger.saw_ibeam,

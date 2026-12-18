@@ -189,6 +189,7 @@ fn run(shared: &Shared, sink: fn(Message)) {
         if shared.hotkey_requested.swap(false, Ordering::AcqRel)
             && let Some(selection) = capture_at_cursor(&engine)
         {
+            bar_shown_at = Some(mioclip_core::win::tick_count());
             sink(Message::Show(Box::new(selection), true));
         }
 
@@ -322,7 +323,11 @@ fn stale(happened_at: u32, bar_shown_at: u32) -> bool {
 /// and that is stronger evidence of intent than any heuristic.
 fn capture_at_cursor(engine: &Engine) -> Option<Selection> {
     let point = win::cursor_pos();
-    let hwnd = win::foreground_window().map_or(0, |h| h.0 as isize);
+    let fg = win::foreground_window();
+    if let Some(fg_hwnd) = fg {
+        win::wake_chromium_uia(fg_hwnd);
+    }
+    let hwnd = fg.map_or(0, |h| h.0 as isize);
     let trigger = Trigger {
         kind: TriggerKind::Drag,
         mouse_start: point,

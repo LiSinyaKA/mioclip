@@ -38,7 +38,8 @@ pub use session::{read_text, write_text};
 use windows::Win32::System::DataExchange::{GetClipboardOwner, GetClipboardSequenceNumber};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_INSERT, VK_MENU, VK_RCONTROL, VK_SHIFT,
+    KEYEVENTF_KEYUP, SendInput, VK_INSERT, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL,
+    VK_RMENU, VK_RSHIFT, VK_RWIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{IDC_ARROW, IDC_HAND, IDC_IBEAM, LoadCursorW};
 
@@ -52,6 +53,14 @@ use session::{ClipboardSession, read_text_locked};
 const POLL_INTERVAL_MS: u64 = 2;
 /// How long to wait for the app to act on the copy key.
 const CTRL_C_BUDGET: std::time::Duration = std::time::Duration::from_millis(60);
+/// Extended copy budget for explicit hotkey-triggered capture.
+const CTRL_C_BUDGET_USER: std::time::Duration = std::time::Duration::from_millis(80);
+/// Maximum time to wait for hotkey modifiers (`Ctrl`/`Alt`/`Shift`/`Win`) to be physically
+/// released before synthesizing `Ctrl+C`, so Windows menu-bar activation and chord pollution
+/// cannot swallow the copy shortcut.
+const MODIFIER_RELEASE_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
+const MODIFIER_POLL_MS: u64 = 5;
+const MODIFIER_SETTLE_MS: u64 = 5;
 /// How long to spin rather than sleep while waiting for that response.
 ///
 /// Noticing the app's write late is not a harmless few milliseconds. The
@@ -202,21 +211,51 @@ impl ClipboardTier {
         staged_write_ms: Option<u32>,
         copy_shortcut: crate::manifest::CopyShortcut,
     ) -> Option<String> {
+        self.fetch_with_budget(staged_write_ms, copy_shortcut, CTRL_C_BUDGET, false)
+    }
+
+    /// Hotkey-triggered copy capture: wait briefly for physical hotkey modifiers to release,
+    /// then allow a slightly wider copy response budget.
+    pub fn fetch_on_demand_for_user(
+        &self,
+        staged_write_ms: Option<u32>,
+        copy_shortcut: crate::manifest::CopyShortcut,
+    ) -> Option<String> {
+        self.fetch_with_budget(staged_write_ms, copy_shortcut, CTRL_C_BUDGET_USER, true)
+    }
+
+    fn fetch_with_budget(
+        &self,
+        staged_write_ms: Option<u32>,
+        copy_shortcut: crate::manifest::CopyShortcut,
+        copy_budget: std::time::Duration,
+        wait_modifiers: bool,
+    ) -> Option<String> {
         if matches!(
             copy_shortcut,
             crate::manifest::CopyShortcut::None | crate::manifest::CopyShortcut::Unknown
         ) {
             return None;
         }
+        let (mod_wait_ms, still_held_any) = if wait_modifiers {
+            (
+                wait_for_modifiers_release(MODIFIER_RELEASE_WAIT),
+                HeldModifiers::sample().any_down(),
+            )
+        } else {
+            (0, false)
+        };
         let started = std::time::Instant::now();
 
         let snapshot_started = std::time::Instant::now();
         let backup = ClipboardBackup::snapshot()?;
         let snapshot_ms = snapshot_started.elapsed().as_millis() as u64;
 
-        let result = self.try_copy(&backup, staged_write_ms, copy_shortcut);
+        let result = self.try_copy(&backup, staged_write_ms, copy_shortcut, copy_budget);
 
         tracing::debug!(
+            mod_wait_ms,
+            still_held_any,
             total_ms = started.elapsed().as_millis() as u64,
             snapshot_ms,
             got_text = result.is_some(),
@@ -230,6 +269,7 @@ impl ClipboardTier {
         backup: &ClipboardBackup,
         staged_write_ms: Option<u32>,
         copy_shortcut: crate::manifest::CopyShortcut,
+        polls: std::time::Duration,
     ) -> Option<String> {
         // No "is Ctrl held?" veto here, deliberately.
         //
@@ -248,7 +288,6 @@ impl ClipboardTier {
         let sent_at = std::time::Instant::now();
         send_copy_shortcut(copy_shortcut);
 
-        let polls = CTRL_C_BUDGET;
         let mut changed = false;
         while sent_at.elapsed() < polls {
             if sequence_number() != before {
@@ -310,60 +349,147 @@ impl ClipboardTier {
     }
 }
 
-/// Synthesise the configured copy shortcut (`Ctrl+C`, `Ctrl+Insert`, or `Ctrl+Shift+C`).
-///
-/// Releases any unwanted held Alt/Shift first so chords do not collide with unrelated bindings.
-fn send_copy_shortcut(shortcut: crate::manifest::CopyShortcut) {
+#[derive(Debug, Clone, Copy, Default)]
+struct HeldModifiers {
+    lctrl: bool,
+    rctrl: bool,
+    lalt: bool,
+    ralt: bool,
+    lshift: bool,
+    rshift: bool,
+    lwin: bool,
+    rwin: bool,
+}
+
+impl HeldModifiers {
+    fn sample() -> Self {
+        Self {
+            lctrl: key_down(VK_LCONTROL.0 as i32),
+            rctrl: key_down(VK_RCONTROL.0 as i32),
+            lalt: key_down(VK_LMENU.0 as i32),
+            ralt: key_down(VK_RMENU.0 as i32),
+            lshift: key_down(VK_LSHIFT.0 as i32),
+            rshift: key_down(VK_RSHIFT.0 as i32),
+            lwin: key_down(VK_LWIN.0 as i32),
+            rwin: key_down(VK_RWIN.0 as i32),
+        }
+    }
+
+    fn any_down(self) -> bool {
+        self.lctrl
+            || self.rctrl
+            || self.lalt
+            || self.ralt
+            || self.lshift
+            || self.rshift
+            || self.lwin
+            || self.rwin
+    }
+}
+
+/// Wait briefly for physical modifier keys (`Ctrl`/`Alt`/`Shift`/`Win`) to be released so a
+/// global hotkey chord does not interfere with synthesized `Ctrl+C` or activate menus on `Alt`.
+pub fn wait_for_modifiers_release(timeout: std::time::Duration) -> u64 {
+    if !HeldModifiers::sample().any_down() {
+        return 0;
+    }
+    let started = std::time::Instant::now();
+    while started.elapsed() < timeout {
+        sleep_ms(MODIFIER_POLL_MS);
+        if !HeldModifiers::sample().any_down() {
+            // Give the foreground app a brief moment to process physical key-up messages.
+            sleep_ms(MODIFIER_SETTLE_MS);
+            return started.elapsed().as_millis() as u64;
+        }
+    }
+    started.elapsed().as_millis() as u64
+}
+
+fn build_copy_inputs(
+    shortcut: crate::manifest::CopyShortcut,
+    held: HeldModifiers,
+    c_down: bool,
+    insert_down: bool,
+) -> Vec<INPUT> {
     use crate::manifest::CopyShortcut;
 
-    let ctrl_held = key_down(VK_CONTROL.0 as i32);
-    let shift_held = key_down(VK_SHIFT.0 as i32);
+    let ctrl_held = held.lctrl || held.rctrl;
+    let shift_held = held.lshift || held.rshift;
 
     let (target_vk, need_shift) = match shortcut {
-        CopyShortcut::None | CopyShortcut::Unknown => return,
+        CopyShortcut::None | CopyShortcut::Unknown => return Vec::new(),
         CopyShortcut::CtrlC => {
-            if ctrl_held && key_down(VK_C) {
-                return;
+            if ctrl_held && c_down {
+                return Vec::new();
             }
             (VK_C as u16, false)
         }
         CopyShortcut::CtrlInsert => {
-            if ctrl_held && key_down(VK_INSERT.0 as i32) {
-                return;
+            if ctrl_held && insert_down {
+                return Vec::new();
             }
             (VK_INSERT.0, false)
         }
         CopyShortcut::CtrlShiftC => {
-            if ctrl_held && shift_held && key_down(VK_C) {
-                return;
+            if ctrl_held && shift_held && c_down {
+                return Vec::new();
             }
             (VK_C as u16, true)
         }
     };
 
-    let mut inputs: Vec<INPUT> = Vec::with_capacity(8);
-    if key_down(VK_MENU.0 as i32) {
-        inputs.push(key_input(VK_MENU.0, true));
-    }
-    if shift_held && !need_shift {
-        inputs.push(key_input(VK_SHIFT.0, true));
-    }
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(14);
+    // Press Ctrl before releasing Alt so Win32 does not interpret Alt-up as SC_KEYMENU focus.
     if !ctrl_held {
         inputs.push(key_input(VK_RCONTROL.0, false));
     }
+    if held.lalt {
+        inputs.push(key_input(VK_LMENU.0, true));
+    }
+    if held.ralt {
+        inputs.push(key_input(VK_RMENU.0, true));
+    }
+    if held.lwin {
+        inputs.push(key_input(VK_LWIN.0, true));
+    }
+    if held.rwin {
+        inputs.push(key_input(VK_RWIN.0, true));
+    }
+    if !need_shift {
+        if held.lshift {
+            inputs.push(key_input(VK_LSHIFT.0, true));
+        }
+        if held.rshift {
+            inputs.push(key_input(VK_RSHIFT.0, true));
+        }
+    }
     if need_shift && !shift_held {
-        inputs.push(key_input(VK_SHIFT.0, false));
+        inputs.push(key_input(VK_LSHIFT.0, false));
     }
     inputs.push(key_input(target_vk, false));
     inputs.push(key_input(target_vk, true));
     if need_shift && !shift_held {
-        inputs.push(key_input(VK_SHIFT.0, true));
+        inputs.push(key_input(VK_LSHIFT.0, true));
     }
     if !ctrl_held {
         inputs.push(key_input(VK_RCONTROL.0, true));
     }
+    inputs
+}
 
-    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+/// Synthesise the configured copy shortcut (`Ctrl+C`, `Ctrl+Insert`, or `Ctrl+Shift+C`).
+///
+/// Releases any unwanted held Alt/Win/Shift first so chords do not collide with unrelated bindings.
+fn send_copy_shortcut(shortcut: crate::manifest::CopyShortcut) {
+    let inputs = build_copy_inputs(
+        shortcut,
+        HeldModifiers::sample(),
+        key_down(VK_C),
+        key_down(VK_INSERT.0 as i32),
+    );
+    if !inputs.is_empty() {
+        unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    }
 }
 
 fn key_input(vk: u16, up: bool) -> INPUT {
@@ -372,7 +498,13 @@ fn key_input(vk: u16, up: bool) -> INPUT {
     } else {
         Default::default()
     };
-    if vk == VK_INSERT.0 {
+    if vk == VK_INSERT.0
+        || vk == VK_RCONTROL.0
+        || vk == VK_RMENU.0
+        || vk == VK_RSHIFT.0
+        || vk == VK_LWIN.0
+        || vk == VK_RWIN.0
+    {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
     INPUT {
@@ -534,6 +666,132 @@ mod tests {
             assert!(!is_skipped_format(CF_ENHMETAFILE.0 as u32));
             // Registered formats (RTF, HTML Format, …) live above 0xC000.
             assert!(!is_skipped_format(0xC001));
+        }
+    }
+
+    #[cfg(test)]
+    mod tests_copy_inputs {
+        use super::super::*;
+        use crate::manifest::CopyShortcut;
+
+        fn unpack(inputs: &[INPUT]) -> Vec<(u16, bool, bool)> {
+            inputs
+                .iter()
+                .map(|i| unsafe {
+                    let ki = i.Anonymous.ki;
+                    (
+                        ki.wVk.0,
+                        ki.dwFlags.contains(KEYEVENTF_KEYUP),
+                        ki.dwFlags.contains(KEYEVENTF_EXTENDEDKEY),
+                    )
+                })
+                .collect()
+        }
+
+        #[test]
+        fn clean_state_synthesizes_rctrl_and_c() {
+            let events = unpack(&build_copy_inputs(
+                CopyShortcut::CtrlC,
+                HeldModifiers::default(),
+                false,
+                false,
+            ));
+            assert_eq!(
+                events,
+                vec![
+                    (VK_RCONTROL.0, false, true),
+                    (VK_C as u16, false, false),
+                    (VK_C as u16, true, false),
+                    (VK_RCONTROL.0, true, true),
+                ]
+            );
+        }
+
+        #[test]
+        fn ctrl_alt_held_releases_lalt_without_repressing_ctrl() {
+            let held = HeldModifiers {
+                lctrl: true,
+                lalt: true,
+                ..Default::default()
+            };
+            let events = unpack(&build_copy_inputs(CopyShortcut::CtrlC, held, false, false));
+            assert_eq!(
+                events,
+                vec![
+                    (VK_LMENU.0, true, false),
+                    (VK_C as u16, false, false),
+                    (VK_C as u16, true, false),
+                ]
+            );
+        }
+
+        #[test]
+        fn alt_only_held_presses_ctrl_before_releasing_alt() {
+            let held = HeldModifiers {
+                lalt: true,
+                ..Default::default()
+            };
+            let events = unpack(&build_copy_inputs(CopyShortcut::CtrlC, held, false, false));
+            assert_eq!(
+                events,
+                vec![
+                    (VK_RCONTROL.0, false, true),
+                    (VK_LMENU.0, true, false),
+                    (VK_C as u16, false, false),
+                    (VK_C as u16, true, false),
+                    (VK_RCONTROL.0, true, true),
+                ]
+            );
+        }
+
+        #[test]
+        fn win_alt_held_releases_win_with_extended_flag_and_alt() {
+            let held = HeldModifiers {
+                lalt: true,
+                lwin: true,
+                ..Default::default()
+            };
+            let events = unpack(&build_copy_inputs(CopyShortcut::CtrlC, held, false, false));
+            assert_eq!(
+                events,
+                vec![
+                    (VK_RCONTROL.0, false, true),
+                    (VK_LMENU.0, true, false),
+                    (VK_LWIN.0, true, true),
+                    (VK_C as u16, false, false),
+                    (VK_C as u16, true, false),
+                    (VK_RCONTROL.0, true, true),
+                ]
+            );
+        }
+
+        #[test]
+        fn ctrl_shift_held_releases_shift_for_ctrl_c_but_keeps_for_ctrl_shift_c() {
+            let held = HeldModifiers {
+                lctrl: true,
+                lshift: true,
+                ..Default::default()
+            };
+            let ctrl_c = unpack(&build_copy_inputs(CopyShortcut::CtrlC, held, false, false));
+            assert_eq!(
+                ctrl_c,
+                vec![
+                    (VK_LSHIFT.0, true, false),
+                    (VK_C as u16, false, false),
+                    (VK_C as u16, true, false),
+                ]
+            );
+
+            let ctrl_shift_c = unpack(&build_copy_inputs(
+                CopyShortcut::CtrlShiftC,
+                held,
+                false,
+                false,
+            ));
+            assert_eq!(
+                ctrl_shift_c,
+                vec![(VK_C as u16, false, false), (VK_C as u16, true, false),]
+            );
         }
     }
 }

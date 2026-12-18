@@ -35,6 +35,13 @@ const MIN_RECT_WIDTH: f64 = 1.0;
 /// from the text.
 const MAX_RECT_HEIGHT: f64 = 100.0;
 
+/// Result of probing one element's `TextPattern`, preserving both any read text and
+/// whether an active text range explicitly reported editable (`Some(true)`) or read-only (`Some(false)`).
+pub(super) struct PatternProbe {
+    pub read: RangeRead,
+    pub range_editable: Option<bool>,
+}
+
 /// Try to read a selection from one element's `TextPattern`.
 ///
 /// `allow_document_fallback` enables the second strategy: consult the whole
@@ -45,11 +52,14 @@ pub(super) fn try_text_pattern(
     element: &UIElement,
     allow_document_fallback: bool,
     chain_editable: bool,
-) -> RangeRead {
+) -> PatternProbe {
     let Some(pattern) = text_pattern(element) else {
         // Not logged here: on an app that supports it nowhere, this runs once
         // per ancestor and buries everything else.
-        return RangeRead::NoPattern;
+        return PatternProbe {
+            read: RangeRead::NoPattern,
+            range_editable: None,
+        };
     };
 
     let mut is_editable = None;
@@ -57,6 +67,7 @@ pub(super) fn try_text_pattern(
         || *is_editable.get_or_insert_with(|| chain_editable || is_element_editable(element));
 
     let mut text_only = None;
+    let mut range_editable = None;
 
     // First strategy: whatever GetSelection reports. Ranges are tried in order
     // and the first one carrying both text and geometry wins.
@@ -65,9 +76,21 @@ pub(super) fn try_text_pattern(
             tracing::debug!(ranges = ranges.len(), "GetSelection");
             let editable = get_editable();
             for range in &ranges {
-                let range_ed = editable || (range_is_readonly(range) == Some(false));
+                let ro = range_is_readonly(range);
+                if ro == Some(false) {
+                    range_editable = Some(true);
+                } else if ro == Some(true) && range_editable.is_none() {
+                    range_editable = Some(false);
+                }
+                let range_ed = editable || ro == Some(false);
                 match range_to_outcome(range, range_ed) {
-                    RangeRead::Located(outcome) => return RangeRead::Located(outcome),
+                    RangeRead::Located(outcome) => {
+                        let out_ed = outcome.is_editable;
+                        return PatternProbe {
+                            read: RangeRead::Located(outcome),
+                            range_editable: Some(out_ed),
+                        };
+                    }
                     RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
                     _ => {}
                 }
@@ -78,12 +101,18 @@ pub(super) fn try_text_pattern(
     }
 
     if !allow_document_fallback || matches!(element.get_control_type(), Ok(ControlType::Document)) {
-        return finish(text_only);
+        return PatternProbe {
+            read: finish(text_only),
+            range_editable,
+        };
     }
 
     let Ok(doc) = pattern.get_document_range() else {
         tracing::debug!("no document range");
-        return finish(text_only);
+        return PatternProbe {
+            read: finish(text_only),
+            range_editable,
+        };
     };
 
     let active = is_selection_active(&doc);
@@ -91,13 +120,22 @@ pub(super) fn try_text_pattern(
     if active {
         let editable = get_editable();
         match range_to_outcome(&doc, editable) {
-            RangeRead::Located(outcome) => return RangeRead::Located(outcome),
+            RangeRead::Located(outcome) => {
+                let out_ed = outcome.is_editable;
+                return PatternProbe {
+                    read: RangeRead::Located(outcome),
+                    range_editable: Some(out_ed),
+                };
+            }
             RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
             _ => {}
         }
     }
 
-    finish(text_only)
+    PatternProbe {
+        read: finish(text_only),
+        range_editable,
+    }
 }
 
 pub(super) fn finish(text_only: Option<String>) -> RangeRead {

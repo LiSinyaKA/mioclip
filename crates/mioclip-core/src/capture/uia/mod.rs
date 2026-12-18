@@ -22,7 +22,7 @@ pub use editability::{
     is_control_type_and_pattern_editable, is_element_editable, is_url_like_value,
 };
 use editability::{is_web_document_element, is_web_element};
-use range::{finish, range_is_readonly_at_point, try_text_pattern};
+use range::{PatternProbe, finish, range_is_readonly_at_point, try_text_pattern};
 
 /// `UIA_TextPattern2Id`.
 ///
@@ -108,6 +108,9 @@ pub struct UiaAttempt {
     /// candidate rather than returned immediately, so a properly located
     /// selection from further up the tree still wins.
     pub text_only: Option<String>,
+    /// Whether the focused element (or its non-Document/Window ancestors) was already
+    /// observed as editable during the UIA capture pass, avoiding redundant COM walks.
+    pub focused_editable: Option<bool>,
 }
 
 /// What one text range yielded.
@@ -205,27 +208,7 @@ impl UiaCapture {
         };
 
         // 1. Explicitly non-editable visual / UI chrome controls (images, buttons, scrollbars, etc.)
-        if matches!(
-            leaf_ct,
-            ControlType::Image
-                | ControlType::Button
-                | ControlType::ScrollBar
-                | ControlType::Slider
-                | ControlType::ProgressBar
-                | ControlType::Thumb
-                | ControlType::ToolBar
-                | ControlType::Menu
-                | ControlType::MenuBar
-                | ControlType::MenuItem
-                | ControlType::Tab
-                | ControlType::TabItem
-                | ControlType::CheckBox
-                | ControlType::RadioButton
-                | ControlType::StatusBar
-                | ControlType::TitleBar
-                | ControlType::Separator
-                | ControlType::Hyperlink
-        ) {
+        if is_non_editable_chrome(Some(leaf_ct)) {
             return PointEditability::ReadOnly;
         }
 
@@ -361,18 +344,148 @@ impl UiaCapture {
         false
     }
 
+    /// Hotkey-triggered UIA selection read:
+    /// 1. Probe only the focused leaf (covers keyboard-only selections quickly).
+    /// 2. If the mouse rests inside the foreground window, probe under the cursor (matching
+    ///    the mouse-drag fast path on Chromium/Electron apps without walking huge focus subtrees).
+    /// 3. Otherwise (or if still unlocated), walk ancestors of the already-fetched focused element.
+    pub fn capture_for_hotkey(&self, mouse: crate::types::Point, cursor_in_fg: bool) -> UiaAttempt {
+        let focused = self
+            .automation
+            .get_focused_element()
+            .inspect_err(|e| tracing::debug!("no focused element: {e}"))
+            .ok();
+        let focused_ct = focused.as_ref().and_then(|el| el.get_control_type().ok());
+        let allow_focused_edit = !is_non_editable_chrome(focused_ct);
+        let mut chain_editable = focused
+            .as_ref()
+            .is_some_and(|el| allow_focused_edit && is_element_editable(el));
+        let mut focused_text_only = None;
+        let mut focused_range_editable = None;
+        let mut without_pattern = 0usize;
+
+        if let Some(el) = focused.as_ref() {
+            tracing::debug!(control_type = ?focused_ct, "focused element (hotkey leaf probe)");
+            let probe = try_text_pattern(el, true, chain_editable);
+            merge_range_editable(&mut focused_range_editable, probe.range_editable);
+            match probe.read {
+                RangeRead::Located(outcome) => {
+                    return UiaAttempt {
+                        control_type: focused_ct,
+                        focused_editable: Some(outcome.is_editable),
+                        outcome: Some(*outcome),
+                        text_only: None,
+                    };
+                }
+                RangeRead::TextOnly(text) => focused_text_only = Some(text),
+                RangeRead::NoPattern => without_pattern += 1,
+                RangeRead::Nothing => {}
+            }
+        }
+
+        let mut cursor_ct = None;
+        let mut cursor_text_only = None;
+        let mut cursor_range_editable = None;
+        if cursor_in_fg {
+            let (c_ct, cursor_probe) = self.under_cursor(mouse);
+            merge_range_editable(&mut cursor_range_editable, cursor_probe.range_editable);
+            match cursor_probe.read {
+                RangeRead::Located(outcome) => {
+                    return UiaAttempt {
+                        control_type: c_ct,
+                        focused_editable: Some(outcome.is_editable),
+                        outcome: Some(*outcome),
+                        text_only: None,
+                    };
+                }
+                RangeRead::TextOnly(text) => cursor_text_only = Some(text),
+                RangeRead::NoPattern | RangeRead::Nothing => {}
+            }
+            cursor_ct = c_ct;
+        }
+
+        let has_focused = focused.is_some();
+        if let Some(el) = focused
+            && let Ok(walker) = self.automation.get_control_view_walker()
+        {
+            let mut current = el;
+            for depth in 0..MAX_ANCESTOR_WALK {
+                let Ok(parent) = walker.get_parent(&current) else {
+                    tracing::debug!(depth, "ancestor walk ran out of parents");
+                    break;
+                };
+                current = parent;
+                let ct = current.get_control_type().ok();
+                let is_doc_or_win = matches!(ct, Some(ControlType::Document | ControlType::Window));
+                if !is_doc_or_win && allow_focused_edit {
+                    chain_editable = chain_editable || is_element_editable(&current);
+                }
+                let probe = try_text_pattern(&current, false, chain_editable);
+                merge_range_editable(&mut focused_range_editable, probe.range_editable);
+                match probe.read {
+                    RangeRead::Located(outcome) => {
+                        tracing::debug!("found selection {} level(s) above focus", depth + 1);
+                        return UiaAttempt {
+                            control_type: focused_ct,
+                            focused_editable: Some(outcome.is_editable),
+                            outcome: Some(*outcome),
+                            text_only: None,
+                        };
+                    }
+                    RangeRead::TextOnly(text) if focused_text_only.is_none() => {
+                        tracing::debug!("text {} level(s) above focus, but no geometry", depth + 1);
+                        focused_text_only = Some(text);
+                    }
+                    RangeRead::NoPattern => without_pattern += 1,
+                    _ => {}
+                }
+                if is_doc_or_win {
+                    break;
+                }
+            }
+        }
+
+        if without_pattern > 0 {
+            tracing::debug!(
+                elements = without_pattern,
+                "no TextPattern on focused element or ancestors; falling back"
+            );
+        }
+
+        if focused_range_editable.is_none() {
+            focused_range_editable = cursor_range_editable;
+        }
+        let focused_editable = has_focused
+            .then(|| {
+                resolve_focused_editable(
+                    !allow_focused_edit,
+                    chain_editable,
+                    focused_range_editable,
+                )
+            })
+            .flatten();
+
+        UiaAttempt {
+            control_type: resolve_fallback_control_type(cursor_ct, focused_ct),
+            outcome: None,
+            text_only: focused_text_only.or(cursor_text_only),
+            focused_editable,
+        }
+    }
+
     /// Read the current selection, starting from whatever sits under the mouse
     /// (where the user actually interacted) and falling back to the focused element.
     ///
     /// `mouse` is where the gesture ended.
     pub fn capture(&self, mouse: crate::types::Point) -> UiaAttempt {
-        let (cursor_ct, cursor_read) = self.under_cursor(mouse);
-        match cursor_read {
+        let (cursor_ct, cursor_probe) = self.under_cursor(mouse);
+        match cursor_probe.read {
             RangeRead::Located(outcome) => {
                 return UiaAttempt {
                     control_type: cursor_ct,
                     outcome: Some(*outcome),
                     text_only: None,
+                    focused_editable: None,
                 };
             }
             RangeRead::TextOnly(text) => {
@@ -394,25 +507,49 @@ impl UiaCapture {
     }
 
     /// Walk up from the element under the cursor.
-    fn under_cursor(&self, mouse: crate::types::Point) -> (Option<ControlType>, RangeRead) {
+    fn under_cursor(&self, mouse: crate::types::Point) -> (Option<ControlType>, PatternProbe) {
         let point = uiautomation::types::Point::new(mouse.x, mouse.y);
         let Ok(element) = self.automation.element_from_point(point) else {
             tracing::debug!(x = mouse.x, y = mouse.y, "no element under the cursor");
-            return (None, RangeRead::Nothing);
+            return (
+                None,
+                PatternProbe {
+                    read: RangeRead::Nothing,
+                    range_editable: None,
+                },
+            );
         };
         let leaf_ct = element.get_control_type().ok();
         tracing::debug!(control_type = ?leaf_ct, "element under the cursor");
 
         let mut chain_editable = is_element_editable(&element);
         let mut text_only = None;
-        match try_text_pattern(&element, true, chain_editable) {
-            RangeRead::Located(outcome) => return (leaf_ct, RangeRead::Located(outcome)),
+        let mut range_editable = None;
+        let probe = try_text_pattern(&element, true, chain_editable);
+        merge_range_editable(&mut range_editable, probe.range_editable);
+        match probe.read {
+            RangeRead::Located(outcome) => {
+                let out_ed = outcome.is_editable;
+                return (
+                    leaf_ct,
+                    PatternProbe {
+                        read: RangeRead::Located(outcome),
+                        range_editable: Some(out_ed),
+                    },
+                );
+            }
             RangeRead::TextOnly(text) => text_only = Some(text),
             _ => {}
         }
 
         let Ok(walker) = self.automation.get_control_view_walker() else {
-            return (leaf_ct, finish(text_only));
+            return (
+                leaf_ct,
+                PatternProbe {
+                    read: finish(text_only),
+                    range_editable,
+                },
+            );
         };
         let mut current = element;
         for depth in 0..MAX_ANCESTOR_WALK {
@@ -425,10 +562,19 @@ impl UiaCapture {
             if !is_doc_or_win {
                 chain_editable = chain_editable || is_element_editable(&current);
             }
-            match try_text_pattern(&current, false, chain_editable) {
+            let probe = try_text_pattern(&current, false, chain_editable);
+            merge_range_editable(&mut range_editable, probe.range_editable);
+            match probe.read {
                 RangeRead::Located(outcome) => {
                     tracing::debug!("found selection {} level(s) above the cursor", depth + 1);
-                    return (leaf_ct, RangeRead::Located(outcome));
+                    let out_ed = outcome.is_editable;
+                    return (
+                        leaf_ct,
+                        PatternProbe {
+                            read: RangeRead::Located(outcome),
+                            range_editable: Some(out_ed),
+                        },
+                    );
                 }
                 RangeRead::TextOnly(text) if text_only.is_none() => text_only = Some(text),
                 _ => {}
@@ -437,7 +583,13 @@ impl UiaCapture {
                 break;
             }
         }
-        (leaf_ct, finish(text_only))
+        (
+            leaf_ct,
+            PatternProbe {
+                read: finish(text_only),
+                range_editable,
+            },
+        )
     }
 
     /// Read the current selection from the focused element, if any.
@@ -458,10 +610,15 @@ impl UiaCapture {
 
         tracing::debug!(?control_type, "focused element");
 
-        let mut chain_editable = is_element_editable(&focused);
+        let allow_focused_edit = !is_non_editable_chrome(control_type);
+        let mut chain_editable = allow_focused_edit && is_element_editable(&focused);
+        let mut range_editable = None;
         let mut without_pattern = 0usize;
-        match try_text_pattern(&focused, true, chain_editable) {
+        let probe = try_text_pattern(&focused, true, chain_editable);
+        merge_range_editable(&mut range_editable, probe.range_editable);
+        match probe.read {
             RangeRead::Located(outcome) => {
+                attempt.focused_editable = Some(outcome.is_editable);
                 attempt.outcome = Some(*outcome);
                 return attempt;
             }
@@ -471,6 +628,8 @@ impl UiaCapture {
         }
 
         let Ok(walker) = self.automation.get_control_view_walker() else {
+            attempt.focused_editable =
+                resolve_focused_editable(!allow_focused_edit, chain_editable, range_editable);
             return attempt;
         };
         let mut current = focused;
@@ -482,12 +641,15 @@ impl UiaCapture {
             current = parent;
             let ct = current.get_control_type().ok();
             let is_doc_or_win = matches!(ct, Some(ControlType::Document | ControlType::Window));
-            if !is_doc_or_win {
+            if !is_doc_or_win && allow_focused_edit {
                 chain_editable = chain_editable || is_element_editable(&current);
             }
-            match try_text_pattern(&current, false, chain_editable) {
+            let probe = try_text_pattern(&current, false, chain_editable);
+            merge_range_editable(&mut range_editable, probe.range_editable);
+            match probe.read {
                 RangeRead::Located(outcome) => {
                     tracing::debug!("found selection {} level(s) above focus", depth + 1);
+                    attempt.focused_editable = Some(outcome.is_editable);
                     attempt.outcome = Some(*outcome);
                     return attempt;
                 }
@@ -510,8 +672,60 @@ impl UiaCapture {
                  this app is opaque to UI Automation"
             );
         }
+        attempt.focused_editable =
+            resolve_focused_editable(!allow_focused_edit, chain_editable, range_editable);
         attempt
     }
+}
+
+fn merge_range_editable(slot: &mut Option<bool>, next: Option<bool>) {
+    match next {
+        Some(true) => *slot = Some(true),
+        Some(false) if slot.is_none() => *slot = Some(false),
+        _ => {}
+    }
+}
+
+fn resolve_focused_editable(
+    is_chrome: bool,
+    chain_editable: bool,
+    range_editable: Option<bool>,
+) -> Option<bool> {
+    if is_chrome {
+        Some(false)
+    } else if chain_editable || range_editable == Some(true) {
+        Some(true)
+    } else if range_editable == Some(false) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn is_non_editable_chrome(ct: Option<ControlType>) -> bool {
+    matches!(
+        ct,
+        Some(
+            ControlType::Image
+                | ControlType::Button
+                | ControlType::ScrollBar
+                | ControlType::Slider
+                | ControlType::ProgressBar
+                | ControlType::Thumb
+                | ControlType::ToolBar
+                | ControlType::Menu
+                | ControlType::MenuBar
+                | ControlType::MenuItem
+                | ControlType::Tab
+                | ControlType::TabItem
+                | ControlType::CheckBox
+                | ControlType::RadioButton
+                | ControlType::StatusBar
+                | ControlType::TitleBar
+                | ControlType::Separator
+                | ControlType::Hyperlink
+        )
+    )
 }
 
 /// An element's text pattern, whichever version it publishes.
@@ -699,5 +913,23 @@ mod tests {
             resolve_fallback_control_type(Some(ControlType::Pane), Some(ControlType::Button)),
             Some(ControlType::Button)
         );
+    }
+
+    #[test]
+    fn focused_editable_verdict_is_tristate() {
+        assert_eq!(
+            resolve_focused_editable(true, true, Some(true)),
+            Some(false)
+        );
+        assert_eq!(resolve_focused_editable(false, true, None), Some(true));
+        assert_eq!(
+            resolve_focused_editable(false, false, Some(true)),
+            Some(true)
+        );
+        assert_eq!(
+            resolve_focused_editable(false, false, Some(false)),
+            Some(false)
+        );
+        assert_eq!(resolve_focused_editable(false, false, None), None);
     }
 }
