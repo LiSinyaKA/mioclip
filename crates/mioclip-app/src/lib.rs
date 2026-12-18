@@ -128,11 +128,13 @@ pub fn ToolbarFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> impl IntoEleme
             title: "复制".to_owned(),
             icon: Some("copy".to_owned()),
             separator: false,
+            deferred_wait: false,
         },
         ActionOffer {
             title: "搜索".to_owned(),
             icon: Some("search".to_owned()),
             separator: false,
+            deferred_wait: false,
         },
     ];
     let pressed = signal(0_u64);
@@ -144,6 +146,7 @@ pub fn ToolbarFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> impl IntoEleme
             true,
             || 1,
             Some("toolbar-preview"),
+            None,
             None,
             move |_| {
                 pressed.update(|n| *n += 1);
@@ -179,6 +182,7 @@ pub fn SelectionBarOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> im
             title: "复制".to_owned(),
             icon: Some("copy".to_owned()),
             separator: false,
+            deferred_wait: false,
         }],
     });
     let ctrl = SelectionBarController::new();

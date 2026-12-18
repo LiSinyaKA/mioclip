@@ -2,7 +2,7 @@ use std::fs;
 
 use crate::settings::Settings;
 use mioclip_core::AppCaptureMode;
-use mioclip_core::manifest::RuleSupportStatus;
+use mioclip_core::manifest::{CURRENT_APP_VERSION, RuleSupportStatus, parse_and_validate_manifest};
 
 use super::*;
 
@@ -15,7 +15,7 @@ fn seed_official_manifest_parses_cleanly_with_zero_incompatibilities() {
     assert_eq!(mgr.records.len(), 1);
     assert_eq!(mgr.records[0].id, OFFICIAL_SUBSCRIPTION_ID);
     let manifest = &mgr.manifests[OFFICIAL_SUBSCRIPTION_ID];
-    assert_eq!(manifest.items.len(), 11);
+    assert_eq!(manifest.items.len(), 12);
     assert!(
         manifest
             .items
@@ -24,9 +24,24 @@ fn seed_official_manifest_parses_cleanly_with_zero_incompatibilities() {
     );
 
     let compiled = mgr.compile(&Settings::default());
-    assert_eq!(compiled.active_rule_count(), 11);
+    assert_eq!(compiled.active_rule_count(), 12);
     assert!(compiled.is_process_disabled("gameviewer.exe"));
     assert!(compiled.is_process_disabled("gameviewerserver.exe"));
+    assert_eq!(
+        compiled.resolve_process_mode("fork.exe"),
+        Some(AppCaptureMode::PureUia)
+    );
+    assert!(
+        compiled
+            .resolve_capture_profile(
+                &mioclip_core::manifest::WindowSnapshot::from_process("fork.exe"),
+                None,
+                None,
+                None,
+                None,
+            )
+            .allow_deferred
+    );
     assert_eq!(
         compiled.resolve_process_mode("excel.exe"),
         Some(AppCaptureMode::PureUia)
@@ -97,7 +112,7 @@ fn toggle_rule_and_preserve_cache_on_upgrade_required_sync_error() {
     mgr.set_rule_enabled(OFFICIAL_SUBSCRIPTION_ID, "herdr-terminal", false)
         .unwrap();
     let compiled = mgr.compile(&Settings::default());
-    assert_eq!(compiled.active_rule_count(), 10);
+    assert_eq!(compiled.active_rule_count(), 11);
     assert_eq!(
         compiled.clipboard_policy_for_process("herdr-app.exe"),
         (None, true)
@@ -119,7 +134,7 @@ fn toggle_rule_and_preserve_cache_on_upgrade_required_sync_error() {
     // Existing healthy cached rules continue working despite remote v2 error.
     assert_eq!(
         reloaded.compile(&Settings::default()).active_rule_count(),
-        10
+        11
     );
 
     let _ = fs::remove_dir_all(&dir);
@@ -141,4 +156,84 @@ fn deep_link_and_candidate_mirror_order() {
     let official_order = candidate_urls(&url, "official");
     assert_eq!(official_order[0], OFFICIAL_RULES_URL);
     assert!(official_order[1].starts_with("https://gh-proxy.com/"));
+}
+
+#[test]
+fn seed_upgrade_replaces_older_cached_official_and_blocks_remote_downgrade() {
+    let dir = std::env::temp_dir().join("mioclip-subs-seed-upgrade-test");
+    let _ = fs::remove_dir_all(&dir);
+    let cache_dir = dir.join("rules_cache");
+    fs::create_dir_all(&cache_dir).unwrap();
+
+    let older_json = r#"{
+  "schema": "mioclip.rules/v1",
+  "id": "mioclip-official",
+  "name": { "zh": "MioClip 官方规则集", "en": "MioClip Official Rules" },
+  "version": "1.2.0",
+  "rules": [
+    {
+      "id": "herdr-terminal",
+      "name": { "zh": "Herdr", "en": "Herdr" },
+      "kind": "adapter",
+      "apiVersion": 1,
+      "match": { "process": ["herdr-app.exe"] },
+      "adapter": { "allowCtrlC": false }
+    }
+  ]
+}"#;
+    fs::write(
+        cache_dir.join(format!("{OFFICIAL_SUBSCRIPTION_ID}.json")),
+        older_json,
+    )
+    .unwrap();
+    let index_json = serde_json::json!({
+        "initialized": true,
+        "subscriptions": [{
+            "id": OFFICIAL_SUBSCRIPTION_ID,
+            "url": OFFICIAL_RULES_URL,
+            "enabled": true,
+            "disabledRuleIds": ["herdr-terminal"],
+            "etag": "\"old-etag\""
+        }]
+    });
+    fs::write(
+        dir.join("rule_subscriptions.json"),
+        serde_json::to_vec_pretty(&index_json).unwrap(),
+    )
+    .unwrap();
+
+    let mut mgr = SubscriptionManager::load_in(Some(dir.clone()));
+    let manifest = &mgr.manifests[OFFICIAL_SUBSCRIPTION_ID];
+    assert_eq!(manifest.version, "1.2.1");
+    assert!(manifest.items.iter().any(|i| i.id == "fork-git-client"));
+    assert!(
+        !manifest
+            .items
+            .iter()
+            .find(|i| i.id == "herdr-terminal")
+            .unwrap()
+            .enabled
+    );
+    assert!(mgr.records[0].etag.is_none());
+
+    let older_remote = parse_and_validate_manifest(older_json, CURRENT_APP_VERSION).unwrap();
+    mgr.apply_sync_updates(vec![SyncUpdate {
+        id: OFFICIAL_SUBSCRIPTION_ID.into(),
+        outcome: Ok(FetchOutcome::Updated {
+            raw_json: older_json.into(),
+            manifest: Box::new(older_remote),
+            etag: Some("\"remote-old\"".into()),
+        }),
+    }]);
+
+    let after = SubscriptionManager::load_in(Some(dir.clone()));
+    assert_eq!(after.manifests[OFFICIAL_SUBSCRIPTION_ID].version, "1.2.1");
+    assert!(
+        after.manifests[OFFICIAL_SUBSCRIPTION_ID]
+            .items
+            .iter()
+            .any(|i| i.id == "fork-git-client")
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

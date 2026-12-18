@@ -47,6 +47,10 @@ pub trait AppBackend: Send + Sync + 'static {
     fn poll(&self) -> String;
     fn dismiss(&self);
     fn run(&self, revision: u32, index: u32) -> String;
+    fn run_async(&self, revision: u32, index: u32) -> LocalBoxFuture<'static, String> {
+        let outcome = self.run(revision, index);
+        Box::pin(async move { outcome })
+    }
     fn wait_event(&self) -> LocalBoxFuture<'static, Result<String, String>>;
     fn open_folder(&self) -> bool;
     fn running_apps(&self, all: bool) -> Vec<String>;
@@ -267,7 +271,7 @@ impl Model {
                 separator = !preview.is_empty();
                 continue;
             }
-            preview.push(offer_label(offer, separator));
+            preview.push(offer_label(offer, separator, false));
             separator = false;
         }
         let today_stats = self.stats.today_summary(stats::LocalNow::now());
@@ -483,13 +487,57 @@ impl Model {
         }
         Ok(())
     }
+
+    fn prepare_run(
+        &mut self,
+        revision: u32,
+        index: u32,
+    ) -> Option<(
+        mioclip_runtime::types::Job,
+        mioclip_ext::keycombo::Modifiers,
+        bool,
+        bool,
+    )> {
+        let fg = win::foreground_window();
+        if self.revision != revision || fg != Some(win::to_hwnd(self.source)) {
+            return None;
+        }
+        let button = self.buttons.get(index as usize)?;
+        let source_snap = win::window_snapshot(win::to_hwnd(self.source), Some(&button.process));
+        let policy = self.compiled_rules.action_policy_for_window(&source_snap);
+        let job = button.job_with_action_policy(&self.actions, &self.options, policy);
+        let ext_id = self.actions[button.action].extension_id.clone();
+        self.stats.record_extension(&ext_id, stats::LocalNow::now());
+        let stay = job.actions[job.index].action.stay_visible;
+        let needs_deferred_wait = job.deferred.is_some()
+            && !action_runner::is_direct_keystroke_builtin(
+                &job.actions[job.index].action,
+                &job.policy,
+            );
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+        }
+        if !stay {
+            self.buttons.clear();
+            self.source = 0;
+            self.shared.set_bar_hwnd(0);
+            if self.event == "hide" {
+                self.event.clear();
+            }
+        }
+        let modifiers = mioclip_exec::current_modifiers();
+        Some((job, modifiers, stay, needs_deferred_wait))
+    }
 }
 
-fn offer_label(offer: &Offer, separator: bool) -> serde_json::Value {
+fn offer_label(offer: &Offer, separator: bool, deferred_wait: bool) -> serde_json::Value {
     json!({
         "title": offer.action.title,
         "icon": offer.custom_icon.as_ref().or(offer.action.icon.as_ref()),
         "separator": separator,
+        "deferredWait": deferred_wait,
     })
 }
 
@@ -519,13 +567,21 @@ fn deliver(event: Message) {
     let mut buttons = Vec::new();
     let mut labels = Vec::new();
     let mut separator = false;
+    let deferred_policy = s.deferred.then(|| {
+        let source_snap = win::window_snapshot(win::to_hwnd(s.hwnd), Some(&s.process));
+        m.compiled_rules.action_policy_for_window(&source_snap)
+    });
     for item in catalog::match_actions(&s, &m.actions, &m.options) {
         let Some(button) = item else {
             separator = !buttons.is_empty();
             continue;
         };
         let offer = &m.actions[button.action];
-        labels.push(offer_label(offer, separator));
+        let deferred_wait = button.deferred.is_some()
+            && deferred_policy
+                .as_ref()
+                .is_some_and(|p| !action_runner::is_direct_keystroke_builtin(&offer.action, p));
+        labels.push(offer_label(offer, separator, deferred_wait));
         buttons.push(button);
         separator = false;
     }
@@ -723,36 +779,39 @@ impl AppBackend for LiveBackend {
     }
 
     fn run(&self, revision: u32, index: u32) -> String {
-        let mut m = MODEL.lock().unwrap();
-        let fg = win::foreground_window();
-        if m.revision != revision || fg != Some(win::to_hwnd(m.source)) {
-            return "ignored".into();
-        }
-        let Some(button) = m.buttons.get(index as usize) else {
+        let Some((job, modifiers, stay, _)) = MODEL.lock().unwrap().prepare_run(revision, index)
+        else {
             return "ignored".into();
         };
-        let source_snap = win::window_snapshot(win::to_hwnd(m.source), Some(&button.process));
-        let policy = m.compiled_rules.action_policy_for_window(&source_snap);
-        let job = button.job_with_action_policy(&m.actions, &m.options, policy);
-        let ext_id = m.actions[button.action].extension_id.clone();
-        m.stats.record_extension(&ext_id, stats::LocalNow::now());
-        let stay = job.actions[job.index].action.stay_visible;
-        #[cfg(windows)]
-        unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
-            let _ = AllowSetForegroundWindow(ASFW_ANY);
-        }
-        if !stay {
-            m.buttons.clear();
-            m.source = 0;
-            m.shared.set_bar_hwnd(0);
-            if m.event == "hide" {
-                m.event.clear();
-            }
-        }
-        let modifiers = mioclip_exec::current_modifiers();
         std::thread::spawn(move || action_runner::run_job(job, modifiers));
         if stay { "stay".into() } else { "done".into() }
+    }
+
+    fn run_async(&self, revision: u32, index: u32) -> LocalBoxFuture<'static, String> {
+        let prepared = MODEL.lock().unwrap().prepare_run(revision, index);
+        Box::pin(async move {
+            let Some((job, modifiers, stay, needs_deferred_wait)) = prepared else {
+                return "ignored".into();
+            };
+            if !needs_deferred_wait {
+                std::thread::spawn(move || action_runner::run_job(job, modifiers));
+                return if stay { "stay".into() } else { "done".into() };
+            }
+            let (tx, rx) = async_channel::bounded::<&'static str>(1);
+            std::thread::spawn(move || {
+                action_runner::run_job_with_ready(job, modifiers, move |ok| {
+                    let code = if !ok {
+                        "empty"
+                    } else if stay {
+                        "stay"
+                    } else {
+                        "done"
+                    };
+                    let _ = tx.send_blocking(code);
+                });
+            });
+            rx.recv().await.unwrap_or("empty").to_owned()
+        })
     }
 
     fn wait_event(&self) -> LocalBoxFuture<'static, Result<String, String>> {

@@ -12,8 +12,8 @@
   },
   "author": "MioClip Team",
   "homepage": "https://github.com/mioclip/mioclip-rules",
-  "version": "1.2.0",
-  "updatedAt": "2026-12-16T02:10:00Z",
+  "version": "1.2.1",
+  "updatedAt": "2026-12-18T14:50:00Z",
   "minAppVersion": "0.1.0",
   "ttlSec": 43200,
   "rules": [
@@ -248,6 +248,28 @@
       "adapter": {
         "cursorExempt": true,
         "stagedWriteMs": 135
+      }
+    },
+    {
+      "id": "fork-git-client",
+      "name": {
+        "zh": "Fork Git 客户端延迟取词适配",
+        "en": "Fork Git Client Deferred Capture"
+      },
+      "description": {
+        "zh": "Fork 的部分文本面板不提供 UIA 选区且采用剪贴板延迟渲染，在存在剪贴板同步工具时立即复制易卡顿 1 秒；改用无感/延迟取词以秒弹工具条，点击动作时再读取选区。",
+        "en": "Fork uses delayed clipboard rendering that can stall ~1s when clipboard-syncing tools contend for the lock; uses Pure UIA with deferred click-time capture so the bar appears instantly."
+      },
+      "kind": "adapter",
+      "apiVersion": 1,
+      "match": {
+        "process": [
+          "fork.exe"
+        ]
+      },
+      "adapter": {
+        "mode": "pure_uia",
+        "allowDeferred": true
       }
     },
     {

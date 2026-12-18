@@ -589,9 +589,14 @@ impl Engine {
                 && (!win::is_standard_non_text_cursor(trigger.down_cursor)
                     || !win::is_standard_non_text_cursor(trigger.up_cursor)));
 
+        let deferred_trigger_ok = text_cursor
+            || triggered_by_user
+            || (trigger.saw_ibeam
+                && attempt.control_type == Some(uiautomation::controls::ControlType::Text));
+
         if profile.allow_deferred
             && !allow_synthetic_keys
-            && text_cursor
+            && deferred_trigger_ok
             && !is_drag_on_scrollbar_or_control
         {
             let (is_editable, editable_ms) = resolve_editable();

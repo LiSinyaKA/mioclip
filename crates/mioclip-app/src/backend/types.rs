@@ -64,6 +64,8 @@ pub struct ActionOffer {
     pub icon: Option<String>,
     #[serde(default)]
     pub separator: bool,
+    #[serde(default)]
+    pub deferred_wait: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

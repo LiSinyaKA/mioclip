@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use mioclip_core::AppCaptureMode;
 use mioclip_core::manifest::{
     CURRENT_APP_VERSION, CompiledRules, ResolvedRuleItem, ResolvedRuleManifest, RuleSupportStatus,
-    parse_and_validate_manifest,
+    is_newer_manifest_version, parse_and_validate_manifest,
 };
 use serde_json::{Value, json};
 
@@ -96,11 +96,26 @@ impl SubscriptionManager {
             manifests: HashMap::new(),
         };
 
+        let mut upgraded_seed = false;
         for rec in &mut mgr.records {
             let cache_path = cache_dir.join(format!("{}.json", rec.id));
             match fs::read_to_string(&cache_path) {
                 Ok(raw) => match parse_and_validate_manifest(&raw, CURRENT_APP_VERSION) {
                     Ok(mut manifest) => {
+                        if rec.id == OFFICIAL_SUBSCRIPTION_ID
+                            && let Ok(seed) = parse_and_validate_manifest(
+                                SEED_OFFICIAL_MANIFEST,
+                                CURRENT_APP_VERSION,
+                            )
+                            && is_newer_manifest_version(&seed.version, &manifest.version)
+                        {
+                            manifest = seed;
+                            let _ = write_atomic(&cache_path, SEED_OFFICIAL_MANIFEST.as_bytes());
+                            rec.etag = None;
+                            rec.last_error = None;
+                            rec.last_error_code = None;
+                            upgraded_seed = true;
+                        }
                         let disabled: HashSet<&str> =
                             rec.disabled_rule_ids.iter().map(String::as_str).collect();
                         for item in &mut manifest.items {
@@ -124,6 +139,9 @@ impl SubscriptionManager {
                 }
                 Err(_) => {}
             }
+        }
+        if upgraded_seed {
+            let _ = mgr.persist_index();
         }
 
         mgr
@@ -247,6 +265,18 @@ impl SubscriptionManager {
                     mut manifest,
                     etag,
                 }) => {
+                    let keep_newer_local = update.id == OFFICIAL_SUBSCRIPTION_ID
+                        && self.manifests.get(&update.id).is_some_and(|existing| {
+                            is_newer_manifest_version(&existing.version, &manifest.version)
+                        });
+                    if keep_newer_local {
+                        let rec = &mut self.records[rec_idx];
+                        rec.last_synced_ms = Some(now);
+                        rec.last_error = None;
+                        rec.last_error_code = None;
+                        changed = true;
+                        continue;
+                    }
                     let cache_path = self.cache_path(&manifest.id);
                     if let Some(path) = cache_path {
                         let _ = write_atomic(&path, raw_json.as_bytes());

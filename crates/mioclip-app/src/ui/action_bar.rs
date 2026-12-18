@@ -3,6 +3,8 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use nsh_base::{button, theme};
+use nsh_core::canvas::LineCap;
+use nsh_core::element::{AnimatedValue, Painter, Radians};
 use nsh_core::prelude::*;
 
 use crate::backend::ActionOffer;
@@ -201,8 +203,62 @@ pub fn confirmation_pill(label: impl IntoReactive<SharedString>, anim: Option<&M
     v
 }
 
+pub fn action_spinner() -> CanvasView {
+    let angle: AnimatedValue = animated_value(0.0);
+    let alive = stored(true);
+    let owner = Owner::current();
+
+    if !reduce_motion() {
+        owner.run(|| {
+            spawn(async move {
+                while alive.try_with(|v| *v).unwrap_or(false) {
+                    angle.set(0.0);
+                    if !angle
+                        .timing(std::f32::consts::TAU, 750.0, Easing::Linear)
+                        .await
+                    {
+                        break;
+                    }
+                }
+            });
+        });
+    }
+    cleanup(move || {
+        let _ = alive.try_with(|v| *v = false);
+    });
+
+    canvas(move || {
+        let head = color(theme().primary);
+        let track = head.opacity(0.22);
+        Painter::new()
+            .line_width(2.0)
+            .line_cap(LineCap::Round)
+            .stroke_color(track)
+            .begin_path()
+            .arc(8.5, 8.5, 6.2, Radians(0.0), Radians(std::f32::consts::TAU))
+            .stroke()
+            .stroke_color(head)
+            .translate(8.5, 8.5)
+            .rotate(&angle)
+            .begin_path()
+            .arc(
+                0.0,
+                0.0,
+                6.2,
+                Radians(-std::f32::consts::FRAC_PI_2),
+                Radians(-std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * 0.32),
+            )
+            .stroke()
+    })
+    .size(px(17.0))
+}
+
+pub type PendingActionState = (Signal<Option<usize>>, Signal<Option<usize>>);
+
 pub fn action_button(
+    index: usize,
     action: ActionOffer,
+    pending_state: Option<PendingActionState>,
     show_confirm: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
 ) -> View {
@@ -210,6 +266,7 @@ pub fn action_button(
     let confirmed = signal(false);
     let pressing = stored(false);
     let confirm_token = stored(0_u64);
+    let deferred_wait = action.deferred_wait;
     let w = action_width(&action);
     let has_sep = action.separator;
     let inline_svg = valid_inline_svg(action.icon.as_deref());
@@ -218,40 +275,58 @@ pub fn action_button(
     let cap = action_caption(&action);
     let title: SharedString = t_owned(&action.title);
 
-    let inner: AnyElement = if is_vec {
-        let svg_for_branch = inline_svg.clone();
-        when(
-            move || confirmed.get(),
-            || {
-                icon(IconName::Check, 17.0, 2.5, move || {
-                    theme().primary_foreground
-                })
-            },
-        )
-        .otherwise(move || {
-            if let Some(svg_str) = &svg_for_branch {
-                svg_icon(svg_str.clone(), 17.5, move || theme().popover_foreground).into_element()
-            } else if let Some(name) = resolved_icon {
-                icon(name, 17.5, 2.0, move || theme().popover_foreground).into_element()
-            } else {
-                view().into_element()
-            }
-        })
-        .into_element()
-    } else {
-        text(cap)
-            .text_size(px(12.5))
-            .number_of_lines(1)
-            .style_with(move |s| {
-                if confirmed.get() {
-                    s.font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().primary_foreground)
+    let pending_sig = pending_state.map(|(p, _)| p);
+    let loading_sig = pending_state.map(|(_, l)| l);
+    let is_any_pending = move || pending_sig.is_some_and(|s| s.try_get().flatten().is_some());
+    let is_any_pending_untracked =
+        move || pending_sig.is_some_and(|s| untracked(|| s.try_get()).flatten().is_some());
+    let is_this_loading = move || loading_sig.is_some_and(|s| s.try_get().flatten() == Some(index));
+    let is_other_loading = move || {
+        loading_sig
+            .and_then(|s| s.try_get().flatten())
+            .is_some_and(|active| active != index)
+    };
+
+    let normal_inner = move || -> AnyElement {
+        if is_vec {
+            let svg_for_branch = inline_svg.clone();
+            when(
+                move || confirmed.get(),
+                || {
+                    icon(IconName::Check, 17.0, 2.5, move || {
+                        theme().primary_foreground
+                    })
+                },
+            )
+            .otherwise(move || {
+                if let Some(svg_str) = &svg_for_branch {
+                    svg_icon(svg_str.clone(), 17.5, move || theme().popover_foreground)
+                        .into_element()
+                } else if let Some(name) = resolved_icon {
+                    icon(name, 17.5, 2.0, move || theme().popover_foreground).into_element()
                 } else {
-                    s.text_color(move || theme().popover_foreground)
+                    view().into_element()
                 }
             })
             .into_element()
+        } else {
+            text(cap.clone())
+                .text_size(px(12.5))
+                .number_of_lines(1)
+                .style_with(move |s| {
+                    if confirmed.get() {
+                        s.font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme().primary_foreground)
+                    } else {
+                        s.text_color(move || theme().popover_foreground)
+                    }
+                })
+                .into_element()
+        }
     };
+    let inner = when(is_this_loading, action_spinner)
+        .otherwise(normal_inner)
+        .into_element();
 
     view()
         .flex_row()
@@ -280,6 +355,8 @@ pub fn action_button(
                 .hover(move |s| {
                     if confirmed.get() {
                         s.bg(move || theme().primary)
+                    } else if is_any_pending() {
+                        s
                     } else {
                         s.bg(AdaptiveColor::new(
                             rgb(0x000000).opacity(0.07),
@@ -290,6 +367,8 @@ pub fn action_button(
                 .active(move |s| {
                     if confirmed.get() {
                         s.bg(move || theme().primary)
+                    } else if is_any_pending() {
+                        s
                     } else {
                         s.bg(AdaptiveColor::new(
                             rgb(0x000000).opacity(0.13),
@@ -298,7 +377,14 @@ pub fn action_button(
                     }
                 })
                 .style_when(move || confirmed.get(), |s| s.bg(move || theme().primary))
+                .style_when(is_this_loading, |s| {
+                    s.bg(move || theme().primary.opacity(0.12))
+                })
+                .style_when(is_other_loading, |s| s.opacity(0.45))
                 .on_press_down(move || {
+                    if is_any_pending_untracked() {
+                        return;
+                    }
                     pressing.with(|p| *p = true);
                     if !reduce_motion() {
                         let spec =
@@ -320,7 +406,10 @@ pub fn action_button(
                 })
                 .on_press(move || {
                     pressing.with(|p| *p = false);
-                    if show_confirm() {
+                    if is_any_pending_untracked() {
+                        return;
+                    }
+                    if show_confirm() && !deferred_wait {
                         confirmed.set(true);
                         let tok = confirm_token.with(|t| {
                             *t += 1;
@@ -359,6 +448,7 @@ pub fn action_toolbar(
     click_feedback: impl Fn() -> u8 + 'static,
     test_id: Option<&'static str>,
     outer_motion: Option<Motion>,
+    pending_state: Option<PendingActionState>,
     on_action: impl Fn(usize) + 'static,
 ) -> View {
     let click_feedback: Rc<dyn Fn() -> u8> = Rc::new(click_feedback);
@@ -408,7 +498,9 @@ pub fn action_toolbar(
             let cb = on_action.clone();
             let acts_copy = actions_rc.clone();
             pill = pill.child(action_button(
+                index,
                 act.clone(),
+                pending_state,
                 move || cf() != 0,
                 move || {
                     if preview && cf_click() == 1 {
@@ -508,6 +600,8 @@ struct ControllerHandlers {
     enter: Rc<dyn Fn(BarPlace)>,
     exit: Rc<dyn Fn(ExitRequest)>,
     cancel: Rc<dyn Fn()>,
+    begin_pending: Rc<dyn Fn(usize)>,
+    clear_pending: Rc<dyn Fn()>,
 }
 
 #[derive(Clone)]
@@ -550,6 +644,28 @@ impl SelectionBarController {
             cancel();
         }
     }
+
+    pub fn begin_pending(&self, index: usize) {
+        let begin = self
+            .bound
+            .borrow()
+            .as_ref()
+            .map(|h| Rc::clone(&h.begin_pending));
+        if let Some(begin) = begin {
+            begin(index);
+        }
+    }
+
+    pub fn clear_pending(&self) {
+        let clear = self
+            .bound
+            .borrow()
+            .as_ref()
+            .map(|h| Rc::clone(&h.clear_pending));
+        if let Some(clear) = clear {
+            clear();
+        }
+    }
 }
 
 pub fn selection_bar_overlay(
@@ -580,8 +696,39 @@ pub fn selection_bar_overlay(
     let exiting = stored(false);
     let exit_variant = stored(None::<ExitVariant>);
     let exit_token = stored(0_u64);
+    let pending_idx = signal(None::<usize>);
+    let loading_idx = signal(None::<usize>);
+    let pending_token = stored(0_u64);
+
+    let clear_pending = move || {
+        let _ = pending_token.try_with(|t| *t += 1);
+        let _ = pending_idx.try_set(None);
+        let _ = loading_idx.try_set(None);
+    };
+
+    let begin_pending = move |idx: usize| {
+        let _ = pending_idx.try_set(Some(idx));
+        let _ = loading_idx.try_set(None);
+        let Some(tok) = pending_token.try_with(|t| {
+            *t += 1;
+            *t
+        }) else {
+            return;
+        };
+        overlay_owner.run(|| {
+            spawn(async move {
+                timer(Duration::from_millis(150)).await;
+                if pending_token.try_with(|t| *t == tok).unwrap_or(false)
+                    && untracked(|| pending_idx.try_get()).flatten() == Some(idx)
+                {
+                    let _ = loading_idx.try_set(Some(idx));
+                }
+            });
+        });
+    };
 
     let play_enter = move |place: BarPlace| {
+        clear_pending();
         let _ = confirm_label.try_set(None);
         let _ = exiting.try_with(|e| *e = false);
         let _ = exit_variant.try_with(|v| *v = None);
@@ -606,6 +753,7 @@ pub fn selection_bar_overlay(
     };
 
     let play_exit = move |req: ExitRequest| {
+        clear_pending();
         let Some(already) = exiting.try_with(|e| *e) else {
             (req.on_done)();
             return;
@@ -727,6 +875,7 @@ pub fn selection_bar_overlay(
     };
 
     let cancel_exit = move || {
+        clear_pending();
         let _ = confirm_label.try_set(None);
         let _ = exiting.try_with(|e| *e = false);
         let _ = exit_variant.try_with(|v| *v = None);
@@ -740,6 +889,8 @@ pub fn selection_bar_overlay(
         enter: Rc::new(play_enter),
         exit: Rc::new(play_exit),
         cancel: Rc::new(cancel_exit),
+        begin_pending: Rc::new(begin_pending),
+        clear_pending: Rc::new(clear_pending),
     });
 
     spawn(async move {
@@ -752,6 +903,7 @@ pub fn selection_bar_overlay(
 
     let bound_cleanup = Rc::clone(&controller.bound);
     cleanup(move || {
+        clear_pending();
         let _ = exit_token.try_with(|t| *t += 1);
         bar_motion.stop();
         let mut slot = bound_cleanup.borrow_mut();
@@ -794,6 +946,7 @@ pub fn selection_bar_overlay(
                             move || cf_inner(),
                             None,
                             Some(bar_motion),
+                            Some((pending_idx, loading_idx)),
                             move |idx| cb_inner(idx),
                         )
                         .into_element()

@@ -198,6 +198,7 @@ where
                                     move || cf,
                                     None,
                                     None,
+                                    None,
                                     move |idx| on_act(idx),
                                 ))
                                 .into_element()
@@ -390,6 +391,7 @@ fn preview_actions_from(snap: &AppSnapshot) -> Vec<ActionOffer> {
             title: t_owned(&entry.name).to_string(),
             icon,
             separator,
+            deferred_wait: false,
         });
         separator = false;
     }

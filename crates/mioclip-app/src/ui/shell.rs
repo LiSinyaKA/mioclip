@@ -660,6 +660,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                         let close_act = close_fn.clone();
                         let stop_act = stop_guard.clone();
                         let ref_in = ref_act.clone();
+                        let owner_act = owner;
 
                         let opened = owner.run(|| {
                             open_window(
@@ -686,46 +687,134 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                         let stop_in = stop_act.clone();
                                         let ref_inner = ref_in.clone();
                                         let ctrl_done_in = ctrl_done.clone();
+                                        let owner_click = owner_act;
                                         selection_bar_overlay(
                                             bar_state,
                                             ctrl_content.clone(),
                                             move || snapshot.get().click_feedback,
                                             move |idx| {
                                                 let cur = bar_state.get_untracked();
-                                                let outcome = b_click_in.run(cur.rev, idx as u32);
-                                                if untracked(|| main_open.try_get())
-                                                    .unwrap_or(false)
-                                                {
-                                                    ref_inner();
-                                                } else if let Some(n) =
-                                                    untracked(|| stats_tick.try_get())
-                                                {
-                                                    let _ = stats_tick.try_set(n + 1);
-                                                }
-                                                if outcome == "done" {
-                                                    if snapshot.get_untracked().click_feedback == 1
+                                                let is_deferred_wait = cur
+                                                    .labels
+                                                    .get(idx)
+                                                    .is_some_and(|a| a.deferred_wait);
+                                                if !is_deferred_wait {
+                                                    let outcome =
+                                                        b_click_in.run(cur.rev, idx as u32);
+                                                    if untracked(|| main_open.try_get())
+                                                        .unwrap_or(false)
                                                     {
-                                                        let _ = pending_action_exit_rev
-                                                            .try_with(|r| *r = Some(cur.rev));
-                                                        stop_in();
-                                                        let confirm_txt =
-                                                            confirm_label_for(cur.labels.get(idx));
-                                                        let close_done = close_in.clone();
-                                                        ctrl_done_in.play_exit(ExitRequest {
-                                                            delay_ms: None,
-                                                            variant: ExitVariant::Confirm,
-                                                            place: cur.place,
-                                                            confirm_text: Some(confirm_txt),
-                                                            on_done: Box::new(move || close_done()),
-                                                        });
+                                                        ref_inner();
+                                                    } else if let Some(n) =
+                                                        untracked(|| stats_tick.try_get())
+                                                    {
+                                                        let _ = stats_tick.try_set(n + 1);
+                                                    }
+                                                    if outcome == "done" {
+                                                        if snapshot.get_untracked().click_feedback
+                                                            == 1
+                                                        {
+                                                            let _ = pending_action_exit_rev
+                                                                .try_with(|r| *r = Some(cur.rev));
+                                                            stop_in();
+                                                            let confirm_txt = confirm_label_for(
+                                                                cur.labels.get(idx),
+                                                            );
+                                                            let close_done = close_in.clone();
+                                                            ctrl_done_in.play_exit(ExitRequest {
+                                                                delay_ms: None,
+                                                                variant: ExitVariant::Confirm,
+                                                                place: cur.place,
+                                                                confirm_text: Some(confirm_txt),
+                                                                on_done: Box::new(move || {
+                                                                    close_done();
+                                                                }),
+                                                            });
+                                                        } else {
+                                                            close_in();
+                                                        }
+                                                    } else if outcome == "stay" {
+                                                        ref_inner();
                                                     } else {
                                                         close_in();
                                                     }
-                                                } else if outcome == "stay" {
-                                                    ref_inner();
-                                                } else {
-                                                    close_in();
+                                                    return;
                                                 }
+
+                                                ctrl_done_in.begin_pending(idx);
+                                                let _ = pending_action_exit_rev
+                                                    .try_with(|r| *r = Some(cur.rev));
+                                                stop_in();
+
+                                                let b_async = b_click_in.clone();
+                                                let ctrl_async = ctrl_done_in.clone();
+                                                let close_async = close_in.clone();
+                                                let ref_async = ref_inner.clone();
+                                                owner_click.run(|| {
+                                                    spawn(async move {
+                                                        let outcome = b_async
+                                                            .run_async(cur.rev, idx as u32)
+                                                            .await;
+                                                        if untracked(|| main_open.try_get())
+                                                            .unwrap_or(false)
+                                                        {
+                                                            ref_async();
+                                                        } else if let Some(n) =
+                                                            untracked(|| stats_tick.try_get())
+                                                        {
+                                                            let _ = stats_tick.try_set(n + 1);
+                                                        }
+                                                        let still_active =
+                                                            untracked(|| bar_open.try_get())
+                                                                .unwrap_or(false)
+                                                                && untracked(|| {
+                                                                    bar_state.try_get()
+                                                                })
+                                                                .is_some_and(|s| s.rev == cur.rev);
+                                                        if !still_active {
+                                                            return;
+                                                        }
+                                                        ctrl_async.clear_pending();
+                                                        if outcome == "done" {
+                                                            if snapshot
+                                                                .get_untracked()
+                                                                .click_feedback
+                                                                == 1
+                                                            {
+                                                                let confirm_txt = confirm_label_for(
+                                                                    cur.labels.get(idx),
+                                                                );
+                                                                let close_done =
+                                                                    close_async.clone();
+                                                                ctrl_async.play_exit(ExitRequest {
+                                                                    delay_ms: None,
+                                                                    variant: ExitVariant::Confirm,
+                                                                    place: cur.place,
+                                                                    confirm_text: Some(confirm_txt),
+                                                                    on_done: Box::new(move || {
+                                                                        close_done();
+                                                                    }),
+                                                                });
+                                                            } else {
+                                                                close_async();
+                                                            }
+                                                        } else if outcome == "stay" {
+                                                            let _ = pending_action_exit_rev
+                                                                .try_with(|r| *r = None);
+                                                            ref_async();
+                                                        } else {
+                                                            ctrl_async.play_exit(ExitRequest {
+                                                                delay_ms: None,
+                                                                variant: ExitVariant::Dismiss,
+                                                                place: cur.place,
+                                                                confirm_text: None,
+                                                                on_done: Box::new(move || {
+                                                                    close_async();
+                                                                }),
+                                                            });
+                                                        }
+                                                    });
+                                                });
                                             },
                                         )
                                     }),
