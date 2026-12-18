@@ -555,6 +555,10 @@ impl UpdaterController {
             download: true,
         };
         let _ = self.error.try_set(SharedString::default());
+        let _ = self.progress.try_set(UpdateProgress {
+            received: 0,
+            total: update.size,
+        });
         let _ = self.phase.try_set(UpdatePhase::Downloading);
 
         let Some(priority) = self.priority_fn.try_with(|f| f()) else {
@@ -577,7 +581,10 @@ impl UpdaterController {
 
         for (i, (name, url)) in feeds.into_iter().enumerate() {
             let _ = self.source.try_set(SharedString::from(name));
-            let _ = self.progress.try_set(UpdateProgress::default());
+            let _ = self.progress.try_set(UpdateProgress {
+                received: 0,
+                total: update.size,
+            });
             let mut active_update = update.clone();
             let bound_matches = self
                 .rt
@@ -592,6 +599,10 @@ impl UpdaterController {
                             break;
                         }
                         active_update = candidate;
+                        let _ = self.progress.try_set(UpdateProgress {
+                            received: 0,
+                            total: active_update.size,
+                        });
                     }
                     Ok(_) => {
                         let _ = self.rt.try_with(|r| r.bound_source = None);
@@ -618,8 +629,12 @@ impl UpdaterController {
             let _ = self.rt.try_with(|r| r.bound_source = None);
             let progress_sig = self.progress;
             let abort_progress = Arc::clone(&abort);
-            let on_progress: Rc<dyn Fn(UpdateProgress)> = Rc::new(move |p| {
+            let known_total = active_update.size;
+            let on_progress: Rc<dyn Fn(UpdateProgress)> = Rc::new(move |mut p| {
                 if !abort_progress.load(Ordering::Acquire) {
+                    if p.total.is_none() {
+                        p.total = known_total;
+                    }
                     let _ = progress_sig.try_set(p);
                 }
             });
@@ -659,6 +674,7 @@ impl UpdaterController {
             })
             .unwrap_or(true);
         if !disposed {
+            let _ = self.progress.try_set(UpdateProgress::default());
             let _ = self.phase.try_set(UpdatePhase::Available);
         }
     }
@@ -1060,5 +1076,56 @@ mod tests {
         let updated_meta =
             std::fs::read_to_string(old_root.join("nsh/assets/nsh-updater.json")).unwrap();
         assert!(updated_meta.contains(r#""version":"0.1.4""#));
+    }
+
+    #[test]
+    fn download_starts_at_zero_with_known_total_and_resets_after_cancel() {
+        let mut expected = release("0.2.0");
+        expected.size = Some(10_000_000);
+        let expected_ret = expected.clone();
+        let ctrl_slot: Rc<RefCell<Option<UpdaterController>>> = Rc::new(RefCell::new(None));
+        let ctrl_ref = ctrl_slot.clone();
+        let checked_progress = Rc::new(Cell::new(false));
+        let checked_ref = checked_progress.clone();
+        let driver: Arc<dyn UpdateDriver> = Arc::new(TestMockDriver {
+            on_check: Rc::new(move |_| Ok(Some(expected_ret.clone()))),
+            on_download: Rc::new(move |progress| {
+                let ctrl = ctrl_ref
+                    .borrow()
+                    .expect("controller stored before download");
+                assert_eq!(
+                    ctrl.progress.get_untracked(),
+                    UpdateProgress {
+                        received: 0,
+                        total: Some(10_000_000),
+                    }
+                );
+                progress(UpdateProgress {
+                    received: 32_768,
+                    total: None,
+                });
+                assert_eq!(
+                    ctrl.progress.get_untracked(),
+                    UpdateProgress {
+                        received: 32_768,
+                        total: Some(10_000_000),
+                    }
+                );
+                checked_ref.set(true);
+                Err("cancelled".into())
+            }),
+            on_install: Rc::new(|| Ok(())),
+        });
+        run_with_engine(move || {
+            let u = UpdaterController::new(driver, || 0, || UpdatePriority::Official);
+            *ctrl_slot.borrow_mut() = Some(u);
+            spawn(async move {
+                u.check(false).await;
+                u.download().await;
+                assert!(checked_progress.get());
+                assert_eq!(u.phase.get_untracked(), UpdatePhase::Available);
+                assert_eq!(u.progress.get_untracked(), UpdateProgress::default());
+            });
+        });
     }
 }

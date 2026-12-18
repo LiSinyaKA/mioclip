@@ -170,12 +170,13 @@ pub fn update_card(
                                     .value(move || {
                                         let prog = ctrl.progress.get();
                                         let total_bytes = prog.total.unwrap_or(0);
-                                        (prog.received * 100)
-                                            .checked_div(total_bytes)
-                                            .map_or(0.0, |p| p.min(100) as f32)
-                                    })
-                                    .indeterminate(move || {
-                                        ctrl.progress.get().total.unwrap_or(0) == 0
+                                        if total_bytes > 0 {
+                                            ((prog.received as f64 / total_bytes as f64) * 100.0)
+                                                .clamp(0.0, 100.0)
+                                                as f32
+                                        } else {
+                                            0.0
+                                        }
                                     })
                                     .accessibility_label(Some(SharedString::from(tr(
                                         "更新下载进度",
@@ -184,14 +185,8 @@ pub fn update_card(
                                     .track_style(|s| {
                                         s.h_2().rounded_full().bg(move || theme().muted)
                                     })
-                                    .indicator_style(move |s| {
-                                        let s =
-                                            s.h_full().rounded_full().bg(move || theme().primary);
-                                        if ctrl.progress.get().total.unwrap_or(0) == 0 {
-                                            s.w(relative(0.25))
-                                        } else {
-                                            s
-                                        }
+                                    .indicator_style(|s| {
+                                        s.h_full().rounded_full().bg(move || theme().primary)
                                     }),
                             )
                             .child(
@@ -208,8 +203,10 @@ pub fn update_card(
                                             mb(total_bytes),
                                             percent
                                         )
-                                    } else {
+                                    } else if prog.received > 0 {
                                         mb(prog.received)
+                                    } else {
+                                        tr("正在连接…", "Connecting…").to_string()
                                     })
                                 })
                                 .text_size(px(12.0))
