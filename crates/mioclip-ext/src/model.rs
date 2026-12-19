@@ -156,7 +156,61 @@ pub struct Action {
     pub after: Option<Step>,
     pub stay_visible: bool,
     pub restore_pasteboard: bool,
+    pub from_option: Option<String>,
+    pub icon_field: Option<String>,
+    pub title_field: Option<String>,
     pub kind: ActionKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InsertTokenDef {
+    pub token: String,
+    pub label: String,
+    pub hint: Option<String>,
+    pub group: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ListFieldKind {
+    String {
+        multiline: bool,
+        tokens: Vec<InsertTokenDef>,
+    },
+    Number {
+        integer: bool,
+        min: Option<f64>,
+        max: Option<f64>,
+        step: Option<f64>,
+        unit: Option<String>,
+    },
+    Range {
+        integer: bool,
+        min: f64,
+        max: f64,
+        step: Option<f64>,
+        unit: Option<String>,
+    },
+    Boolean,
+    Multiple {
+        values: Vec<String>,
+        labels: Vec<String>,
+    },
+    Path {
+        filters: Vec<String>,
+    },
+    Icon {
+        fallback_field: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListFieldDef {
+    pub identifier: String,
+    pub label: Option<String>,
+    pub placeholder: Option<String>,
+    pub default_value: Option<String>,
+    pub required: bool,
+    pub kind: ListFieldKind,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -167,10 +221,25 @@ pub struct PathDetect {
     pub candidates: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum OptionType {
     String {
         multiline: bool,
+        tokens: Vec<InsertTokenDef>,
+    },
+    Number {
+        integer: bool,
+        min: Option<f64>,
+        max: Option<f64>,
+        step: Option<f64>,
+        unit: Option<String>,
+    },
+    Range {
+        integer: bool,
+        min: f64,
+        max: f64,
+        step: Option<f64>,
+        unit: Option<String>,
     },
     Path {
         detect: PathDetect,
@@ -180,6 +249,10 @@ pub enum OptionType {
     Multiple {
         values: Vec<String>,
         labels: Vec<String>,
+    },
+    List {
+        fields: Vec<ListFieldDef>,
+        item_label: Option<String>,
     },
     /// Persisted in the Windows credential manager, never in the config file.
     Secret,
@@ -391,6 +464,21 @@ fn build_action(value: &Value, warnings: &mut Vec<String>) -> Option<Action> {
             .get("restore pasteboard")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        from_option: value
+            .get("from option")
+            .and_then(as_string)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty()),
+        icon_field: value
+            .get("icon field")
+            .and_then(as_string)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty()),
+        title_field: value
+            .get("title field")
+            .and_then(as_string)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty()),
         kind,
     })
 }
@@ -550,9 +638,62 @@ fn build_options(root: &Value, warnings: &mut Vec<String>) -> Vec<OptionDef> {
 
             let kind = match type_name.to_ascii_lowercase().as_str() {
                 "boolean" => OptionType::Boolean,
+                "number" | "float" | "integer" | "int" => OptionType::Number {
+                    integer: matches!(type_name.to_ascii_lowercase().as_str(), "integer" | "int"),
+                    min: item.get("min").and_then(Value::as_f64),
+                    max: item.get("max").and_then(Value::as_f64),
+                    step: item
+                        .get("step")
+                        .and_then(Value::as_f64)
+                        .filter(|s| *s > 0.0),
+                    unit: localized(item.get("unit")),
+                },
+                "range" | "slider" => {
+                    let min = item
+                        .get("min")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.0);
+                    let raw_max = item
+                        .get("max")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(100.0);
+                    let max = if raw_max < min {
+                        warnings.push(format!(
+                            "option {identifier:?} has max ({raw_max}) < min ({min}); clamped to min"
+                        ));
+                        min
+                    } else {
+                        raw_max
+                    };
+                    let step = item
+                        .get("step")
+                        .and_then(Value::as_f64)
+                        .filter(|s| s.is_finite() && *s > 0.0);
+                    let integer = item
+                        .get("integer")
+                        .and_then(Value::as_bool)
+                        .unwrap_or_else(|| {
+                            min.fract() == 0.0
+                                && max.fract() == 0.0
+                                && step.is_none_or(|s| s.fract() == 0.0)
+                        });
+                    OptionType::Range {
+                        integer,
+                        min,
+                        max,
+                        step,
+                        unit: localized(item.get("unit")),
+                    }
+                }
                 "multiple" => OptionType::Multiple {
                     values: string_list(item.get("values")),
                     labels: string_list(item.get("value labels")),
+                },
+                "list" => OptionType::List {
+                    fields: build_list_fields(&identifier, item.get("fields"), warnings),
+                    item_label: localized(item.get("item label")),
                 },
                 // `password` is in PopClip's type definitions but not its config
                 // reference; treated as a secret, which is the safe reading.
@@ -563,6 +704,7 @@ fn build_options(root: &Value, warnings: &mut Vec<String>) -> Vec<OptionDef> {
                         .get("multiline")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
+                    tokens: parse_insert_tokens(item.get("tokens")),
                 },
                 "path" | "file" => {
                     let detect = item
@@ -584,7 +726,10 @@ fn build_options(root: &Value, warnings: &mut Vec<String>) -> Vec<OptionDef> {
                     warnings.push(format!(
                         "option {identifier:?} has unknown type {other:?}; treated as text"
                     ));
-                    OptionType::String { multiline: false }
+                    OptionType::String {
+                        multiline: false,
+                        tokens: Vec::new(),
+                    }
                 }
             };
 
@@ -594,6 +739,9 @@ fn build_options(root: &Value, warnings: &mut Vec<String>) -> Vec<OptionDef> {
                 // from the start rather than converted at every use.
                 Some(Value::Bool(b)) => Some(if *b { "1" } else { "0" }.to_string()),
                 Some(Value::Number(n)) => Some(n.to_string()),
+                Some(arr @ Value::Array(_)) if matches!(kind, OptionType::List { .. }) => {
+                    serde_json::to_string(arr).ok()
+                }
                 _ => None,
             };
 
@@ -611,6 +759,171 @@ fn build_options(root: &Value, warnings: &mut Vec<String>) -> Vec<OptionDef> {
                     OptionType::Secret => None,
                     _ => default_value,
                 },
+                kind,
+            })
+        })
+        .collect()
+}
+
+fn parse_insert_tokens(value: Option<&Value>) -> Vec<InsertTokenDef> {
+    let Some(Value::Array(items)) = value else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Value::String(s) => {
+                let tok = s.trim();
+                (!tok.is_empty()).then(|| InsertTokenDef {
+                    token: tok.to_owned(),
+                    label: tok.to_owned(),
+                    hint: None,
+                    group: None,
+                })
+            }
+            Value::Object(map) => {
+                let token = map
+                    .get("token")
+                    .and_then(as_string)
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())?;
+                let label = localized(map.get("label"))
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| token.clone());
+                let hint = localized(map.get("hint")).filter(|s| !s.trim().is_empty());
+                let group = localized(map.get("group")).filter(|s| !s.trim().is_empty());
+                Some(InsertTokenDef {
+                    token,
+                    label,
+                    hint,
+                    group,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn build_list_fields(
+    option_id: &str,
+    fields_val: Option<&Value>,
+    warnings: &mut Vec<String>,
+) -> Vec<ListFieldDef> {
+    let Some(Value::Array(items)) = fields_val else {
+        warnings.push(format!(
+            "list option {option_id:?} has no `fields` array; treated as empty"
+        ));
+        return Vec::new();
+    };
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            let Some(identifier) = item.get("identifier").and_then(as_string) else {
+                warnings.push(format!(
+                    "list option {option_id:?} field {} has no identifier; skipped",
+                    i + 1
+                ));
+                return None;
+            };
+            let type_name = item
+                .get("type")
+                .and_then(as_string)
+                .unwrap_or_else(|| "string".into());
+            let kind = match type_name.to_ascii_lowercase().as_str() {
+                "boolean" => ListFieldKind::Boolean,
+                "number" | "float" | "integer" | "int" => ListFieldKind::Number {
+                    integer: matches!(type_name.to_ascii_lowercase().as_str(), "integer" | "int"),
+                    min: item.get("min").and_then(Value::as_f64),
+                    max: item.get("max").and_then(Value::as_f64),
+                    step: item.get("step").and_then(Value::as_f64).filter(|s| *s > 0.0),
+                    unit: localized(item.get("unit")),
+                },
+                "range" | "slider" => {
+                    let min = item
+                        .get("min")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.0);
+                    let raw_max = item
+                        .get("max")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(100.0);
+                    let max = if raw_max < min {
+                        warnings.push(format!(
+                            "list option {option_id:?} field {identifier:?} has max ({raw_max}) < min ({min}); clamped to min"
+                        ));
+                        min
+                    } else {
+                        raw_max
+                    };
+                    let step = item
+                        .get("step")
+                        .and_then(Value::as_f64)
+                        .filter(|s| s.is_finite() && *s > 0.0);
+                    let integer = item
+                        .get("integer")
+                        .and_then(Value::as_bool)
+                        .unwrap_or_else(|| {
+                            min.fract() == 0.0
+                                && max.fract() == 0.0
+                                && step.is_none_or(|s| s.fract() == 0.0)
+                        });
+                    ListFieldKind::Range {
+                        integer,
+                        min,
+                        max,
+                        step,
+                        unit: localized(item.get("unit")),
+                    }
+                }
+                "multiple" => ListFieldKind::Multiple {
+                    values: string_list(item.get("values")),
+                    labels: string_list(item.get("value labels")),
+                },
+                "path" | "file" => ListFieldKind::Path {
+                    filters: string_list(item.get("filters")),
+                },
+                "icon" => ListFieldKind::Icon {
+                    fallback_field: item
+                        .get("fallback field")
+                        .and_then(as_string)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty()),
+                },
+                "string" => ListFieldKind::String {
+                    multiline: item
+                        .get("multiline")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    tokens: parse_insert_tokens(item.get("tokens")),
+                },
+                other => {
+                    warnings.push(format!(
+                        "list option {option_id:?} field {identifier:?} has unknown type {other:?}; treated as string"
+                    ));
+                    ListFieldKind::String {
+                        multiline: false,
+                        tokens: Vec::new(),
+                    }
+                }
+            };
+            let default_value = match item.get("default value") {
+                Some(Value::String(s)) => Some(s.clone()),
+                Some(Value::Bool(b)) => Some(if *b { "1" } else { "0" }.to_string()),
+                Some(Value::Number(n)) => Some(n.to_string()),
+                _ => None,
+            };
+            Some(ListFieldDef {
+                identifier,
+                label: localized(item.get("label")),
+                placeholder: localized(item.get("placeholder")),
+                default_value,
+                required: item
+                    .get("required")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 kind,
             })
         })
@@ -1038,5 +1351,219 @@ mod tests {
             built_copy.extension.actions[0].requirements.specs()[0].requirement,
             Requirement::Text
         );
+    }
+
+    #[test]
+    fn list_option_and_from_option_action_parse_cleanly() {
+        let built = build(json!({
+            "name": "Snippets",
+            "options": [{
+                "identifier": "snippets",
+                "type": "list",
+                "item label": { "en": "Snippet", "zh-CN": "片段" },
+                "fields": [
+                    { "identifier": "icon", "type": "icon", "fallback field": "content" },
+                    { "identifier": "content", "type": "string", "multiline": true, "required": true }
+                ],
+                "default value": [{ "icon": "clock", "content": "{{time}}" }]
+            }],
+            "actions": [{
+                "from option": "snippets",
+                "icon field": "icon",
+                "title field": "content",
+                "requirements": ["paste"],
+                "after": "paste-result",
+                "javascript": "return mioclip.item.content;"
+            }]
+        }));
+        assert!(built.warnings.is_empty());
+        assert_eq!(
+            built.extension.actions[0].from_option.as_deref(),
+            Some("snippets")
+        );
+        assert_eq!(
+            built.extension.actions[0].icon_field.as_deref(),
+            Some("icon")
+        );
+        assert_eq!(
+            built.extension.actions[0].title_field.as_deref(),
+            Some("content")
+        );
+        assert!(matches!(
+            &built.extension.options[0].kind,
+            OptionType::List { fields, .. } if fields.len() == 2
+        ));
+    }
+
+    #[test]
+    fn number_and_integer_options_parse_with_bounds() {
+        let built = build(json!({
+            "name": "Numeric",
+            "options": [
+                { "identifier": "port", "type": "integer", "min": 1, "max": 65535, "step": 1, "default value": 3000 },
+                { "identifier": "scale", "type": "number", "min": 0.5, "max": 3.0, "step": 0.25, "default value": 1.25 }
+            ],
+            "actions": [{ "title": "Go", "javascript": "return mioclip.options.port;" }]
+        }));
+        assert!(built.warnings.is_empty());
+        assert_eq!(
+            built.extension.options[0].kind,
+            OptionType::Number {
+                integer: true,
+                min: Some(1.0),
+                max: Some(65535.0),
+                step: Some(1.0),
+                unit: None,
+            }
+        );
+        assert_eq!(
+            built.extension.options[1].kind,
+            OptionType::Number {
+                integer: false,
+                min: Some(0.5),
+                max: Some(3.0),
+                step: Some(0.25),
+                unit: None,
+            }
+        );
+        assert_eq!(
+            built.extension.options[0].default_value.as_deref(),
+            Some("3000")
+        );
+        assert_eq!(
+            built.extension.options[1].default_value.as_deref(),
+            Some("1.25")
+        );
+    }
+
+    #[test]
+    fn range_and_slider_options_parse_with_unit_and_list_fields() {
+        let built = build(json!({
+            "name": "Sliders",
+            "options": [
+                { "identifier": "delay", "type": "range", "min": 100, "max": 2000, "step": 50, "unit": "ms", "default value": 500 },
+                { "identifier": "opacity", "type": "slider", "min": 0, "max": 1, "step": 0.05, "default value": 0.75 },
+                { "identifier": "whole_step", "type": "range", "min": 0, "max": 10, "integer": false },
+                {
+                    "identifier": "presets",
+                    "type": "list",
+                    "fields": [
+                        { "identifier": "delay", "type": "range", "min": 0, "max": 1000, "step": 50, "unit": "ms" },
+                        { "identifier": "retries", "type": "integer", "min": 0, "max": 10, "unit": "次" }
+                    ]
+                }
+            ],
+            "actions": [{ "title": "Go", "javascript": "return mioclip.options.delay;" }]
+        }));
+        assert!(built.warnings.is_empty());
+        assert_eq!(
+            built.extension.options[0].kind,
+            OptionType::Range {
+                integer: true,
+                min: 100.0,
+                max: 2000.0,
+                step: Some(50.0),
+                unit: Some("ms".into()),
+            }
+        );
+        assert_eq!(
+            built.extension.options[1].kind,
+            OptionType::Range {
+                integer: false,
+                min: 0.0,
+                max: 1.0,
+                step: Some(0.05),
+                unit: None,
+            }
+        );
+        assert_eq!(
+            built.extension.options[2].kind,
+            OptionType::Range {
+                integer: false,
+                min: 0.0,
+                max: 10.0,
+                step: None,
+                unit: None,
+            }
+        );
+        let OptionType::List { fields, .. } = &built.extension.options[3].kind else {
+            panic!("expected list option");
+        };
+        assert_eq!(
+            fields[0].kind,
+            ListFieldKind::Range {
+                integer: true,
+                min: 0.0,
+                max: 1000.0,
+                step: Some(50.0),
+                unit: Some("ms".into()),
+            }
+        );
+        assert_eq!(
+            fields[1].kind,
+            ListFieldKind::Number {
+                integer: true,
+                min: Some(0.0),
+                max: Some(10.0),
+                step: None,
+                unit: Some("次".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn string_tokens_parse_for_top_level_and_list_fields() {
+        let built = build(json!({
+            "name": "Tokens",
+            "options": [
+                {
+                    "identifier": "prompt",
+                    "type": "string",
+                    "multiline": true,
+                    "tokens": [
+                        "{{text}}",
+                        {
+                            "token": "{{date}}",
+                            "label": { "en": "Date", "zh": "当前日期" },
+                            "hint": "2026-12-19",
+                            "group": { "en": "Time", "zh": "时间" }
+                        }
+                    ]
+                },
+                {
+                    "identifier": "snippets",
+                    "type": "list",
+                    "fields": [{
+                        "identifier": "content",
+                        "type": "string",
+                        "multiline": true,
+                        "tokens": [
+                            { "token": "{{clipboard:trim}}", "label": "剪贴板（去首尾空白）" }
+                        ]
+                    }]
+                }
+            ],
+            "actions": [{ "title": "Go", "javascript": "return mioclip.options.prompt;" }]
+        }));
+        assert!(built.warnings.is_empty());
+        let OptionType::String { tokens, .. } = &built.extension.options[0].kind else {
+            panic!("expected string option");
+        };
+        assert_eq!(tokens.len(), 2);
+        assert_eq!(tokens[0].token, "{{text}}");
+        assert_eq!(tokens[0].label, "{{text}}");
+        assert_eq!(tokens[1].token, "{{date}}");
+        assert_eq!(tokens[1].hint.as_deref(), Some("2026-12-19"));
+        assert!(tokens[1].group.is_some());
+
+        let OptionType::List { fields, .. } = &built.extension.options[1].kind else {
+            panic!("expected list option");
+        };
+        let ListFieldKind::String { tokens, .. } = &fields[0].kind else {
+            panic!("expected string sub-field");
+        };
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].token, "{{clipboard:trim}}");
+        assert_eq!(tokens[0].label, "剪贴板（去首尾空白）");
     }
 }

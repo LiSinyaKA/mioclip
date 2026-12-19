@@ -844,11 +844,12 @@ pub(super) fn run_outcome(
             .set("__mioclip_native_log", log_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
-        // 10. Construct options object (convert declared booleans; keep strings as strings)
+        // 10. Construct options object (convert declared booleans/numbers; keep other values as strings)
         let options_obj = rquickjs::Object::new(ctx.clone())
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
         for (k, v) in inv.options {
             let is_bool_opt = inv.boolean_options.is_none_or(|set| set.contains(k));
+            let is_num_opt = inv.number_options.is_some_and(|set| set.contains(k));
             if is_bool_opt && (v == "1" || v.eq_ignore_ascii_case("true")) {
                 options_obj
                     .set(k.as_str(), true)
@@ -856,6 +857,13 @@ pub(super) fn run_outcome(
             } else if is_bool_opt && (v == "0" || v.eq_ignore_ascii_case("false")) {
                 options_obj
                     .set(k.as_str(), false)
+                    .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+            } else if is_num_opt
+                && let Ok(num) = v.trim().parse::<f64>()
+                && num.is_finite()
+            {
+                options_obj
+                    .set(k.as_str(), num)
                     .map_err(|e| ExecError::JavaScript(e.to_string()))?;
             } else {
                 options_obj
@@ -873,6 +881,10 @@ pub(super) fn run_outcome(
         let identifier_json =
             serde_json::to_string(identifier.unwrap_or_default()).unwrap_or_else(|_| "\"\"".into());
         let process_json = serde_json::to_string(inv.process).unwrap_or_else(|_| "\"\"".into());
+        let item_json = inv
+            .item
+            .and_then(|v| serde_json::to_string(v).ok())
+            .unwrap_or_else(|| "null".into());
 
         let bootstrap_code = format!(
             r#"
@@ -938,6 +950,7 @@ globalThis.mioclip = {{
         fullText: {full_text_json}
     }},
     options: __mioclip_options_obj,
+    item: {item_json},
     actionIdentifier: {identifier_json},
     process: {process_json},
     copyText: function(text) {{
@@ -1214,6 +1227,8 @@ mod tests {
             matched,
             options,
             boolean_options: None,
+            number_options: None,
+            item: None,
             modifiers: Modifiers::default(),
             can_paste: true,
             process: "test.exe",
@@ -1556,5 +1571,126 @@ mod tests {
         );
         let res = run(&code, None, None, &inv).unwrap();
         assert_eq!(res, Some("你好 Sotto".into()));
+    }
+
+    #[test]
+    fn javascript_receives_mioclip_item_and_escapes_single_pass_templates() {
+        let options = HashMap::new();
+        let item = serde_json::json!({
+            "icon": "",
+            "content": "time={{time}}, raw=\\{{time}}, esc=\\\\{{time}}, keep={{unknown}}, text={{text}}"
+        });
+        let inv = Invocation {
+            item: Some(&item),
+            ..test_inv("{{time}}", "{{time}}", &options)
+        };
+        let code = ScriptSource::Inline(
+            r#"
+            const vars = {
+                time: () => "12:34:56",
+                text: () => mioclip.input.text,
+            };
+            const tpl = String(mioclip.item.content || "");
+            const out = tpl.replace(/(\\*)(\{\{([a-zA-Z0-9_]+)(?::([^}]*))?\}\})/g, (m, slashes, token, name, arg) => {
+                if (slashes.length % 2 === 1) {
+                    return slashes.slice(0, -1) + token;
+                }
+                const prefix = slashes.slice(0, slashes.length / 2);
+                const fn = Object.prototype.hasOwnProperty.call(vars, name) ? vars[name] : null;
+                if (!fn) {
+                    return prefix + token;
+                }
+                return prefix + String(fn(arg));
+            });
+            return out;
+            "#
+            .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(
+            res,
+            Some(
+                "time=12:34:56, raw={{time}}, esc=\\12:34:56, keep={{unknown}}, text={{time}}"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn javascript_number_options_coerce_to_js_numbers() {
+        let options = HashMap::from([
+            ("port".into(), "8080".into()),
+            ("text".into(), "8080".into()),
+        ]);
+        let num_opts = std::collections::HashSet::from(["port".into()]);
+        let inv = Invocation {
+            number_options: Some(&num_opts),
+            ..test_inv("sample", "sample", &options)
+        };
+        let code = ScriptSource::Inline(
+            "return (typeof mioclip.options.port) + ':' + (mioclip.options.port + 1) + '|' + (typeof mioclip.options.text);"
+                .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap();
+        assert_eq!(res, Some("number:8081|string".into()));
+    }
+
+    #[test]
+    fn snippets_extension_real_script_expands_tokens_and_escapes_cleanly() {
+        let cfg_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../mioclip-extensions/extensions/Snippets.mioclipext/Config.yaml");
+        if !cfg_path.exists() {
+            return;
+        }
+        let raw = std::fs::read_to_string(&cfg_path).expect("read Snippets Config.yaml");
+        let js_section = raw
+            .split_once("javascript: |")
+            .expect("Snippets Config.yaml must contain javascript: |")
+            .1;
+        let js_lines: Vec<&str> = js_section
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.strip_prefix("      "))
+            .collect();
+        let script = ScriptSource::Inline(js_lines.join("\n"));
+
+        let item = serde_json::json!({
+            "content": "[{{date}} {{time:HH:mm}} {{week}}] {{text:trim}} | {{date:+1d}} | {{date:-1d}} | {{uuid:short}} | {{rand:6}} | \\{{time}} | \\\\{{time}} | \\\\\\{{time}} | {{unknown}}"
+        });
+        let options = HashMap::new();
+        let inv = Invocation {
+            item: Some(&item),
+            ..test_inv("  {{time}}  ", "  {{time}}  ", &options)
+        };
+        let out = run(&script, None, None, &inv)
+            .expect("Snippets script should execute")
+            .expect("Snippets script should return text");
+
+        let parts: Vec<&str> = out.split(" | ").collect();
+        assert_eq!(parts.len(), 9, "unexpected output: {out}");
+        assert!(
+            parts[0].contains("] {{time}}"),
+            "text:trim should not re-interpolate {{{{time}}}}: {out}"
+        );
+        assert!(parts[0].contains(" W"), "expected ISO week Wxx: {out}");
+        assert_eq!(parts[1].len(), 10, "expected YYYY-MM-DD for +1d: {out}");
+        assert_eq!(parts[2].len(), 10, "expected YYYY-MM-DD for -1d: {out}");
+        assert_ne!(parts[1], parts[2], "+1d and -1d must differ: {out}");
+        assert_eq!(parts[3].len(), 8, "expected 8-char short uuid: {out}");
+        assert!(
+            parts[4].len() == 6 && parts[4].chars().all(|c| c.is_ascii_digit()),
+            "expected 6 random digits: {out}"
+        );
+        assert_eq!(parts[5], "{{time}}", "1 backslash escapes token");
+        assert!(
+            parts[6].starts_with('\\') && parts[6] != "\\{{time}}",
+            "2 backslashes emit literal backslash + expanded token: {}",
+            parts[6]
+        );
+        assert_eq!(
+            parts[7], "\\{{time}}",
+            "3 backslashes emit 1 literal backslash + literal token"
+        );
+        assert_eq!(parts[8], "{{unknown}}", "unknown token stays verbatim");
     }
 }

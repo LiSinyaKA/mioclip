@@ -83,6 +83,8 @@ fn exec_action(
         matched: text,
         options: &opts,
         boolean_options: Some(&bundle.boolean_options),
+        number_options: None,
+        item: None,
         modifiers: Modifiers::default(),
         // Keep `can_paste: false` so `paste-result` writes to clipboard cleanly without sending Ctrl+V.
         can_paste: false,

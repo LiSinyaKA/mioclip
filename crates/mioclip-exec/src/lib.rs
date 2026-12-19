@@ -52,6 +52,11 @@ pub struct Invocation<'a> {
     /// When `Some`, only these identifiers coerce `"0"` / `"1"` to JS booleans;
     /// numeric string/multiple options stay strings.
     pub boolean_options: Option<&'a HashSet<String>>,
+    /// Option identifiers whose declared config type is `number` / `integer`.
+    /// When `Some`, finite numeric strings are coerced to JS numbers.
+    pub number_options: Option<&'a HashSet<String>>,
+    /// List item object injected for actions expanded via `from option` (`mioclip.item`).
+    pub item: Option<&'a serde_json::Value>,
     /// Modifier keys held when the button was clicked.
     pub modifiers: Modifiers,
     /// Whether the source app can accept a paste. Governs whether
@@ -273,6 +278,9 @@ mod tests {
             after: None,
             stay_visible: false,
             restore_pasteboard: false,
+            from_option: None,
+            icon_field: None,
+            title_field: None,
             base: None,
         };
         let inv = Invocation {
@@ -280,6 +288,8 @@ mod tests {
             matched: "文本",
             options: &options,
             boolean_options: None,
+            number_options: None,
+            item: None,
             modifiers: Modifiers::default(),
             can_paste: false,
             process: "notepad.exe",

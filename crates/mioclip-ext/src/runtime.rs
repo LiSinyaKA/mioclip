@@ -15,7 +15,7 @@ use crate::model::{Action, ActionKind, Extension, ScriptSource, Step};
 use crate::url::UrlFlags;
 
 /// An action ready for the matching stage and for execution.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CompiledAction {
     pub title: String,
     /// Passed to scripts so one script can serve several buttons.
@@ -29,6 +29,9 @@ pub struct CompiledAction {
     pub after: Option<Step>,
     pub stay_visible: bool,
     pub restore_pasteboard: bool,
+    pub from_option: Option<String>,
+    pub icon_field: Option<String>,
+    pub title_field: Option<String>,
     /// The package directory the action's config came from. Script *file*
     /// references resolve against it at run time; `None` for built-ins, whose
     /// scripts are mioclip's own.
@@ -47,13 +50,16 @@ impl CompiledAction {
             after: None,
             stay_visible: false,
             restore_pasteboard: false,
+            from_option: None,
+            icon_field: None,
+            title_field: None,
             base: None,
         }
     }
 }
 
 /// Executable action kinds currently supported by the runtime.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum CompiledKind {
     Url {
         template: String,
@@ -202,6 +208,9 @@ fn compile_action_in(
             after: action.after,
             stay_visible: action.stay_visible,
             restore_pasteboard: action.restore_pasteboard,
+            from_option: action.from_option.clone(),
+            icon_field: action.icon_field.clone(),
+            title_field: action.title_field.clone(),
             base: base.map(std::path::Path::to_path_buf),
         },
         warnings,

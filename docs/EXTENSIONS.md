@@ -144,7 +144,8 @@ MioClip 内置极速轻量 QuickJS 引擎，亚毫秒级冷启动，支持现代
 | :--- | :--- | :--- |
 | `mioclip.input.text` | `string` | 当前选中文本（经过正则收窄后的文本） |
 | `mioclip.input.fullText` | `string` | 原始未收窄的完整选中文本 |
-| `mioclip.options.<id>` | `string \| boolean` | 获取用户在设置界面配置的对应选项值 |
+| `mioclip.options.<id>` | `string \| boolean \| number` | 获取用户在设置界面配置的对应选项值（`list` 为 JSON 数组字符串） |
+| `mioclip.item` | `object \| null` | 通过 `from option` 展开的动态列表动作点击时注入当前条目对象（字段已按 schema 归一化为原生类型） |
 | `mioclip.readClipboard()` | `function(): string` | 读取系统剪贴板当前纯文本内容 |
 | `mioclip.copy(text)` | `function(text: string)` | 将文本写入系统剪贴板 |
 | `mioclip.paste(text?)` | `function(text?: string)` | 写入剪贴板并模拟粘贴快捷键输出到焦点光标处 |
@@ -163,7 +164,7 @@ MioClip 内置极速轻量 QuickJS 引擎，亚毫秒级冷启动，支持现代
 ```javascript
 const res = mioclip.run("git", ["status", "--short"], { showWindow: false });
 // res 对象结构: { stdout: string, stderr: string, code: number }
-// options 可选: { showWindow?: boolean, hideWindow?: boolean }（Windows 默认隐藏控制台窗口）
+// options 可选: { showWindow?: boolean, hideWindow?: boolean, stdin?: string }（支持 UTF-8 stdin 管道；Windows 默认隐藏控制台窗口）
 if (res.code === 0) {
   return res.stdout.trim() || "Worktree clean";
 }
@@ -174,7 +175,7 @@ if (res.code === 0) {
 ```javascript
 const res = mioclip.spawn(mioclip.options.exe_path, ["--action", "selection-text", mioclip.input.text]);
 // res 对象结构: { ok: boolean, pid: number, error: string }
-// options 可选: { showWindow?: boolean, hideWindow?: boolean }（默认对启动脚本/CLI 隐藏控制台黑框）
+// options 可选: { showWindow?: boolean, hideWindow?: boolean, stdin?: string }（支持 UTF-8 stdin 管道；默认对启动脚本/CLI 隐藏控制台黑框）
 if (!res.ok) {
   mioclip.showFailure(`启动失败: ${res.error}`);
 }
@@ -219,12 +220,15 @@ if (response.ok) {
 
 | 类型声明 (`type`) | UI 渲染样式 | 说明 |
 | :--- | :--- | :--- |
-| `string` | 单行输入框 | 用于配置普通文本（如端口号、用户名、域名） |
-| `text` | 多行文本框 | 用于配置较长的文本模板或多行规则 |
+| `string` | 单行输入框（可选「`+ 插入变量`」弹出菜单） | 用于配置普通文本（如端口号、用户名、域名）；支持可选 `tokens` 声明可插入变量（支持分组、中文/英文标签与示例提示），点击直接插入当前光标位置 |
+| `text` | 多行文本框（`string` + `multiline: true`） | 用于配置较长的文本模板或多行规则，同样支持 `tokens` 变量插入菜单 |
+| `number` / `integer` | 步进数值框（`− \| 输入框 \| +`） | 用于整数或小数配置；支持可选 `min`、`max`、`step`、`unit` 校验与单位显示，JS 中以原生 `number` 传入 |
+| `range`（别名 `slider`） | Apple 风格滑动条 + 可编辑数值框 | 用于有界数值区间调节；左侧滑动条与右侧紧凑数字输入框（带可选 `unit` 后缀）双向联动，支持拖拽、键盘方向键微调及直接键入（失焦/回车自动按 `[min, max]` 校正）；支持 `min`、`max`、`step`、`integer` 与 `unit`（如 `ms`、`%`、`px`），JS 中以原生 `number` 传入 |
 | `secret` | 密码掩码输入框 (`•••••`) | **用于 API Key、Token 等敏感凭据**。前端自动掩码渲染，日志自动脱敏防泄露 |
 | `multiple` | 下拉选择单选框 | 提供枚举选择列表，需配合 `values` 与 `value labels` |
 | `boolean` | 开关切换器 (Toggle) | 布尔值开关，值为 `true` 或 `false` |
 | `path` / `file` | 路径输入框 + 原生浏览按钮 | 用于配置可执行文件或文件路径；支持 `%ENV%` 环境变量展开、可选 `filters`（默认不限制后缀，且弹窗始终可选 `All Files (*.*)`），以及声明式 `detect` 自动检测 |
+| `list` | Schema 驱动列表编辑器 | 允许用户增删改、开关（内置每条 `enabled` 开关，禁用条目不展开）和调整顺序的动态对象列表（持久化为 JSON 数组）；通过 `fields` 自由组合 `string`（`multiline`）、`number`/`integer`、`range`/`slider`、`multiple`、`boolean`、`path` 与 `icon`（支持 `fallback field` 缺省摘要兜底）子字段，可配合动作的 `from option` 在工具条上展开为多个按钮并注入 `mioclip.item` |
 
 ### 5.2 配置项定义语法示例
 ```yaml
@@ -258,7 +262,32 @@ options:
     label: 自动复制翻译结果
     type: boolean
     default value: true
+
+  - identifier: snippets
+    label: 常用片段
+    type: list
+    item label: 片段
+    fields:
+      - identifier: icon
+        label: 外观
+        type: icon
+        fallback field: content   # 图标留空时自动取 content 的前几个字
+      - identifier: content
+        label: 内容
+        type: string
+        multiline: true
+        required: true
+        tokens:                     # 可选：在字段右上角渲染「+ 插入变量」Apple 风格弹出菜单
+          - token: "{{date}}"
+            label: 当前日期
+            hint: "YYYY-MM-DD"
+            group: 日期与时间
+    default value:
+      - icon: clock
+        content: "{{datetime}}"
 ```
+
+动作也可通过 `from option: snippets`（以及可选的 `icon field`、`title field`）将该列表展开为工具条上的多个独立按钮，并在 JavaScript 中通过 `mioclip.item` 读取被点击条目。
 
 ---
 

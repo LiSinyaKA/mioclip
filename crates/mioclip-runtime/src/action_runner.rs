@@ -101,6 +101,8 @@ where
             matched: "",
             options: effective_options,
             boolean_options: Some(&offer.boolean_options),
+            number_options: Some(&offer.number_options),
+            item: offer.item.as_deref(),
             modifiers,
             can_paste: job.can_paste,
             process: &job.process,
@@ -185,6 +187,8 @@ where
         matched: &matched,
         options: effective_options,
         boolean_options: Some(&offer.boolean_options),
+        number_options: Some(&offer.number_options),
+        item: offer.item.as_deref(),
         modifiers,
         can_paste: job.can_paste,
         // The process the selection came from, for scripts that branch on the
@@ -237,6 +241,9 @@ mod tests {
             after,
             stay_visible: false,
             restore_pasteboard: false,
+            from_option: None,
+            icon_field: None,
+            title_field: None,
             base: None,
         }
     }

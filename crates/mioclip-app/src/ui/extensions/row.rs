@@ -339,6 +339,7 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
                 ext_panel.clone(),
                 backend_opt.clone(),
                 inst_opt.clone(),
+                ctx.picker_state,
                 ctx.expanded_id,
                 ctx.drafts,
                 ctx.option_error,

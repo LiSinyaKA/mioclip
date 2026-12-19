@@ -7,9 +7,13 @@ use crate::{
     types::*,
 };
 use mioclip_core::Selection;
+use mioclip_ext::list_item::{
+    list_item_is_enabled, list_item_satisfies_required, resolve_list_item_display,
+};
+use mioclip_ext::model::ListFieldKind;
 use mioclip_ext::registry::{self, ExtensionEntry};
 use mioclip_ext::requirement::Context;
-use mioclip_ext::{CompiledAction, Extension, compile_extension_in};
+use mioclip_ext::{CompiledAction, Extension, OptionType, compile_extension_in};
 /// Everything the bar can offer, assembled from the built-ins plus whatever
 /// is installed, in the user's saved order.
 ///
@@ -102,6 +106,22 @@ fn resolve_boolean_options(extension: &Extension) -> Arc<HashSet<String>> {
     Arc::new(set)
 }
 
+fn resolve_number_options(extension: &Extension) -> Arc<HashSet<String>> {
+    let mut set: HashSet<String> = extension
+        .options
+        .iter()
+        .filter(|def| {
+            matches!(
+                def.kind,
+                OptionType::Number { .. } | OptionType::Range { .. }
+            )
+        })
+        .map(|def| def.identifier.clone())
+        .collect();
+    set.shrink_to_fit();
+    Arc::new(set)
+}
+
 /// Compile the enabled entries, in order, into the bar's action list.
 pub fn compose(
     entries: &[ExtensionEntry],
@@ -119,6 +139,8 @@ pub fn compose(
                 custom_icon: None,
                 options: Arc::default(),
                 boolean_options: Arc::default(),
+                number_options: Arc::default(),
+                item: None,
             });
             continue;
         }
@@ -132,6 +154,7 @@ pub fn compose(
         let custom_icon = custom_icons.get(&id).cloned();
         let ext_options = resolve_extension_options(extension, stored_options.get(&id));
         let bool_options = resolve_boolean_options(extension);
+        let num_options = resolve_number_options(extension);
         // Built-ins have no package directory; `script file` references in
         // them would be a mioclip bug, not a user's package.
         let base = (!is_builtin(entry)).then_some(entry.path.as_path());
@@ -141,21 +164,146 @@ pub fn compose(
                     tracing::warn!("{}: {warning}", entry.name);
                 }
                 let builtin = is_builtin(entry);
-                actions.extend(compiled.actions.into_iter().map(|action| Offer {
-                    extension_id: id.clone(),
-                    action,
-                    builtin,
-                    is_separator: false,
-                    custom_icon: custom_icon.clone(),
-                    options: Arc::clone(&ext_options),
-                    boolean_options: Arc::clone(&bool_options),
-                }));
+                let ext_fallback_icon = custom_icon.as_deref().or(extension.icon.as_deref());
+                for action in compiled.actions {
+                    if action.from_option.is_some() {
+                        actions.extend(expand_from_option(
+                            action,
+                            extension,
+                            &id,
+                            &ext_options,
+                            &bool_options,
+                            &num_options,
+                            ext_fallback_icon,
+                            builtin,
+                        ));
+                    } else {
+                        actions.push(Offer {
+                            extension_id: id.clone(),
+                            action,
+                            builtin,
+                            is_separator: false,
+                            custom_icon: custom_icon.clone(),
+                            options: Arc::clone(&ext_options),
+                            boolean_options: Arc::clone(&bool_options),
+                            number_options: Arc::clone(&num_options),
+                            item: None,
+                        });
+                    }
+                }
             }
             Err(e) => tracing::warn!("{}: {e}", entry.name),
         }
     }
     actions.shrink_to_fit();
     actions
+}
+
+fn normalize_item_for_js(
+    fields: &[mioclip_ext::model::ListFieldDef],
+    item: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    use serde_json::Value;
+    item.insert("enabled".to_owned(), Value::Bool(true));
+    for f in fields {
+        let Some(val) = item.get_mut(&f.identifier) else {
+            continue;
+        };
+        match f.kind {
+            ListFieldKind::Boolean => {
+                if let Some(s) = val.as_str() {
+                    let b = s.trim() == "1" || s.trim().eq_ignore_ascii_case("true");
+                    *val = Value::Bool(b);
+                }
+            }
+            ListFieldKind::Number { integer, .. } | ListFieldKind::Range { integer, .. } => {
+                if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty())
+                    && let Ok(n) = s.parse::<f64>()
+                    && n.is_finite()
+                {
+                    if integer && n.fract() == 0.0 && n >= i64::MIN as f64 && n <= i64::MAX as f64 {
+                        *val = Value::Number((n as i64).into());
+                    } else if let Some(num) = serde_json::Number::from_f64(n) {
+                        *val = Value::Number(num);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_from_option(
+    compiled_action: CompiledAction,
+    ext: &Extension,
+    ext_id: &str,
+    ext_options: &Arc<HashMap<String, String>>,
+    bool_options: &Arc<HashSet<String>>,
+    num_options: &Arc<HashSet<String>>,
+    extension_fallback_icon: Option<&str>,
+    builtin: bool,
+) -> Vec<Offer> {
+    let Some(opt_id) = compiled_action.from_option.clone() else {
+        return Vec::new();
+    };
+    let Some(opt_def) = ext.options.iter().find(|o| o.identifier == opt_id) else {
+        tracing::warn!(extension = %ext_id, option = %opt_id, "from option references unknown option");
+        return Vec::new();
+    };
+    let OptionType::List { fields, .. } = &opt_def.kind else {
+        tracing::warn!(extension = %ext_id, option = %opt_id, "from option must reference a list option");
+        return Vec::new();
+    };
+    let raw_json = ext_options.get(&opt_id).map(String::as_str).unwrap_or("[]");
+    let items: Vec<serde_json::Map<String, serde_json::Value>> =
+        match serde_json::from_str(raw_json) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(
+                    extension = %ext_id,
+                    option = %opt_id,
+                    error = %e,
+                    "invalid list option JSON"
+                );
+                return Vec::new();
+            }
+        };
+
+    let fallback_icon = extension_fallback_icon.or(compiled_action.icon.as_deref());
+    let mut out = Vec::new();
+    for (idx, mut item_map) in items.into_iter().enumerate() {
+        if !list_item_is_enabled(&item_map) || !list_item_satisfies_required(fields, &item_map) {
+            continue;
+        }
+        let (resolved_icon, resolved_title) = resolve_list_item_display(
+            fields,
+            &item_map,
+            fallback_icon,
+            out.len(),
+            compiled_action.icon_field.as_deref(),
+            compiled_action.title_field.as_deref(),
+        );
+        let mut cloned = compiled_action.clone();
+        cloned.title = resolved_title;
+        cloned.icon = resolved_icon;
+        if cloned.identifier.is_none() {
+            cloned.identifier = Some(format!("{opt_id}:{idx}"));
+        }
+        normalize_item_for_js(fields, &mut item_map);
+        out.push(Offer {
+            extension_id: ext_id.to_owned(),
+            action: cloned,
+            builtin,
+            is_separator: false,
+            custom_icon: None,
+            options: Arc::clone(ext_options),
+            boolean_options: Arc::clone(bool_options),
+            number_options: Arc::clone(num_options),
+            item: Some(Arc::new(serde_json::Value::Object(item_map))),
+        });
+    }
+    out
 }
 
 /// The built-in actions, one entry each — the way PopClip ships Copy, Paste
@@ -405,6 +553,23 @@ pub fn option_value(
             .or_else(|| values.first().cloned())
             .unwrap_or_default(),
         OptionType::Boolean => def.default_value.clone().unwrap_or_else(|| "0".to_string()),
+        OptionType::List { .. } => def
+            .default_value
+            .clone()
+            .unwrap_or_else(|| "[]".to_string()),
+        OptionType::Range { min, integer, .. } => def.default_value.clone().unwrap_or_else(|| {
+            if *integer {
+                format!("{}", min.round() as i64)
+            } else {
+                let s = format!("{min:.6}");
+                let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+                if trimmed == "-0" || trimmed.is_empty() {
+                    "0".to_owned()
+                } else {
+                    trimmed.to_owned()
+                }
+            }
+        }),
         _ => def.default_value.clone().unwrap_or_default(),
     }
 }
@@ -486,5 +651,95 @@ mod tests {
             r"C:\STranslate\STranslate.exe"
         );
         assert_eq!(offers[1].options["action"], "translate_force");
+    }
+
+    #[test]
+    fn compose_expands_from_option_list_items_and_filters_empty_required() {
+        let val = serde_json::json!({
+            "name": "Snippets",
+            "identifier": "ext.snippets",
+            "icon": "fileText",
+            "options": [{
+                "identifier": "snippets",
+                "type": "list",
+                "fields": [
+                    { "identifier": "icon", "type": "icon", "fallback field": "content" },
+                    { "identifier": "content", "type": "string", "multiline": true, "required": true }
+                ],
+                "default value": [
+                    { "icon": "clock", "content": "{{datetime}}" },
+                    { "icon": "", "content": "  " },
+                    { "icon": "", "content": "收到，谢谢！\n下一行" }
+                ]
+            }],
+            "actions": [{
+                "from option": "snippets",
+                "requirements": ["paste"],
+                "after": "paste-result",
+                "javascript": "return mioclip.item.content;"
+            }]
+        });
+        let built = Extension::from_value(&val).unwrap();
+        let entry = ExtensionEntry {
+            path: PathBuf::from("Snippets.mioclipext"),
+            identifier: Some("ext.snippets".into()),
+            state: ExtensionState::Enabled,
+            warnings: Vec::new(),
+            error: None,
+            name: built.extension.name.clone(),
+            action_count: built.extension.actions.len(),
+            extension: Some(built.extension),
+        };
+        let offers = compose(&[entry], &HashMap::new(), &HashMap::new());
+        assert_eq!(offers.len(), 2);
+        assert_eq!(offers[0].action.icon.as_deref(), Some("clock"));
+        assert_eq!(offers[0].action.title, "{{datetime}}");
+        assert_eq!(offers[1].action.icon.as_deref(), Some("text:收到，谢"));
+        assert_eq!(offers[1].action.title, "收到，谢谢！");
+        assert_eq!(
+            offers[1].item.as_ref().unwrap()["content"],
+            "收到，谢谢！\n下一行"
+        );
+    }
+
+    #[test]
+    fn compose_skips_disabled_list_items_and_normalizes_typed_fields() {
+        let val = serde_json::json!({
+            "name": "TypedList",
+            "identifier": "ext.typed",
+            "options": [{
+                "identifier": "items",
+                "type": "list",
+                "fields": [
+                    { "identifier": "port", "type": "integer" },
+                    { "identifier": "active", "type": "boolean" }
+                ],
+                "default value": [
+                    { "enabled": false, "port": "3000", "active": "1" },
+                    { "enabled": true, "port": "8080", "active": "1" }
+                ]
+            }],
+            "actions": [{
+                "from option": "items",
+                "javascript": "return mioclip.item.port;"
+            }]
+        });
+        let built = Extension::from_value(&val).unwrap();
+        let entry = ExtensionEntry {
+            path: PathBuf::from("TypedList.mioclipext"),
+            identifier: Some("ext.typed".into()),
+            state: ExtensionState::Enabled,
+            warnings: Vec::new(),
+            error: None,
+            name: built.extension.name.clone(),
+            action_count: built.extension.actions.len(),
+            extension: Some(built.extension),
+        };
+        let offers = compose(&[entry], &HashMap::new(), &HashMap::new());
+        assert_eq!(offers.len(), 1);
+        let item = offers[0].item.as_ref().unwrap();
+        assert_eq!(item["port"], 8080);
+        assert_eq!(item["active"], true);
+        assert_eq!(item["enabled"], true);
     }
 }

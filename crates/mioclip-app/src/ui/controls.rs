@@ -3,13 +3,749 @@
 use std::rc::Rc;
 
 use nsh_base::{
-    ButtonElement, SelectEntry, SelectItem, TooltipElement, button, dialog, select, switch, theme,
-    tooltip,
+    ButtonElement, PopoverEvent, SelectEntry, SelectItem, SliderValue, TooltipElement, button,
+    dialog, number_input, popover, select, slider, switch, theme, tooltip,
 };
 use nsh_core::prelude::*;
 
+use crate::backend::TokenChoice;
+use crate::i18n::{t_owned, tr};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::surface::{is_win_acrylic, text_primary};
+use crate::ui::surface::{is_win_acrylic, text_muted, text_primary};
+
+/// Convert a UTF-16 code-unit offset into a valid UTF-8 byte index in `s`,
+/// clamping cleanly to `s.len()` and never splitting a Unicode scalar value.
+fn utf16_to_byte_index(s: &str, utf16_offset: u32) -> usize {
+    let target = utf16_offset as usize;
+    let mut u16_pos = 0usize;
+    for (byte_idx, ch) in s.char_indices() {
+        let ch_u16 = ch.len_utf16();
+        if u16_pos + ch_u16 > target {
+            return byte_idx;
+        }
+        u16_pos += ch_u16;
+        if u16_pos == target {
+            return byte_idx + ch.len_utf8();
+        }
+    }
+    s.len()
+}
+
+/// Splice `token` into `current` at the UTF-16 caret/selection range (or append
+/// when `selection` is `None`). Returns `(updated_text, new_caret_utf16)`.
+pub fn insert_token_at_utf16(
+    current: &str,
+    token: &str,
+    selection: Option<(u32, u32)>,
+) -> (String, u32) {
+    let (start_byte, end_byte) = match selection {
+        Some((a, b)) => {
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            (
+                utf16_to_byte_index(current, lo),
+                utf16_to_byte_index(current, hi),
+            )
+        }
+        None => (current.len(), current.len()),
+    };
+    let mut out = String::with_capacity(current.len() + token.len());
+    out.push_str(&current[..start_byte]);
+    out.push_str(token);
+    out.push_str(&current[end_byte..]);
+    let caret_u16 = out[..start_byte + token.len()].encode_utf16().count() as u32;
+    (out, caret_u16)
+}
+
+pub fn apple_token_picker(
+    tokens: Vec<TokenChoice>,
+    on_insert: impl Fn(&str) + 'static,
+    test_id: Option<String>,
+) -> impl IntoElement {
+    let open = signal(false);
+    let pop_placement = signal(Placement::Bottom);
+    let max_list_h = signal(280.0_f32);
+    let on_insert: Rc<dyn Fn(&str)> = Rc::new(on_insert);
+
+    let mut trigger_btn = button()
+        .h(px(24.0))
+        .px(px(8.0))
+        .rounded(px(6.0))
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .border_1()
+        .border_color(AdaptiveColor::new(
+            rgb(0x000000).opacity(0.09),
+            rgb(0xFFFFFF).opacity(0.13),
+        ))
+        .bg(AdaptiveColor::new(
+            rgb(0x000000).opacity(0.04),
+            rgb(0xFFFFFF).opacity(0.08),
+        ))
+        .hover(|s| {
+            s.bg(AdaptiveColor::new(
+                rgb(0x000000).opacity(0.08),
+                rgb(0xFFFFFF).opacity(0.14),
+            ))
+        })
+        .active(|s| s.opacity(0.72))
+        .focus_visible(|s| s.border_color(move || theme().primary))
+        .accessibility_label(move || Some(SharedString::from(tr("插入变量", "Insert variable"))))
+        .child(icon(IconName::Plus, 11.0, 2.2, || {
+            AdaptiveColor::rgb(0x007AFF, 0x64B5FF)
+        }))
+        .child(
+            text(move || SharedString::from(tr("插入变量", "Insert variable")))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1)
+                .text_color(text_primary),
+        )
+        .child(icon(IconName::ChevronDown, 10.5, 2.0, || {
+            AdaptiveColor::rgb(0x6E6E73, 0xB8B8BE)
+        }));
+
+    if let Some(id) = test_id {
+        trigger_btn = trigger_btn.test_id(&id);
+    }
+
+    // Group tokens preserving declaration order.
+    let mut groups: Vec<(Option<String>, Vec<TokenChoice>)> = Vec::new();
+    for tok in tokens {
+        let g = tok
+            .group
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if let Some((_, list)) = groups.iter_mut().find(|(name, _)| *name == g) {
+            list.push(tok);
+        } else {
+            groups.push((g, vec![tok]));
+        }
+    }
+
+    let mut content = view().gap(px(1.0));
+    for (g_idx, (group_name, items)) in groups.into_iter().enumerate() {
+        if g_idx > 0 {
+            content = content.child(view().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(
+                AdaptiveColor::new(rgb(0x000000).opacity(0.07), rgb(0xFFFFFF).opacity(0.10)),
+            ));
+        }
+        if let Some(name) = group_name {
+            content = content.child(
+                view().px(px(8.0)).pt(px(4.0)).pb(px(2.0)).child(
+                    text(t_owned(&name))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(text_muted),
+                ),
+            );
+        }
+        for tok in items {
+            let tok_val = tok.token.clone();
+            let on_ins = on_insert.clone();
+            let mut label_col = view().flex_1().min_w(px(0.0)).gap(px(1.0)).child(
+                text(t_owned(&tok.label))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .number_of_lines(1)
+                    .text_color(text_primary),
+            );
+            if let Some(hint) = tok.hint.as_deref().filter(|s| !s.trim().is_empty()) {
+                label_col = label_col.child(
+                    text(hint.to_owned())
+                        .text_size(px(10.5))
+                        .number_of_lines(1)
+                        .text_color(text_muted),
+                );
+            }
+            content = content.child(
+                button()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(7.0))
+                    .hover(|s| {
+                        s.bg(AdaptiveColor::new(
+                            rgb(0x000000).opacity(0.06),
+                            rgb(0xFFFFFF).opacity(0.12),
+                        ))
+                    })
+                    .active(|s| s.opacity(0.75))
+                    .on_press(move || {
+                        open.set(false);
+                        on_ins(&tok_val);
+                    })
+                    .child(label_col)
+                    .child(
+                        view()
+                            .flex_shrink_0()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(5.0))
+                            .bg(AdaptiveColor::new(
+                                rgb(0x000000).opacity(0.055),
+                                rgb(0xFFFFFF).opacity(0.10),
+                            ))
+                            .child(
+                                text(tok.token)
+                                    .text_size(px(10.5))
+                                    .font_family("monospace")
+                                    .number_of_lines(1)
+                                    .text_color(AdaptiveColor::rgb(0x3A3A3C, 0xE5E5EA)),
+                            ),
+                    ),
+            );
+        }
+    }
+
+    popover()
+        .open(move || Some(open.get()))
+        .on_open_change(move |ev: &PopoverEvent| {
+            if let PopoverEvent::OpenChange(next, _) = ev {
+                if *next {
+                    pop_placement.set(Placement::Bottom);
+                    max_list_h.set(280.0);
+                }
+                open.set(*next);
+            }
+        })
+        .on_position(move |ev: &PopoverEvent| {
+            if let PopoverEvent::Position(placed, bounds, _avail) = ev {
+                let win_h = untracked(|| window().height.0);
+                if *placed == Placement::Bottom {
+                    let room_below = (win_h - bounds.origin.y.0 - 16.0).max(0.0);
+                    let room_above = (bounds.origin.y.0 - 34.0 - 16.0).max(0.0);
+                    if room_below < 260.0 && room_above > room_below {
+                        pop_placement.set(Placement::Top);
+                        let h = (room_above - 12.0).clamp(140.0, 290.0);
+                        if (h - max_list_h.get_untracked()).abs() > 1.0 {
+                            max_list_h.set(h);
+                        }
+                    } else {
+                        let h = (room_below - 12.0).clamp(120.0, 290.0);
+                        if (h - max_list_h.get_untracked()).abs() > 1.0 {
+                            max_list_h.set(h);
+                        }
+                    }
+                } else {
+                    let room_above = (bounds.bottom().0 - 16.0).max(0.0);
+                    let h = (room_above - 12.0).clamp(120.0, 290.0);
+                    if (h - max_list_h.get_untracked()).abs() > 1.0 {
+                        max_list_h.set(h);
+                    }
+                }
+            }
+        })
+        .placement(move || pop_placement.get())
+        .align(Align::End)
+        .offset(px(5.0))
+        .margin(px(12.0))
+        .popup_style(move |s| {
+            s.w(px(304.0))
+                .max_h(move || px(max_list_h.get() + 12.0))
+                .rounded(px(11.0))
+                .p(px(5.0))
+                .border_1()
+                .border_color(AdaptiveColor::new(
+                    rgb(0x000000).opacity(0.10),
+                    rgb(0xFFFFFF).opacity(0.13),
+                ))
+                .bg(AdaptiveColor::new(
+                    rgb(0xFFFFFF).opacity(0.97),
+                    rgb(0x2C2C2E).opacity(0.97),
+                ))
+                .shadow_lg()
+        })
+        .trigger(trigger_btn)
+        .child(scroll().max_h(move || px(max_list_h.get())).child(content))
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::insert_token_at_utf16;
+
+    #[test]
+    fn insert_token_handles_append_caret_selection_cjk_and_emoji() {
+        assert_eq!(
+            insert_token_at_utf16("hello ", "{{date}}", None),
+            ("hello {{date}}".into(), 14)
+        );
+        // CJK chars are 1 UTF-16 code unit each.
+        assert_eq!(
+            insert_token_at_utf16("汇报：完成", "{{time}}", Some((3, 3))),
+            ("汇报：{{time}}完成".into(), 11)
+        );
+        // Replace selection range.
+        assert_eq!(
+            insert_token_at_utf16("hi foo!", "{{clipboard:trim}}", Some((3, 6))),
+            ("hi {{clipboard:trim}}!".into(), 21)
+        );
+        // Emoji is 2 UTF-16 code units; offset inside surrogate pair snaps safely.
+        let (out, caret) = insert_token_at_utf16("😀abc", "{{date}}", Some((2, 2)));
+        assert_eq!(out, "😀{{date}}abc");
+        assert_eq!(caret, 10);
+        let (out_mid, _) = insert_token_at_utf16("😀abc", "{{x}}", Some((1, 1)));
+        assert_eq!(out_mid, "{{x}}😀abc");
+    }
+}
+
+pub fn format_number_value(v: f64, integer: bool) -> String {
+    if !v.is_finite() {
+        return "0".to_owned();
+    }
+    if integer {
+        return format!("{}", v.round() as i64);
+    }
+    let s = format!("{v:.6}");
+    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+    if trimmed == "-0" || trimmed.is_empty() {
+        "0".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+pub fn format_value_with_unit(formatted_num: &str, unit: Option<&str>) -> String {
+    let Some(u) = unit.map(str::trim).filter(|u| !u.is_empty()) else {
+        return formatted_num.to_owned();
+    };
+    let no_space = u.starts_with('%')
+        || u.starts_with('°')
+        || u.starts_with('×')
+        || u.starts_with('′')
+        || u.starts_with('″');
+    if no_space {
+        format!("{formatted_num}{u}")
+    } else {
+        format!("{formatted_num} {u}")
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apple_number_input(
+    label: impl Into<SharedString>,
+    placeholder: impl Into<String>,
+    integer: bool,
+    min: Option<f64>,
+    max: Option<f64>,
+    step: Option<f64>,
+    unit: Option<String>,
+    get_val: impl Fn() -> String + Clone + 'static,
+    set_val: impl Fn(String) + Clone + 'static,
+    test_id: Option<String>,
+) -> impl IntoElement {
+    let label_str: SharedString = label.into();
+    let placeholder_str = placeholder.into();
+    let effective_step = step.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0);
+    let get_val_for_num = get_val.clone();
+    let get_val_for_blur = get_val.clone();
+    let get_val_for_dec_dis = get_val.clone();
+    let get_val_for_inc_dis = get_val.clone();
+    let set_val_for_change = set_val.clone();
+    let set_val_for_submit = set_val.clone();
+    let set_val_for_blur = set_val.clone();
+    let normalize_bound = move |v: f64| -> String {
+        let mut n = v;
+        if let Some(lo) = min {
+            n = n.max(lo);
+        }
+        if let Some(hi) = max {
+            n = n.min(hi);
+        }
+        format_number_value(n, integer)
+    };
+    let dec_id = test_id.as_ref().map(|id| format!("{id}-dec"));
+    let inc_id = test_id.as_ref().map(|id| format!("{id}-inc"));
+
+    let mut dec_icon = view()
+        .w_full()
+        .h_full()
+        .items_center()
+        .justify_center()
+        .child(icon(IconName::Minus, 13.0, 2.0, move || {
+            let at_min = min.is_some_and(|lo| {
+                get_val_for_dec_dis()
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .is_some_and(|n| n <= lo)
+            });
+            if at_min {
+                theme().muted_foreground
+            } else {
+                theme().foreground
+            }
+        }));
+    if let Some(id) = dec_id {
+        dec_icon = dec_icon.test_id(&id);
+    }
+
+    let mut inc_icon = view()
+        .w_full()
+        .h_full()
+        .items_center()
+        .justify_center()
+        .child(icon(IconName::Plus, 13.0, 2.0, move || {
+            let at_max = max.is_some_and(|hi| {
+                get_val_for_inc_dis()
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .is_some_and(|n| n >= hi)
+            });
+            if at_max {
+                theme().muted_foreground
+            } else {
+                theme().foreground
+            }
+        }));
+    if let Some(id) = inc_id {
+        inc_icon = inc_icon.test_id(&id);
+    }
+
+    let step_btn_bg = move || {
+        if is_win_acrylic() {
+            AdaptiveColor::new(rgb(0x000000).opacity(0.03), rgb(0xFFFFFF).opacity(0.04))
+        } else {
+            AdaptiveColor::new(rgb(0x000000).opacity(0.025), rgb(0xFFFFFF).opacity(0.045))
+        }
+    };
+    let hairline =
+        move || AdaptiveColor::new(rgb(0x000000).opacity(0.08), rgb(0xFFFFFF).opacity(0.10));
+
+    let has_unit = unit
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|u| !u.is_empty());
+
+    let mut el = number_input()
+        .controls_right(false)
+        .flex_row()
+        .items_center()
+        .w(px(192.0))
+        .h(px(32.0))
+        .rounded(px(8.0))
+        .overflow_hidden()
+        .border_1()
+        .shadow_2xs()
+        .bg(move || {
+            if is_win_acrylic() {
+                AdaptiveColor::new(rgb(0xFFFFFF).opacity(0.65), rgb(0xFFFFFF).opacity(0.09))
+            } else {
+                AdaptiveColor::new(rgb(0xFFFFFF), rgb(0xFFFFFF).opacity(0.08))
+            }
+        })
+        .border_color(AdaptiveColor::new(
+            rgb(0x000000).opacity(0.11),
+            rgb(0xFFFFFF).opacity(0.13),
+        ))
+        .focus_within(|s| s.border_color(move || theme().primary))
+        .accessibility_label(label_str)
+        .placeholder(placeholder_str)
+        .min(min)
+        .max(max)
+        .step(effective_step)
+        .value(move || {
+            get_val_for_num()
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+        })
+        .on_change(move |next: &Option<f64>| {
+            let s = next
+                .map(|v| format_number_value(v, integer && v.fract() == 0.0))
+                .unwrap_or_default();
+            set_val_for_change(s);
+        })
+        .on_submit(move |next: &Option<f64>| {
+            if let Some(v) = next.filter(|v| v.is_finite()) {
+                let normalized = normalize_bound(v);
+                set_val_for_submit(normalized);
+            }
+        })
+        .on_blur(move || {
+            let raw = get_val_for_blur();
+            if let Some(v) = raw.trim().parse::<f64>().ok().filter(|v| v.is_finite()) {
+                let normalized = normalize_bound(v);
+                if raw.trim() != normalized {
+                    set_val_for_blur(normalized);
+                }
+            }
+        })
+        .input_class(if has_unit {
+            "flex-1 min-w-12 h-full pl-2.5 pr-1 text-[13px] font-medium text-right"
+        } else {
+            "flex-1 min-w-12 h-full px-3 text-[13px] font-medium text-right"
+        })
+        .input_style(|s| s.tabular_nums().text_color(text_primary))
+        .decrement_button_class(
+            "hover:bg-black/[0.06] dark:hover:bg-white/[0.11] active:opacity-70 disabled:opacity-30",
+        )
+        .decrement_button_style(move |s| {
+            s.w(px(32.0))
+                .h_full()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .border_r_1()
+                .border_r_color(hairline)
+                .bg(step_btn_bg)
+        })
+        .decrement_button(dec_icon)
+        .increment_button_class(
+            "hover:bg-black/[0.06] dark:hover:bg-white/[0.11] active:opacity-70 disabled:opacity-30",
+        )
+        .increment_button_style(move |s| {
+            s.w(px(32.0))
+                .h_full()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .border_l_1()
+                .border_l_color(hairline)
+                .bg(step_btn_bg)
+        })
+        .increment_button(inc_icon);
+
+    if let Some(u) = unit.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        el = el.suffix(
+            view()
+                .h_full()
+                .items_center()
+                .justify_center()
+                .pr(px(10.0))
+                .child(
+                    text(u.to_owned())
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(AdaptiveColor::rgb(0x5C5C62, 0xB8B8BE)),
+                ),
+        );
+    }
+
+    if let Some(id) = test_id {
+        el = el.test_id(&id);
+    }
+
+    el
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apple_slider(
+    label: impl Into<SharedString>,
+    integer: bool,
+    min: f64,
+    max: f64,
+    step: Option<f64>,
+    unit: Option<String>,
+    get_val: impl Fn() -> String + Clone + 'static,
+    set_val: impl Fn(String) + Clone + 'static,
+    test_id: Option<String>,
+) -> View {
+    let label_str: SharedString = label.into();
+    let effective_max = if max >= min { max } else { min };
+    let effective_step = step.filter(|s| s.is_finite() && *s > 0.0).unwrap_or({
+        if integer {
+            1.0
+        } else if (effective_max - min) <= 2.0 {
+            0.05
+        } else {
+            1.0
+        }
+    });
+
+    let get_for_slider = get_val.clone();
+    let get_for_input = get_val.clone();
+    let get_for_blur = get_val;
+    let set_for_slider = set_val.clone();
+    let set_for_change = set_val.clone();
+    let set_for_submit = set_val.clone();
+    let set_for_blur = set_val;
+    let parse_clamped = move |raw: &str| -> f64 {
+        raw.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .unwrap_or(min)
+            .clamp(min, effective_max)
+    };
+
+    let mut sl = slider()
+        .w_full()
+        .min(min)
+        .max(effective_max)
+        .step(effective_step)
+        .value(move || Some(SliderValue::Single(parse_clamped(&get_for_slider()))))
+        .accessibility_label(label_str.clone())
+        .on_change(move |val: &SliderValue| {
+            set_for_slider(format_number_value(val.end(), integer));
+        })
+        .track_style(|s| s.w_full().h(px(24.0)).px(px(9.0)).justify_center())
+        .indicator_style(|s| {
+            s.w_full()
+                .h(px(4.0))
+                .rounded_full()
+                .bg(AdaptiveColor::new(
+                    rgb(0x000000).opacity(0.16),
+                    rgb(0xFFFFFF).opacity(0.18),
+                ))
+        })
+        .range_style(|s| s.rounded_full().bg(move || theme().primary))
+        .thumb_class("hover:scale-105 data-dragging:scale-110 active:scale-110 focus-visible:border-2 focus-visible:border-primary motion-reduce:scale-100")
+        .thumb_style(move |s| {
+            let base = s
+                .w(px(18.0))
+                .h(px(18.0))
+                .rounded_full()
+                .bg(rgb(0xFFFFFF))
+                .border_1()
+                .border_color(AdaptiveColor::new(
+                    rgb(0x000000).opacity(0.14),
+                    rgb(0xFFFFFF).opacity(0.24),
+                ))
+                .shadow_sm();
+            if reduce_motion() {
+                base.transition_none()
+            } else {
+                base.transition_transform().duration(120.0)
+            }
+        });
+
+    let input_test_id = test_id.as_ref().map(|id| format!("{id}-input"));
+    if let Some(id) = test_id {
+        sl = sl.test_id(&id);
+    }
+
+    let min_caption = format_value_with_unit(&format_number_value(min, integer), unit.as_deref());
+    let max_caption = format_value_with_unit(
+        &format_number_value(effective_max, integer),
+        unit.as_deref(),
+    );
+    let unit_trimmed = unit
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(str::to_owned);
+    let has_unit = unit_trimmed.is_some();
+
+    let mut num_input = number_input()
+        .controls_right(false)
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .w(px(if has_unit { 90.0 } else { 76.0 }))
+        .h(px(28.0))
+        .rounded(px(7.0))
+        .overflow_hidden()
+        .border_1()
+        .shadow_2xs()
+        .bg(move || {
+            if is_win_acrylic() {
+                AdaptiveColor::new(rgb(0xFFFFFF).opacity(0.65), rgb(0xFFFFFF).opacity(0.09))
+            } else {
+                AdaptiveColor::new(rgb(0xFFFFFF), rgb(0xFFFFFF).opacity(0.08))
+            }
+        })
+        .border_color(AdaptiveColor::new(
+            rgb(0x000000).opacity(0.11),
+            rgb(0xFFFFFF).opacity(0.13),
+        ))
+        .focus_within(|s| s.border_color(move || theme().primary))
+        .accessibility_label(format!("{label_str} 数值"))
+        .min(Some(min))
+        .max(Some(effective_max))
+        .step(effective_step)
+        .value(move || {
+            get_for_input()
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+        })
+        .on_change(move |next: &Option<f64>| {
+            let s = next
+                .map(|v| format_number_value(v, integer && v.fract() == 0.0))
+                .unwrap_or_default();
+            set_for_change(s);
+        })
+        .on_submit(move |next: &Option<f64>| {
+            let clamped = next
+                .filter(|v| v.is_finite())
+                .unwrap_or(min)
+                .clamp(min, effective_max);
+            set_for_submit(format_number_value(clamped, integer));
+        })
+        .on_blur(move || {
+            let raw = get_for_blur();
+            let clamped = parse_clamped(&raw);
+            let normalized = format_number_value(clamped, integer);
+            if raw.trim() != normalized {
+                set_for_blur(normalized);
+            }
+        })
+        .input_class(if has_unit {
+            "flex-1 min-w-8 h-full pl-2 pr-1 text-[12px] font-semibold text-right"
+        } else {
+            "flex-1 min-w-8 h-full px-2 text-[12px] font-semibold text-right"
+        })
+        .input_style(|s| s.tabular_nums().text_color(text_primary))
+        .decrement_button_style(|s| s.hidden())
+        .increment_button_style(|s| s.hidden());
+
+    if let Some(u) = unit_trimmed {
+        num_input = num_input.suffix(
+            view()
+                .h_full()
+                .items_center()
+                .justify_center()
+                .pr(px(7.0))
+                .child(
+                    text(u)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(AdaptiveColor::rgb(0x5C5C62, 0xB8B8BE)),
+                ),
+        );
+    }
+
+    if let Some(id) = input_test_id {
+        num_input = num_input.test_id(&id);
+    }
+
+    view()
+        .flex_row()
+        .items_start()
+        .gap_3()
+        .child(
+            view().flex_1().min_w(px(0.0)).gap(px(2.0)).child(sl).child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px(px(2.0))
+                    .child(
+                        text(min_caption)
+                            .text_size(px(10.5))
+                            .tabular_nums()
+                            .text_color(text_muted),
+                    )
+                    .child(
+                        text(max_caption)
+                            .text_size(px(10.5))
+                            .tabular_nums()
+                            .text_color(text_muted),
+                    ),
+            ),
+        )
+        .child(num_input)
+}
 
 pub fn button_tooltip(label: impl IntoReactive<SharedString>) -> TooltipElement {
     tooltip()

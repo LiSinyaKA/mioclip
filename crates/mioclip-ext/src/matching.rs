@@ -42,7 +42,7 @@ pub struct Match {
 }
 
 /// Compiled matching rules for one action.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Matcher {
     requirements: Requirements,
     regex: Option<Regex>,

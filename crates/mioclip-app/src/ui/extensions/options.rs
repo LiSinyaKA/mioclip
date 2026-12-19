@@ -9,22 +9,75 @@ use crate::{
     backend::{AppBackend, ExtensionField, ExtensionItem},
     i18n::t_owned,
     ui::{
-        controls::{SegmentedOption, apple_segmented, apple_select, choice, setting_row},
+        controls::{
+            SegmentedOption, apple_number_input, apple_segmented, apple_select, apple_slider,
+            apple_token_picker, choice, insert_token_at_utf16, setting_row,
+        },
+        icon_picker::IconPickerState,
         icons::IconName,
         installer::InstallerController,
         surface::{text_muted, text_primary},
     },
 };
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn number_stepper_row(
+    label: SharedString,
+    placeholder: String,
+    integer: bool,
+    min: Option<f64>,
+    max: Option<f64>,
+    step: Option<f64>,
+    unit: Option<String>,
+    get_val: impl Fn() -> String + Clone + 'static,
+    set_val: impl Fn(String) + Clone + 'static,
+    test_id: Option<String>,
+) -> impl IntoElement {
+    apple_number_input(
+        label,
+        placeholder,
+        integer,
+        min,
+        max,
+        step,
+        unit,
+        get_val,
+        set_val,
+        test_id,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn range_slider_row(
+    label: SharedString,
+    integer: bool,
+    min: Option<f64>,
+    max: Option<f64>,
+    step: Option<f64>,
+    unit: Option<String>,
+    get_val: impl Fn() -> String + Clone + 'static,
+    set_val: impl Fn(String) + Clone + 'static,
+    test_id: Option<String>,
+) -> View {
+    let lo = min.unwrap_or(0.0);
+    let hi = max.unwrap_or(100.0).max(lo);
+    apple_slider(
+        label, integer, lo, hi, step, unit, get_val, set_val, test_id,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_options_panel(
     ext: ExtensionItem,
     backend: Rc<dyn AppBackend>,
     installer: InstallerController,
+    picker_state: IconPickerState,
     _expanded_id: Signal<Option<String>>,
     drafts: Signal<HashMap<String, String>>,
     option_error: Signal<Option<String>>,
     on_change: crate::ui::ChangeCallback,
 ) -> View {
+    let reset_tick = signal(0_u64);
     let desc_raw = ext
         .description
         .as_deref()
@@ -41,7 +94,9 @@ pub(super) fn render_options_panel(
             field.clone(),
             backend.clone(),
             installer.clone(),
+            picker_state,
             drafts,
+            reset_tick,
         ));
     }
 
@@ -72,11 +127,14 @@ pub(super) fn render_options_panel(
                         let cur = drafts.get_untracked();
                         if let Ok(payload) = serde_json::to_string(&(ext_for_save.id.clone(), cur))
                         {
+                            let _ = option_error.try_set(None);
+                            let _ = drafts.try_set(HashMap::new());
+                            if let Some(cur_tick) = untracked(|| reset_tick.try_get()) {
+                                let _ = reset_tick.try_set(cur_tick + 1);
+                            }
                             on_save("options", &payload, true);
-                            option_error.set(None);
-                            drafts.set(HashMap::new());
                         } else {
-                            option_error.set(Some(t_owned("保存失败").to_string()));
+                            let _ = option_error.try_set(Some(t_owned("保存失败").to_string()));
                         }
                     },
                 ))
@@ -86,8 +144,11 @@ pub(super) fn render_options_panel(
                     false,
                     false,
                     move || {
-                        option_error.set(None);
-                        drafts.set(HashMap::new());
+                        let _ = option_error.try_set(None);
+                        let _ = drafts.try_set(HashMap::new());
+                        if let Some(cur_tick) = untracked(|| reset_tick.try_get()) {
+                            let _ = reset_tick.try_set(cur_tick + 1);
+                        }
                     },
                 ))
         },
@@ -100,7 +161,9 @@ fn render_option_field(
     field: ExtensionField,
     backend: Rc<dyn AppBackend>,
     installer: InstallerController,
+    picker_state: IconPickerState,
     drafts: Signal<HashMap<String, String>>,
+    reset_tick: Signal<u64>,
 ) -> View {
     let fid = field.id.clone();
     let label_str: SharedString = t_owned(&field.label);
@@ -129,12 +192,55 @@ fn render_option_field(
         ));
     }
 
-    let mut col = view().gap_2().child(
-        text(label_str.clone())
-            .text_size(px(13.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(text_primary),
-    );
+    let is_text_like = matches!(field.kind.as_str(), "text" | "multiline");
+    let field_tokens = if is_text_like {
+        field.tokens.clone().filter(|v| !v.is_empty())
+    } else {
+        None
+    };
+    let text_caret = stored(None::<(u32, u32)>);
+
+    let header_row = if let Some(tokens) = field_tokens {
+        let fid_get = fid.clone();
+        let fid_set = fid.clone();
+        let def_tok = field.value.clone().unwrap_or_default();
+        view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                text(label_str.clone())
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text_primary),
+            )
+            .child(apple_token_picker(
+                tokens,
+                move |tok| {
+                    let cur = drafts
+                        .get_untracked()
+                        .get(&fid_get)
+                        .cloned()
+                        .unwrap_or_else(|| def_tok.clone());
+                    let (next, new_caret) = insert_token_at_utf16(&cur, tok, text_caret.get());
+                    text_caret.replace(Some((new_caret, new_caret)));
+                    drafts.update(|m| {
+                        m.insert(fid_set.clone(), next);
+                    });
+                },
+                Some(format!("token-picker-{fid}")),
+            ))
+    } else {
+        view().child(
+            text(label_str.clone())
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(text_primary),
+        )
+    };
+
+    let mut col = view().gap_2().child(header_row);
 
     if let Some(hint) = &hint_text {
         col = col.child(
@@ -146,6 +252,70 @@ fn render_option_field(
 
     match field.kind.as_str() {
         "heading" => col,
+
+        "list" => col.child(super::list_option::render_list_option(
+            field,
+            backend,
+            installer,
+            picker_state,
+            drafts,
+            reset_tick,
+        )),
+
+        "number" => {
+            let fid_g = fid.clone();
+            let fid_s = fid.clone();
+            let default_v = field.value.unwrap_or_default();
+            col.child(number_stepper_row(
+                label_str,
+                hint_text.unwrap_or_default(),
+                field.integer,
+                field.min,
+                field.max,
+                field.step,
+                field.unit,
+                move || {
+                    drafts
+                        .get()
+                        .get(&fid_g)
+                        .cloned()
+                        .unwrap_or_else(|| default_v.clone())
+                },
+                move |next| {
+                    drafts.update(|m| {
+                        m.insert(fid_s.clone(), next);
+                    });
+                },
+                Some(format!("number-option-{fid}")),
+            ))
+        }
+
+        "range" => {
+            let fid_g = fid.clone();
+            let fid_s = fid.clone();
+            let default_v = field.value.unwrap_or_default();
+            col.child(range_slider_row(
+                label_str,
+                field.integer,
+                field.min,
+                field.max,
+                field.step,
+                field.unit,
+                move || {
+                    drafts
+                        .get()
+                        .get(&fid_g)
+                        .cloned()
+                        .unwrap_or_else(|| default_v.clone())
+                },
+                move |next| {
+                    drafts.update(|m| {
+                        m.insert(fid_s.clone(), next);
+                    });
+                },
+                Some(format!("range-option-{fid}")),
+            ))
+        }
 
         "choice" => {
             let choices = field.choices.unwrap_or_default();
@@ -346,7 +516,8 @@ fn render_option_field(
             let default_v = field.value.unwrap_or_default();
             col.child(
                 input()
-                    .min_h(px(36.0))
+                    .min_h(px(68.0))
+                    .max_h(px(200.0))
                     .px_3()
                     .py_2()
                     .rounded_md()
@@ -362,6 +533,9 @@ fn render_option_field(
                             .get(&fid_get)
                             .cloned()
                             .unwrap_or_else(|| default_v.clone())
+                    })
+                    .on_selection_change(move |sel: &nsh_core::prelude::Selection| {
+                        text_caret.replace(Some((sel.start, sel.end)));
                     })
                     .on_change(move |v: &str| {
                         drafts.update(|m| {
@@ -391,6 +565,9 @@ fn render_option_field(
                             .get(&fid_get)
                             .cloned()
                             .unwrap_or_else(|| default_v.clone())
+                    })
+                    .on_selection_change(move |sel: &nsh_core::prelude::Selection| {
+                        text_caret.replace(Some((sel.start, sel.end)));
                     })
                     .on_change(move |v: &str| {
                         drafts.update(|m| {

@@ -11,6 +11,49 @@ pub struct ChoiceItem {
     pub value: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenChoice {
+    pub token: String,
+    pub label: String,
+    #[serde(default)]
+    pub hint: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSubField {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+    pub kind: String,
+    #[serde(default)]
+    pub choices: Option<Vec<ChoiceItem>>,
+    #[serde(default)]
+    pub filters: Option<Vec<String>>,
+    #[serde(default)]
+    pub default_value: Option<String>,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub fallback_field: Option<String>,
+    #[serde(default)]
+    pub integer: bool,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+    #[serde(default)]
+    pub step: Option<f64>,
+    #[serde(default)]
+    pub unit: Option<String>,
+    #[serde(default)]
+    pub tokens: Option<Vec<TokenChoice>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionField {
@@ -27,6 +70,22 @@ pub struct ExtensionField {
     pub filters: Option<Vec<String>>,
     #[serde(default)]
     pub configured: bool,
+    #[serde(default)]
+    pub integer: bool,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+    #[serde(default)]
+    pub step: Option<f64>,
+    #[serde(default)]
+    pub unit: Option<String>,
+    #[serde(default)]
+    pub tokens: Option<Vec<TokenChoice>>,
+    #[serde(default)]
+    pub item_label: Option<String>,
+    #[serde(default)]
+    pub list_fields: Option<Vec<ListSubField>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

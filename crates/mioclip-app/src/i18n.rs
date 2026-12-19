@@ -242,6 +242,10 @@ fn translate_en(key: &str) -> Option<&'static str> {
         "暂无已启用的扩展，开启下方开关即可在工具条中使用" => {
             "No enabled extensions yet. Turn on an extension below to show it on the toolbar."
         }
+        "常用片段" => "Snippets",
+        "片段" => "Snippet",
+        "内容" => "Content",
+        "外观" => "Icon",
         _ => return None,
     })
 }

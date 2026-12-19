@@ -33,6 +33,8 @@ pub struct Offer {
     pub custom_icon: Option<String>,
     pub options: Arc<HashMap<String, String>>,
     pub boolean_options: Arc<HashSet<String>>,
+    pub number_options: Arc<HashSet<String>>,
+    pub item: Option<Arc<serde_json::Value>>,
 }
 
 /// One button currently on the bar.

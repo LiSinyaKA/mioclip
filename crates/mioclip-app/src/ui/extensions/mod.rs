@@ -18,6 +18,7 @@ use crate::{
     },
 };
 
+mod list_option;
 mod options;
 mod row;
 

@@ -15,7 +15,7 @@ use mioclip_app::{
     ToolbarFixture, TooltipFixture,
     backend::{
         ActionOffer, AppBackend, AppRuleItem, AppSnapshot, BatchUpdateItem, BatchUpdatePreview,
-        BatchUpdateResult, ChoiceItem, ExtensionField, ExtensionItem, InstallPreview,
+        BatchUpdateResult, ChoiceItem, ExtensionField, ExtensionItem, InstallPreview, ListSubField,
         LocalBoxFuture, RuleItemView, RuleSubscriptionView, SubProbePreview, SyncResult,
         TodayStats, UsageBucket, UsageReport, UsageTriggers,
     },
@@ -143,6 +143,14 @@ fn sample_snapshot() -> AppSnapshot {
                         ]),
                         filters: None,
                         configured: false,
+                        integer: false,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: None,
+                        tokens: None,
+                        item_label: None,
+                        list_fields: None,
                     },
                     ExtensionField {
                         id: "auto_copy".into(),
@@ -153,6 +161,14 @@ fn sample_snapshot() -> AppSnapshot {
                         choices: None,
                         filters: None,
                         configured: false,
+                        integer: false,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: None,
+                        tokens: None,
+                        item_label: None,
+                        list_fields: None,
                     },
                     ExtensionField {
                         id: "note".into(),
@@ -163,6 +179,14 @@ fn sample_snapshot() -> AppSnapshot {
                         choices: None,
                         filters: None,
                         configured: false,
+                        integer: false,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: None,
+                        tokens: None,
+                        item_label: None,
+                        list_fields: None,
                     },
                     ExtensionField {
                         id: "apiKey".into(),
@@ -173,6 +197,14 @@ fn sample_snapshot() -> AppSnapshot {
                         choices: None,
                         filters: None,
                         configured: true,
+                        integer: false,
+                        min: None,
+                        max: None,
+                        step: None,
+                        unit: None,
+                        tokens: None,
+                        item_label: None,
+                        list_fields: None,
                     },
                 ],
             },
@@ -189,7 +221,59 @@ fn sample_snapshot() -> AppSnapshot {
                 custom_icon: None,
                 default_icon: Some("sparkles".into()),
                 description: Some("本地工具扩展".into()),
-                fields: vec![],
+                fields: vec![ExtensionField {
+                    id: "snippets".into(),
+                    label: "常用片段".into(),
+                    hint: None,
+                    kind: "list".into(),
+                    value: Some(r#"[{"icon":"clock","content":"{{time}}"}]"#.into()),
+                    choices: None,
+                    filters: None,
+                    configured: false,
+                    integer: false,
+                    min: None,
+                    max: None,
+                    step: None,
+                    unit: None,
+                    tokens: None,
+                    item_label: Some("片段".into()),
+                    list_fields: Some(vec![
+                        ListSubField {
+                            id: "icon".into(),
+                            label: "外观".into(),
+                            placeholder: None,
+                            kind: "icon".into(),
+                            choices: None,
+                            filters: None,
+                            default_value: None,
+                            required: false,
+                            fallback_field: Some("content".into()),
+                            integer: false,
+                            min: None,
+                            max: None,
+                            step: None,
+                            unit: None,
+                            tokens: None,
+                        },
+                        ListSubField {
+                            id: "content".into(),
+                            label: "内容".into(),
+                            placeholder: Some("支持 {{time}}".into()),
+                            kind: "multiline".into(),
+                            choices: None,
+                            filters: None,
+                            default_value: None,
+                            required: true,
+                            fallback_field: None,
+                            integer: false,
+                            min: None,
+                            max: None,
+                            step: None,
+                            unit: None,
+                            tokens: None,
+                        },
+                    ]),
+                }],
             },
         ],
         preview: Some(vec![
@@ -1177,6 +1261,140 @@ fn secret_option_masked_input_save_and_clear_works() -> Result<(), String> {
     app.wait_for_gone("保存设置", Duration::from_secs(1))?;
     assert!(state.lock().unwrap().changes.iter().any(|(k, v, _)| {
         k == "options" && v.contains("apiKey") && v.contains("sk-live-test-key")
+    }));
+    Ok(())
+}
+
+#[test]
+fn list_option_add_edit_icon_picker_and_save_works() -> Result<(), String> {
+    let state = MockBackend::with_sample_data();
+    let mut app = start_app_with(
+        Arc::clone(&state),
+        MockUpdateDriver::with_update("0.2.0"),
+        1,
+    );
+
+    app.wait_for("id:extensions-enabled")?;
+    app.press("id:expand-local.helper")?;
+    app.wait_for("常用片段")?;
+    app.wait_for("id:list-add-snippets")?;
+
+    // Toggle first item off via per-item switch, add a second row, type content, pick an icon via IconPicker, and save
+    app.press("label:启用 片段 #1")?;
+    app.press("id:list-add-snippets")?;
+    app.wait_for("id:list-item-field-snippets-1-content")?;
+    app.type_text("id:list-item-field-snippets-1-content", "会议纪要 {{time}}")?;
+    app.press("id:list-item-icon-snippets-1")?;
+    app.wait_for("自定义图标")?;
+    app.press("id:picker-icon-sparkles")?;
+    app.press("保存")?;
+    app.wait_for_gone("自定义图标", Duration::from_secs(1))?;
+
+    app.press("保存设置")?;
+    app.wait_for_gone("保存设置", Duration::from_secs(1))?;
+    assert!(state.lock().unwrap().changes.iter().any(|(k, v, _)| {
+        k == "options"
+            && serde_json::from_str::<(String, HashMap<String, String>)>(v)
+                .ok()
+                .and_then(|(_, m)| m.get("snippets").cloned())
+                .is_some_and(|s| {
+                    s.contains("\"enabled\":false")
+                        && s.contains("会议纪要 {{time}}")
+                        && s.contains("sparkles")
+                })
+    }));
+    Ok(())
+}
+
+#[test]
+fn range_and_number_with_unit_controls_work() -> Result<(), String> {
+    let state = MockBackend::with_sample_data();
+    {
+        let mut st = state.lock().unwrap();
+        st.snapshot.extensions.push(ExtensionItem {
+            version: Some("1.0.0".into()),
+            online: false,
+            id: "local.numeric".into(),
+            name: "NumericShowcase".into(),
+            separator: false,
+            enabled: true,
+            builtin: false,
+            error: None,
+            icon: Some("sliders".into()),
+            custom_icon: None,
+            default_icon: Some("sliders".into()),
+            description: Some("数值与滑块示例".into()),
+            fields: vec![
+                ExtensionField {
+                    id: "port".into(),
+                    label: "服务端口".into(),
+                    hint: None,
+                    kind: "number".into(),
+                    value: Some("30020".into()),
+                    choices: None,
+                    filters: None,
+                    configured: false,
+                    integer: true,
+                    min: Some(1.0),
+                    max: Some(65535.0),
+                    step: Some(1.0),
+                    unit: None,
+                    tokens: None,
+                    item_label: None,
+                    list_fields: None,
+                },
+                ExtensionField {
+                    id: "delay".into(),
+                    label: "防抖延迟".into(),
+                    hint: None,
+                    kind: "range".into(),
+                    value: Some("500".into()),
+                    choices: None,
+                    filters: None,
+                    configured: false,
+                    integer: true,
+                    min: Some(100.0),
+                    max: Some(2000.0),
+                    step: Some(50.0),
+                    unit: Some("ms".into()),
+                    tokens: None,
+                    item_label: None,
+                    list_fields: None,
+                },
+            ],
+        });
+    }
+    let mut app = start_app_with(
+        Arc::clone(&state),
+        MockUpdateDriver::with_update("0.2.0"),
+        1,
+    );
+
+    app.wait_for("id:extensions-enabled")?;
+    app.press("id:expand-local.numeric")?;
+    app.wait_for("服务端口")?;
+    app.wait_for("label:防抖延迟 数值")?;
+    app.wait_for("2000 ms")?;
+
+    // Step port up via '+' stepper button and delay up by dragging the slider thumb right
+    app.press("id:number-option-port-inc")?;
+    app.wait_for("保存设置")?;
+    app.drag(
+        "label:防抖延迟",
+        nsh_core::geometry::point(Points(60.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+
+    app.press("保存设置")?;
+    app.wait_for_gone("保存设置", Duration::from_secs(1))?;
+    assert!(state.lock().unwrap().changes.iter().any(|(k, v, _)| {
+        k == "options"
+            && serde_json::from_str::<(String, HashMap<String, String>)>(v)
+                .ok()
+                .and_then(|(_, m)| {
+                    Some((m.get("port")?.clone(), m.get("delay")?.parse::<i64>().ok()?))
+                })
+                .is_some_and(|(port, delay)| port == "30021" && delay > 500 && delay % 50 == 0)
     }));
     Ok(())
 }

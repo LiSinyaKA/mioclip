@@ -285,6 +285,8 @@ mod tests {
             matched,
             options,
             boolean_options: None,
+            number_options: None,
+            item: None,
             modifiers: mioclip_ext::keycombo::Modifiers::default(),
             can_paste: false,
             process: "tests.exe",

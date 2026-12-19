@@ -198,12 +198,23 @@ pub(crate) fn init_tracing() {
     });
 }
 
+fn sync_extension_language(lang_mode: u8) {
+    let code = match lang_mode {
+        1 => "zh-cn",
+        2 => "en",
+        _ if mioclip_core::system_is_chinese() => "zh-cn",
+        _ => "en",
+    };
+    mioclip_ext::set_preferred_language(code);
+}
+
 pub(crate) static MODEL: LazyLock<Mutex<Model>> = LazyLock::new(|| {
     init_tracing();
     protocol::register_if_packaged();
     let mut prefs = settings::config_path()
         .map(|path| Settings::load(&path).0)
         .unwrap_or_default();
+    sync_extension_language(prefs.language);
     let subs = SubscriptionManager::load();
     let compiled_rules = Arc::new(subs.compile(&prefs));
     let shared = Shared::new(
@@ -387,6 +398,7 @@ impl Model {
                     next.theme = mode;
                 } else {
                     next.language = mode;
+                    sync_extension_language(next.language);
                 }
             }
             "clickFeedback" => {
@@ -490,7 +502,7 @@ impl Model {
         let update_rules = matches!(key, "app" | "mode" | "site");
         if matches!(
             key,
-            "extension" | "reorder" | "options" | "icon" | "separator" | "refresh"
+            "language" | "extension" | "reorder" | "options" | "icon" | "separator" | "refresh"
         ) {
             let (entries, actions) = catalog::load_all(&next);
             self.options = Arc::new(catalog::flatten_options(&entries, &next.extension_options));

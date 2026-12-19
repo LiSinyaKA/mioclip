@@ -129,3 +129,222 @@ fn custom_icon_validates_svg_size_and_round_trips() {
     assert!(reset_desc["customIcon"].is_null());
     assert_eq!(reset_desc["icon"], reset_desc["defaultIcon"]);
 }
+
+#[test]
+fn list_option_serializes_and_validates_nested_fields() {
+    let val = json!({
+        "name": "Snippets",
+        "identifier": "ext.snippets",
+        "options": [{
+            "identifier": "snippets",
+            "label": "常用片段",
+            "type": "list",
+            "item label": "片段",
+            "fields": [
+                { "identifier": "icon", "type": "icon", "fallback field": "content" },
+                { "identifier": "content", "type": "string", "multiline": true, "required": true, "tokens": [{ "token": "{{date}}", "label": "当前日期", "group": "时间" }] },
+                { "identifier": "mode", "type": "multiple", "values": ["a", "b"] }
+            ],
+            "default value": [{ "icon": "clock", "content": "{{time}}", "mode": "a" }]
+        }],
+        "actions": [{
+            "from option": "snippets",
+            "javascript": "return mioclip.item.content;"
+        }]
+    });
+    let built = mioclip_ext::Extension::from_value(&val).unwrap();
+    let entry = ExtensionEntry {
+        path: std::path::PathBuf::from("Snippets.mioclipext"),
+        identifier: Some("ext.snippets".into()),
+        state: mioclip_ext::registry::ExtensionState::Enabled,
+        warnings: Vec::new(),
+        error: None,
+        name: built.extension.name.clone(),
+        action_count: built.extension.actions.len(),
+        extension: Some(built.extension),
+    };
+    let entries = vec![entry];
+    let mut prefs = Settings::default();
+
+    let desc = describe(&entries[0], &prefs);
+    assert_eq!(desc["fields"][0]["kind"], "list");
+    assert_eq!(desc["fields"][0]["itemLabel"], "片段");
+    assert_eq!(desc["fields"][0]["listFields"][0]["kind"], "icon");
+    assert_eq!(
+        desc["fields"][0]["listFields"][0]["fallbackField"],
+        "content"
+    );
+    assert_eq!(
+        desc["fields"][0]["listFields"][1]["tokens"][0]["token"],
+        "{{date}}"
+    );
+    assert_eq!(
+        desc["fields"][0]["listFields"][1]["tokens"][0]["group"],
+        "时间"
+    );
+
+    let updated = json!([{ "icon": "text:Hi", "content": "Hello", "mode": "b" }]).to_string();
+    edit(
+        &entries,
+        &mut prefs,
+        &json!(["ext.snippets", { "snippets": updated }]).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        catalog::flatten_options(&entries, &prefs.extension_options)["snippets"],
+        updated
+    );
+
+    let bad_enum = json!([{ "icon": "", "content": "x", "mode": "invalid" }]).to_string();
+    assert!(
+        edit(
+            &entries,
+            &mut prefs,
+            &json!(["ext.snippets", { "snippets": bad_enum }]).to_string(),
+        )
+        .is_err()
+    );
+
+    let oversized_svg = format!(
+        "<svg viewBox=\"0 0 24 24\"><path d=\"{}\"/></svg>",
+        "M0 0 ".repeat(1000)
+    );
+    let bad_svg_list = json!([{ "icon": oversized_svg, "content": "x" }]).to_string();
+    assert!(
+        edit(
+            &entries,
+            &mut prefs,
+            &json!(["ext.snippets", { "snippets": bad_svg_list }]).to_string(),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn number_options_and_list_enabled_flags_validate_cleanly() {
+    let val = json!({
+        "name": "Numbers",
+        "identifier": "ext.numbers",
+        "options": [
+            { "identifier": "port", "type": "integer", "min": 1, "max": 65535, "step": 1, "default value": 3000 },
+            {
+                "identifier": "profiles",
+                "type": "list",
+                "fields": [
+                    { "identifier": "weight", "type": "number", "min": 0.0, "max": 10.0, "step": 0.5 },
+                    { "identifier": "timeout", "type": "integer", "min": 1, "max": 60 }
+                ],
+                "default value": [{ "enabled": false, "weight": "1.5", "timeout": "10" }]
+            }
+        ],
+        "actions": [{
+            "from option": "profiles",
+            "javascript": "return mioclip.options.port;"
+        }]
+    });
+    let built = mioclip_ext::Extension::from_value(&val).unwrap();
+    let entry = ExtensionEntry {
+        path: std::path::PathBuf::from("Numbers.mioclipext"),
+        identifier: Some("ext.numbers".into()),
+        state: mioclip_ext::registry::ExtensionState::Enabled,
+        warnings: Vec::new(),
+        error: None,
+        name: built.extension.name.clone(),
+        action_count: built.extension.actions.len(),
+        extension: Some(built.extension),
+    };
+    let entries = vec![entry];
+    let mut prefs = Settings::default();
+
+    let desc = describe(&entries[0], &prefs);
+    assert_eq!(desc["fields"][0]["kind"], "number");
+    assert_eq!(desc["fields"][0]["integer"], true);
+    assert_eq!(desc["fields"][0]["max"], 65535.0);
+
+    assert!(edit(&entries, &mut prefs, r#"["ext.numbers",{"port":"8080"}]"#).is_ok());
+    assert!(edit(&entries, &mut prefs, r#"["ext.numbers",{"port":"80.5"}]"#).is_err());
+    assert!(edit(&entries, &mut prefs, r#"["ext.numbers",{"port":"99999"}]"#).is_err());
+    assert!(edit(
+        &entries,
+        &mut prefs,
+        r#"["ext.numbers",{"profiles":"[{\"enabled\":false,\"weight\":\"2.5\",\"timeout\":\"30\"}]"}]"#,
+    ).is_ok());
+    assert!(
+        edit(
+            &entries,
+            &mut prefs,
+            r#"["ext.numbers",{"profiles":"[{\"timeout\":\"1.5\"}]"}]"#,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn range_options_describe_unit_and_validate_bounds() {
+    let val = json!({
+        "name": "Ranges",
+        "identifier": "ext.ranges",
+        "options": [
+            { "identifier": "delay", "type": "range", "min": 100, "max": 2000, "step": 50, "unit": "ms", "default value": 500 },
+            { "identifier": "opacity", "type": "range", "min": 0, "max": 1, "step": 0.05 },
+            {
+                "identifier": "presets",
+                "type": "list",
+                "fields": [
+                    { "identifier": "delay", "type": "range", "min": 0, "max": 1000, "step": 50, "unit": "ms" }
+                ]
+            }
+        ],
+        "actions": [{
+            "from option": "presets",
+            "javascript": "return mioclip.options.delay;"
+        }]
+    });
+    let built = mioclip_ext::Extension::from_value(&val).unwrap();
+    let entry = ExtensionEntry {
+        path: std::path::PathBuf::from("Ranges.mioclipext"),
+        identifier: Some("ext.ranges".into()),
+        state: mioclip_ext::registry::ExtensionState::Enabled,
+        warnings: Vec::new(),
+        error: None,
+        name: built.extension.name.clone(),
+        action_count: built.extension.actions.len(),
+        extension: Some(built.extension),
+    };
+    let entries = vec![entry];
+    let mut prefs = Settings::default();
+
+    let desc = describe(&entries[0], &prefs);
+    assert_eq!(desc["fields"][0]["kind"], "range");
+    assert_eq!(desc["fields"][0]["integer"], true);
+    assert_eq!(desc["fields"][0]["min"], 100.0);
+    assert_eq!(desc["fields"][0]["max"], 2000.0);
+    assert_eq!(desc["fields"][0]["step"], 50.0);
+    assert_eq!(desc["fields"][0]["unit"], "ms");
+    assert_eq!(desc["fields"][1]["value"], "0");
+    assert_eq!(desc["fields"][2]["listFields"][0]["kind"], "range");
+    assert_eq!(desc["fields"][2]["listFields"][0]["unit"], "ms");
+
+    assert!(edit(&entries, &mut prefs, r#"["ext.ranges",{"delay":"750"}]"#).is_ok());
+    assert!(edit(&entries, &mut prefs, r#"["ext.ranges",{"delay":"50"}]"#).is_err());
+    assert!(edit(&entries, &mut prefs, r#"["ext.ranges",{"delay":"2500"}]"#).is_err());
+    assert!(edit(&entries, &mut prefs, r#"["ext.ranges",{"delay":"150.5"}]"#).is_err());
+    assert!(edit(&entries, &mut prefs, r#"["ext.ranges",{"opacity":"0.75"}]"#).is_ok());
+    assert!(edit(&entries, &mut prefs, r#"["ext.ranges",{"opacity":"1.2"}]"#).is_err());
+    assert!(
+        edit(
+            &entries,
+            &mut prefs,
+            r#"["ext.ranges",{"presets":"[{\"delay\":\"250\"}]"}]"#,
+        )
+        .is_ok()
+    );
+    assert!(
+        edit(
+            &entries,
+            &mut prefs,
+            r#"["ext.ranges",{"presets":"[{\"delay\":\"1500\"}]"}]"#,
+        )
+        .is_err()
+    );
+}

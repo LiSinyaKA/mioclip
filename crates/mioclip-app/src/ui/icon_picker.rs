@@ -105,6 +105,8 @@ pub fn derive_text_suggestions(title: &str) -> Vec<String> {
     out
 }
 
+pub type CustomIconSaveFn = Rc<dyn Fn(String)>;
+
 #[derive(Clone, Copy)]
 pub struct IconPickerState {
     pub target: Signal<Option<IconPickerTarget>>,
@@ -113,6 +115,7 @@ pub struct IconPickerState {
     pub text_draft: Signal<String>,
     pub svg_draft: Signal<String>,
     pub icon_query: Signal<String>,
+    pub custom_save: Stored<Option<CustomIconSaveFn>>,
 }
 
 impl Default for IconPickerState {
@@ -130,10 +133,21 @@ impl IconPickerState {
             text_draft: signal(String::new()),
             svg_draft: signal(String::new()),
             icon_query: signal(String::new()),
+            custom_save: stored(None),
         }
     }
 
     pub fn open(&self, tgt: IconPickerTarget) {
+        self.custom_save.with(|slot| *slot = None);
+        self.open_target(tgt);
+    }
+
+    pub fn open_with_callback(&self, tgt: IconPickerTarget, on_save: Rc<dyn Fn(String)>) {
+        self.custom_save.with(|slot| *slot = Some(on_save));
+        self.open_target(tgt);
+    }
+
+    fn open_target(&self, tgt: IconPickerTarget) {
         let current = tgt
             .icon
             .as_deref()
@@ -179,6 +193,7 @@ impl IconPickerState {
     }
 
     pub fn close(&self) {
+        self.custom_save.with(|slot| *slot = None);
         self.target.set(None);
     }
 
@@ -490,7 +505,12 @@ pub fn icon_picker_dialog(
                                 let Some(cur) = state.target.get_untracked() else {
                                     return;
                                 };
-                                reset_cb(cur.id, String::new());
+                                let custom = state.custom_save.with(|slot| slot.clone());
+                                if let Some(cb) = custom {
+                                    cb(String::new());
+                                } else {
+                                    reset_cb(cur.id, String::new());
+                                }
                                 state.close();
                             },
                         ))
@@ -549,7 +569,12 @@ pub fn icon_picker_dialog(
                                                 svg
                                             }
                                         };
-                                        save_cb(cur.id, val);
+                                        let custom = state.custom_save.with(|slot| slot.clone());
+                                        if let Some(cb) = custom {
+                                            cb(val);
+                                        } else {
+                                            save_cb(cur.id, val);
+                                        }
                                         state.close();
                                     },
                                 )),
@@ -763,6 +788,7 @@ fn render_svg_mode(state: IconPickerState) -> View {
             input()
                 .test_id("icon-svg-input")
                 .min_h(px(120.0))
+                .max_h(px(200.0))
                 .p_3()
                 .rounded(px(9.0))
                 .border_1()
