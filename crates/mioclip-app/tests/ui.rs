@@ -985,6 +985,15 @@ impl AppBackend for MockBackend {
             .push(format!("clear:{provider}"));
         Box::pin(async { Ok(()) })
     }
+
+    fn open_data_dir(&self) -> Result<(), String> {
+        self.state
+            .lock()
+            .unwrap()
+            .cloud_ops
+            .push("open_data_dir".to_owned());
+        Ok(())
+    }
 }
 
 struct MockUpdateDriver {
@@ -1624,9 +1633,10 @@ fn backup_and_cloud_sync_ui_flow() -> Result<(), String> {
     app.wait_for("本地备份与恢复")?;
     app.wait_for("id:webdav-url-input")?;
 
-    // Local export
+    // Local export & open data folder
     app.press("id:backup-export-btn")?;
     app.wait_for("text:/备份已导出/")?;
+    app.press("id:backup-open-dir-btn")?;
 
     // Switch cloud provider to S3, save, test, inspect & confirm restore
     app.press("S3")?;
@@ -1651,6 +1661,7 @@ fn backup_and_cloud_sync_ui_flow() -> Result<(), String> {
 
     let ops = state.lock().unwrap().cloud_ops.clone();
     assert!(ops.contains(&"export:false".to_owned()));
+    assert!(ops.contains(&"open_data_dir".to_owned()));
     assert!(ops.contains(&"save:s3".to_owned()));
     assert!(ops.contains(&"test:s3".to_owned()));
     assert!(ops.contains(&"inspect:s3".to_owned()));

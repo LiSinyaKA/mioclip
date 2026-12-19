@@ -92,14 +92,36 @@ fn manifest_err(
     }
 }
 
-/// Parses and validates a `mioclip.rules/v1` manifest JSON string against `app_version`.
-///
-/// Manifest-level incompatibility (`schema > v1` or manifest `minAppVersion > app_version`)
-/// returns `Err(RuleErrorCode::UpgradeRequired)`. Item-level incompatibility marks only the
-/// affected item as `UpgradeRequired` or `Unsupported` while keeping healthy sibling items usable.
+fn parse_platforms(raw: &[String]) -> Vec<RulePlatform> {
+    let mut out = Vec::new();
+    for entry in raw {
+        if let Some(p) = RulePlatform::parse(entry)
+            && !out.contains(&p)
+        {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// Parses and validates a `mioclip.rules/v1` manifest JSON string against `app_version`
+/// for the current operating system.
 pub fn parse_and_validate_manifest(
     raw_json: &str,
     app_version: &str,
+) -> Result<ResolvedRuleManifest, RuleManifestError> {
+    parse_and_validate_manifest_for_platform(raw_json, app_version, RulePlatform::current())
+}
+
+/// Parses and validates a `mioclip.rules/v1` manifest JSON string for a specific `platform`.
+///
+/// Rules whose effective `platforms` do not include `platform` are skipped cleanly.
+/// Precedence: item `platforms` -> manifest `platforms` -> default (`website`: all OSes,
+/// `app`/`adapter`: `["windows"]` for backwards compatibility with older manifests).
+pub fn parse_and_validate_manifest_for_platform(
+    raw_json: &str,
+    app_version: &str,
+    platform: RulePlatform,
 ) -> Result<ResolvedRuleManifest, RuleManifestError> {
     if raw_json.len() > MAX_MANIFEST_BYTES {
         return Err(manifest_err(
@@ -170,10 +192,27 @@ pub fn parse_and_validate_manifest(
         ));
     }
 
+    let manifest_platforms = parse_platforms(&raw.platforms);
     let mut seen_ids = HashSet::new();
     let mut items = Vec::with_capacity(raw.rules.len());
 
     for item in raw.rules {
+        let effective_platforms = if !item.platforms.is_empty() {
+            parse_platforms(&item.platforms)
+        } else if !manifest_platforms.is_empty() {
+            manifest_platforms.clone()
+        } else if item.kind == RuleKind::Website {
+            vec![
+                RulePlatform::Windows,
+                RulePlatform::Macos,
+                RulePlatform::Linux,
+            ]
+        } else {
+            vec![RulePlatform::Windows]
+        };
+        if !effective_platforms.contains(&platform) {
+            continue;
+        }
         let item_id = item.id.trim().to_string();
         let (status, compat_reason, required_version, resolved_mode) =
             resolve_item_status(&item, &item_id, &mut seen_ids, app_version);
@@ -183,6 +222,7 @@ pub fn parse_and_validate_manifest(
             name: item.name,
             description: item.description,
             kind: item.kind,
+            platforms: effective_platforms,
             api_version: item.api_version,
             enabled_by_default: item.enabled_by_default,
             priority: item.priority,

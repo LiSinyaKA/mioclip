@@ -56,7 +56,7 @@ fn secret_is_not_exposed_and_can_be_updated_or_cleared() {
     entries[idx].extension.as_mut().unwrap().options[0].kind = OptionType::Secret;
     let mut prefs = Settings::default();
     prefs
-        .extension_options
+        .secret_extension_options
         .entry(entry_id(&entries[idx]))
         .or_default()
         .insert("engine".into(), "hidden-token".into());
@@ -74,8 +74,19 @@ fn secret_is_not_exposed_and_can_be_updated_or_cleared() {
     let updated_desc = describe(&entries[idx], &prefs);
     assert!(!updated_desc.to_string().contains("sk-new-secret"));
     assert_eq!(updated_desc["fields"][0]["configured"], true);
+    assert!(
+        prefs
+            .extension_options
+            .get("mioclip.search")
+            .and_then(|m| m.get("engine"))
+            .is_none()
+    );
     assert_eq!(
-        catalog::flatten_options(&entries, &prefs.extension_options)["engine"],
+        prefs.secret_extension_options["mioclip.search"]["engine"],
+        "sk-new-secret"
+    );
+    assert_eq!(
+        catalog::flatten_options(&entries, &prefs.merged_extension_options())["engine"],
         "sk-new-secret"
     );
 
@@ -83,11 +94,11 @@ fn secret_is_not_exposed_and_can_be_updated_or_cleared() {
     let cleared_desc = describe(&entries[idx], &prefs);
     assert_eq!(cleared_desc["fields"][0]["configured"], false);
     assert!(
-        !prefs
-            .extension_options
+        prefs
+            .secret_extension_options
             .get("mioclip.search")
-            .unwrap()
-            .contains_key("engine")
+            .and_then(|m| m.get("engine"))
+            .is_none()
     );
 }
 
@@ -347,4 +358,61 @@ fn range_options_describe_unit_and_validate_bounds() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn path_option_is_stored_in_local_extension_options_only() {
+    let val = json!({
+        "name": "Paths",
+        "identifier": "ext.paths",
+        "options": [
+            { "identifier": "exe", "type": "path" },
+            { "identifier": "label", "type": "string" }
+        ],
+        "actions": [{
+            "title": "Run",
+            "javascript": "return mioclip.options.exe;"
+        }]
+    });
+    let built = mioclip_ext::Extension::from_value(&val).unwrap();
+    let entry = ExtensionEntry {
+        path: std::path::PathBuf::from("Paths.mioclipext"),
+        identifier: Some("ext.paths".into()),
+        state: mioclip_ext::registry::ExtensionState::Enabled,
+        warnings: Vec::new(),
+        error: None,
+        name: built.extension.name.clone(),
+        action_count: built.extension.actions.len(),
+        extension: Some(built.extension),
+    };
+    let entries = vec![entry];
+    let mut prefs = Settings::default();
+
+    edit(
+        &entries,
+        &mut prefs,
+        r#"["ext.paths",{"exe":"C:\\Tools\\app.exe","label":"Demo"}]"#,
+    )
+    .unwrap();
+
+    assert_eq!(
+        prefs.local_extension_options["ext.paths"]["exe"],
+        r"C:\Tools\app.exe"
+    );
+    assert!(
+        prefs
+            .extension_options
+            .get("ext.paths")
+            .and_then(|m| m.get("exe"))
+            .is_none()
+    );
+    assert_eq!(prefs.extension_options["ext.paths"]["label"], "Demo");
+    let merged = prefs.merged_extension_options();
+    assert_eq!(
+        catalog::flatten_options(&entries, &merged)["exe"],
+        r"C:\Tools\app.exe"
+    );
+    let desc = describe(&entries[0], &prefs);
+    assert_eq!(desc["fields"][0]["value"], r"C:\Tools\app.exe");
+    assert_eq!(desc["fields"][1]["value"], "Demo");
 }

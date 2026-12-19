@@ -28,7 +28,7 @@ try {
     # and PowerShell turns that into terminating errors the moment it goes
     # through a pipeline. mioclip writes its own log file instead — the path is
     # printed on its first line.
-    Write-Host '    log file: %LOCALAPPDATA%\com.unifan.mioclip\mioclip.log' -ForegroundColor DarkGray
+    Write-Host '    log file: %LOCALAPPDATA%\com.unifan.mioclip\local\mioclip.log' -ForegroundColor DarkGray
 
     if ($Example) {
         # Each example lives in the crate that owns what it exercises.

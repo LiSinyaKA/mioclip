@@ -44,7 +44,7 @@ impl SubscriptionManager {
         };
 
         let index_path = dir.join("rule_subscriptions.json");
-        let cache_dir = dir.join("rules_cache");
+        let cache_dir = dir.join("local").join("rules_cache");
 
         if !index_path.exists() {
             let mut mgr = Self {
@@ -98,7 +98,8 @@ impl SubscriptionManager {
 
         let mut upgraded_seed = false;
         for rec in &mut mgr.records {
-            let cache_path = cache_dir.join(format!("{}.json", rec.id));
+            let is_local = rec.url.is_none();
+            let cache_path = manifest_path_in(&mgr.base_dir.clone().unwrap(), &rec.id, is_local);
             match fs::read_to_string(&cache_path) {
                 Ok(raw) => match parse_and_validate_manifest(&raw, CURRENT_APP_VERSION) {
                     Ok(mut manifest) => {
@@ -130,9 +131,15 @@ impl SubscriptionManager {
                     }
                 },
                 Err(_) if rec.id == OFFICIAL_SUBSCRIPTION_ID => {
-                    if let Ok(manifest) =
+                    if let Ok(mut manifest) =
                         parse_and_validate_manifest(SEED_OFFICIAL_MANIFEST, CURRENT_APP_VERSION)
                     {
+                        let disabled: HashSet<&str> =
+                            rec.disabled_rule_ids.iter().map(String::as_str).collect();
+                        for item in &mut manifest.items {
+                            item.enabled = item.status == RuleSupportStatus::Supported
+                                && !disabled.contains(item.id.as_str());
+                        }
                         let _ = write_atomic(&cache_path, SEED_OFFICIAL_MANIFEST.as_bytes());
                         mgr.manifests.insert(rec.id.clone(), manifest);
                     }
@@ -140,6 +147,7 @@ impl SubscriptionManager {
                 Err(_) => {}
             }
         }
+        let _ = cache_dir;
         if upgraded_seed {
             let _ = mgr.persist_index();
         }
@@ -166,10 +174,14 @@ impl SubscriptionManager {
         }
     }
 
-    fn cache_path(&self, id: &str) -> Option<PathBuf> {
+    fn manifest_path(&self, id: &str, is_local: bool) -> Option<PathBuf> {
         self.base_dir
             .as_ref()
-            .map(|d| d.join("rules_cache").join(format!("{id}.json")))
+            .map(|d| manifest_path_in(d, id, is_local))
+    }
+
+    fn cache_path(&self, id: &str) -> Option<PathBuf> {
+        self.manifest_path(id, false)
     }
 
     fn persist_index(&self) -> Result<(), String> {
@@ -222,7 +234,8 @@ impl SubscriptionManager {
             let Some(url) = &rec.url else {
                 continue;
             };
-            if !force && !is_startup {
+            let has_cache = self.manifests.contains_key(&rec.id);
+            if has_cache && !force && !is_startup {
                 let ttl_sec = self
                     .manifests
                     .get(&rec.id)
@@ -235,7 +248,8 @@ impl SubscriptionManager {
                     continue;
                 }
             }
-            targets.push((rec.id.clone(), url.clone(), rec.etag.clone()));
+            let etag = if has_cache { rec.etag.clone() } else { None };
+            targets.push((rec.id.clone(), url.clone(), etag));
         }
         targets
     }
@@ -336,8 +350,12 @@ impl SubscriptionManager {
         }
 
         let id = probe.manifest.id.clone();
-        if let Some(path) = self.cache_path(&id) {
+        let is_local = probe.source_url.is_none();
+        if let Some(path) = self.manifest_path(&id, is_local) {
             write_atomic(&path, probe.raw_json.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        if let Some(other) = self.manifest_path(&id, !is_local) {
+            let _ = fs::remove_file(other);
         }
 
         let rec = RuleSubscriptionRecord {
@@ -407,9 +425,11 @@ impl SubscriptionManager {
                 manifest.id, id
             ));
         }
-        let path = self.cache_path(id);
-        if let Some(p) = path {
+        if let Some(p) = self.manifest_path(id, false) {
             write_atomic(&p, raw_json.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        if let Some(local_old) = self.manifest_path(id, true) {
+            let _ = fs::remove_file(local_old);
         }
         let rec = self
             .records
@@ -437,7 +457,10 @@ impl SubscriptionManager {
             return Err("Unknown subscription".into());
         }
         self.manifests.remove(id);
-        if let Some(path) = self.cache_path(id) {
+        if let Some(path) = self.manifest_path(id, false) {
+            let _ = fs::remove_file(path);
+        }
+        if let Some(path) = self.manifest_path(id, true) {
             let _ = fs::remove_file(path);
         }
         self.persist_index()
@@ -496,6 +519,16 @@ impl SubscriptionManager {
                 }
             })
             .collect()
+    }
+}
+
+fn manifest_path_in(dir: &std::path::Path, id: &str, is_local: bool) -> PathBuf {
+    if is_local {
+        dir.join("rules").join(format!("{id}.json"))
+    } else {
+        dir.join("local")
+            .join("rules_cache")
+            .join(format!("{id}.json"))
     }
 }
 

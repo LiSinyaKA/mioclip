@@ -219,7 +219,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 impl UsageStats {
     fn stats_path() -> Option<PathBuf> {
-        settings::config_dir().map(|d| d.join("stats.json"))
+        settings::local_dir().map(|d| d.join("stats.json"))
     }
 
     pub fn load() -> Self {

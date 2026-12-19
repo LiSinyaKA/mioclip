@@ -162,7 +162,7 @@ fn deep_link_and_candidate_mirror_order() {
 fn seed_upgrade_replaces_older_cached_official_and_blocks_remote_downgrade() {
     let dir = std::env::temp_dir().join("mioclip-subs-seed-upgrade-test");
     let _ = fs::remove_dir_all(&dir);
-    let cache_dir = dir.join("rules_cache");
+    let cache_dir = dir.join("local").join("rules_cache");
     fs::create_dir_all(&cache_dir).unwrap();
 
     let older_json = r#"{
@@ -204,7 +204,7 @@ fn seed_upgrade_replaces_older_cached_official_and_blocks_remote_downgrade() {
 
     let mut mgr = SubscriptionManager::load_in(Some(dir.clone()));
     let manifest = &mgr.manifests[OFFICIAL_SUBSCRIPTION_ID];
-    assert_eq!(manifest.version, "1.2.1");
+    assert_eq!(manifest.version, "1.2.2");
     assert!(manifest.items.iter().any(|i| i.id == "fork-git-client"));
     assert!(
         !manifest
@@ -227,12 +227,94 @@ fn seed_upgrade_replaces_older_cached_official_and_blocks_remote_downgrade() {
     }]);
 
     let after = SubscriptionManager::load_in(Some(dir.clone()));
-    assert_eq!(after.manifests[OFFICIAL_SUBSCRIPTION_ID].version, "1.2.1");
+    assert_eq!(after.manifests[OFFICIAL_SUBSCRIPTION_ID].version, "1.2.2");
     assert!(
         after.manifests[OFFICIAL_SUBSCRIPTION_ID]
             .items
             .iter()
             .any(|i| i.id == "fork-git-client")
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn missing_cache_ignores_etag_and_local_rules_live_in_rules_dir() {
+    let dir = std::env::temp_dir().join("mioclip-subs-missing-cache-test");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    // 1. Online sub with fresh timestamp & etag but missing cache file -> must bypass TTL and omit etag
+    let index_json = serde_json::json!({
+        "initialized": true,
+        "subscriptions": [
+            {
+                "id": "third-party",
+                "url": "https://example.com/rules.json",
+                "enabled": true,
+                "disabledRuleIds": [],
+                "etag": "\"stale-etag\"",
+                "lastSyncedMs": 4_102_444_800_000u64
+            },
+            {
+                "id": OFFICIAL_SUBSCRIPTION_ID,
+                "url": OFFICIAL_RULES_URL,
+                "enabled": true,
+                "disabledRuleIds": ["image-viewers"]
+            }
+        ]
+    });
+    fs::write(
+        dir.join("rule_subscriptions.json"),
+        serde_json::to_vec_pretty(&index_json).unwrap(),
+    )
+    .unwrap();
+
+    let mut mgr = SubscriptionManager::load_in(Some(dir.clone()));
+    let targets = mgr.sync_targets("third-party", false);
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].0, "third-party");
+    assert!(targets[0].2.is_none(), "missing cache must drop etag");
+
+    // Missing official cache re-seeds while keeping disabled_rule_ids
+    let official = &mgr.manifests[OFFICIAL_SUBSCRIPTION_ID];
+    assert!(
+        !official
+            .items
+            .iter()
+            .find(|i| i.id == "image-viewers")
+            .unwrap()
+            .enabled
+    );
+
+    // 2. Local-imported pack (url: None) persists under rules/<id>.json, not local/rules_cache/
+    let local_raw = r#"{
+      "schema": "mioclip.rules/v1",
+      "id": "my-local-pack",
+      "name": "Local Pack",
+      "version": "1.0.0",
+      "rules": [
+        { "id": "local-site", "name": "Site", "kind": "website", "patterns": ["local.example"] }
+      ]
+    }"#;
+    let manifest = parse_and_validate_manifest(local_raw, CURRENT_APP_VERSION).unwrap();
+    mgr.install_probe(
+        PendingProbe {
+            ticket: "t1".into(),
+            raw_json: local_raw.into(),
+            manifest,
+            source_url: None,
+            etag: None,
+        },
+        None,
+    )
+    .unwrap();
+    assert!(dir.join("rules").join("my-local-pack.json").is_file());
+    assert!(
+        !dir.join("local")
+            .join("rules_cache")
+            .join("my-local-pack.json")
+            .exists()
     );
 
     let _ = fs::remove_dir_all(&dir);

@@ -257,6 +257,7 @@ fn translate_en(key: &str) -> Option<&'static str> {
         }
         "导出备份" => "Export Backup",
         "导入备份" => "Import Backup",
+        "打开数据目录" => "Open Data Folder",
         "云端同步" => "Cloud Sync",
         "支持坚果云、Nextcloud、Alist、群晖等 WebDAV，或 AWS S3、Cloudflare R2、MinIO、阿里云 OSS、腾讯云 COS 等对象存储。凭据通过 Windows DPAPI 加密保存于本机，且不会打包进备份。" => {
             "Supports Jianguoyun, Nextcloud, Alist, Synology WebDAV, or AWS S3, Cloudflare R2, MinIO, OSS, and COS. Credentials are encrypted locally with Windows DPAPI and excluded from backups."

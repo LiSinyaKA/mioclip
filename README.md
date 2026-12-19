@@ -54,7 +54,7 @@ Visit the [Official Website](https://mioclip.github.io/) or [GitHub Releases](ht
 - **Portable Archive (`*-windows-x86_64.zip`)**: Extract anywhere and run `MioClip.exe` alongside its `nsh/` resource folder.
 - **Built-in Signed Updater**: Automatic update checks with priority mirror switching and signature verification.
 
-User settings are stored under `%LOCALAPPDATA%\com.unifan.mioclip\` (with clean split between syncable `settings.json` and machine-local `locals.json`).
+User settings are stored under `%LOCALAPPDATA%\com.unifan.mioclip\` (with syncable `settings.json`, `rule_subscriptions.json`, `rules\`, and `extensions\` at the root, and machine-local `locals.json`, `secrets.json`, `cloud_sync.json`, `stats.json`, `mioclip.log`, and `rules_cache\` isolated under `local\`).
 
 ---
 

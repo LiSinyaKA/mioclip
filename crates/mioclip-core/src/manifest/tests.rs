@@ -299,6 +299,55 @@ fn remote_and_office_adapters_and_unknown_place_compat() {
 }
 
 #[test]
+fn platform_isolation_filters_rules_and_defaults_safely() {
+    let raw = r#"{
+      "schema": "mioclip.rules/v1",
+      "id": "multi-os",
+      "name": "Multi OS",
+      "version": "1.0.0",
+      "platforms": ["windows"],
+      "rules": [
+        { "id": "win-inherited", "name": "Win", "kind": "app", "match": { "process": ["a.exe"] }, "mode": "disabled" },
+        { "id": "mac-override", "name": "Mac", "kind": "app", "platforms": ["macos"], "match": { "process": ["com.apple.Preview"] }, "mode": "disabled" },
+        { "id": "linux-override", "name": "Linux", "kind": "app", "platforms": ["linux"], "match": { "process": ["gedit"] }, "mode": "disabled" }
+      ]
+    }"#;
+    let win =
+        parse_and_validate_manifest_for_platform(raw, "0.1.6", RulePlatform::Windows).unwrap();
+    assert_eq!(win.items.len(), 1);
+    assert_eq!(win.items[0].id, "win-inherited");
+
+    let mac = parse_and_validate_manifest_for_platform(raw, "0.1.6", RulePlatform::Macos).unwrap();
+    assert_eq!(mac.items.len(), 1);
+    assert_eq!(mac.items[0].id, "mac-override");
+
+    let linux =
+        parse_and_validate_manifest_for_platform(raw, "0.1.6", RulePlatform::Linux).unwrap();
+    assert_eq!(linux.items.len(), 1);
+    assert_eq!(linux.items[0].id, "linux-override");
+
+    // Without top-level or item-level platforms: website applies everywhere, app defaults to Windows.
+    let implicit = r#"{
+      "schema": "mioclip.rules/v1",
+      "id": "implicit-os",
+      "name": "Implicit OS",
+      "version": "1.0.0",
+      "rules": [
+        { "id": "site-all", "name": "Site", "kind": "website", "patterns": ["figma.com"] },
+        { "id": "app-win", "name": "App", "kind": "app", "match": { "process": ["notepad.exe"] }, "mode": "pure_uia" }
+      ]
+    }"#;
+    let mac_imp =
+        parse_and_validate_manifest_for_platform(implicit, "0.1.6", RulePlatform::Macos).unwrap();
+    assert_eq!(mac_imp.items.len(), 1);
+    assert_eq!(mac_imp.items[0].id, "site-all");
+
+    let win_imp =
+        parse_and_validate_manifest_for_platform(implicit, "0.1.6", RulePlatform::Windows).unwrap();
+    assert_eq!(win_imp.items.len(), 2);
+}
+
+#[test]
 fn negative_matchers_priority_shortcuts_triggers_and_insets_work() {
     let raw = r#"{
           "schema": "mioclip.rules/v1",

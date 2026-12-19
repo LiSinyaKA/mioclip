@@ -138,13 +138,7 @@ pub fn export_local(path: &str, include_secrets: bool) -> Result<BackupSummary, 
     let (zip_bytes, mut summary) = {
         let model = MODEL.lock().unwrap();
         let subs_count = model.subs.describe_all(false).len();
-        archive::create_backup_bytes(
-            &dir,
-            &model.prefs,
-            &model.entries,
-            subs_count,
-            include_secrets,
-        )?
+        archive::create_backup_bytes(&dir, &model.prefs, subs_count, include_secrets)?
     };
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建导出目录失败: {e}"))?;
@@ -165,7 +159,7 @@ pub fn restore_local(path: &str) -> Result<BackupRestoreReport, String> {
     let dir = require_config_dir()?;
     let bytes = fs::read(path.trim()).map_err(|e| format!("读取备份文件失败: {e}"))?;
     let mut model = MODEL.lock().unwrap();
-    let report = archive::restore_backup_bytes(&dir, &model.prefs, &model.entries, &bytes)?;
+    let report = archive::restore_backup_bytes(&dir, &bytes)?;
     model.reload_after_restore();
     Ok(report)
 }
@@ -192,13 +186,7 @@ pub fn upload_cloud(provider: &str) -> Result<CloudUploadReport, String> {
     let (zip_bytes, summary) = {
         let model = MODEL.lock().unwrap();
         let subs_count = model.subs.describe_all(false).len();
-        archive::create_backup_bytes(
-            &dir,
-            &model.prefs,
-            &model.entries,
-            subs_count,
-            include_secrets,
-        )?
+        archive::create_backup_bytes(&dir, &model.prefs, subs_count, include_secrets)?
     };
 
     let remote_url = match prov {
@@ -264,7 +252,7 @@ pub fn restore_cloud(provider: &str) -> Result<BackupRestoreReport, String> {
 
     let report = {
         let mut model = MODEL.lock().unwrap();
-        let rep = archive::restore_backup_bytes(&dir, &model.prefs, &model.entries, &bytes)?;
+        let rep = archive::restore_backup_bytes(&dir, &bytes)?;
         model.reload_after_restore();
         rep
     };
@@ -298,4 +286,169 @@ pub fn clear_cloud(provider: &str) -> Result<(), String> {
     }
     *PENDING_CLOUD.lock().unwrap() = None;
     config::save_to(&dir, &cfg)
+}
+
+#[cfg(target_os = "windows")]
+fn normalize_path_for_shell(path: &Path) -> std::path::PathBuf {
+    let raw = path.to_string_lossy();
+    let trimmed = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        raw.into_owned()
+    };
+    std::path::PathBuf::from(trimmed.replace('/', "\\"))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn normalize_path_for_shell(path: &Path) -> std::path::PathBuf {
+    path.to_path_buf()
+}
+
+#[cfg(target_os = "windows")]
+struct ComStaGuard {
+    initialized: bool,
+}
+
+#[cfg(target_os = "windows")]
+impl ComStaGuard {
+    fn enter() -> Self {
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
+        };
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        Self {
+            initialized: hr.is_ok(),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ComStaGuard {
+    fn drop(&mut self) {
+        if self.initialized {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
+}
+
+fn spawn_file_manager_worker(task: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name("open-file-manager".to_owned())
+        .spawn(move || {
+            if let Err(err) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)) {
+                tracing::error!("打开文件管理器后台线程异常: {:?}", err);
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| format!("启动打开目录线程失败: {e}"))
+}
+
+#[cfg(target_os = "windows")]
+fn to_wide_null(s: &std::ffi::OsStr) -> Result<Vec<u16>, std::io::Error> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut wide: Vec<u16> = s.encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path contains NUL byte",
+        ));
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+fn open_dir_in_default_manager_blocking(path: &Path) {
+    if let Err(err) = fs::create_dir_all(path) {
+        tracing::warn!("创建数据目录失败: path={} err={}", path.display(), err);
+    }
+    let normalized = normalize_path_for_shell(path);
+    if !normalized.exists() {
+        tracing::warn!("无法打开不存在的目录: {}", normalized.display());
+        return;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+        use windows::core::PCWSTR;
+
+        let _com = ComStaGuard::enter();
+        let shell_res = to_wide_null(normalized.as_os_str()).map(|target| {
+            let op: Vec<u16> = "open\0".encode_utf16().collect();
+            let hinst = unsafe {
+                ShellExecuteW(
+                    None,
+                    PCWSTR(op.as_ptr()),
+                    PCWSTR(target.as_ptr()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    SW_SHOW,
+                )
+            };
+            hinst.0 as isize
+        });
+        match shell_res {
+            Ok(code) if code > 32 => return,
+            Ok(code) => {
+                tracing::warn!(
+                    "默认方式打开目录失败，回退资源管理器: path={} code={code}",
+                    normalized.display()
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "构造目录路径失败，回退资源管理器: path={} err={err}",
+                    normalized.display()
+                );
+            }
+        }
+        if let Err(spawn_err) = std::process::Command::new("explorer")
+            .arg(&normalized)
+            .spawn()
+        {
+            tracing::warn!(
+                "explorer 打开目录失败: path={} err={spawn_err}",
+                normalized.display()
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = normalized;
+    }
+}
+
+/// Opens the MioClip data directory in the user's default file manager on a detached
+/// COM STA worker thread so third-party file managers work and the UI never blocks.
+pub fn open_data_dir() -> Result<(), String> {
+    let dir = require_config_dir()?;
+    spawn_file_manager_worker(move || open_dir_in_default_manager_blocking(&dir))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_path_for_shell;
+
+    #[test]
+    fn normalize_path_for_shell_strips_verbatim_and_normalizes_slashes() {
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(
+                normalize_path_for_shell(std::path::Path::new(
+                    r"\\?\C:\Users\demo/AppData/Local\com.unifan.mioclip"
+                )),
+                std::path::PathBuf::from(r"C:\Users\demo\AppData\Local\com.unifan.mioclip")
+            );
+            assert_eq!(
+                normalize_path_for_shell(std::path::Path::new(r"\\?\UNC\server\share/mioclip")),
+                std::path::PathBuf::from(r"\\server\share\mioclip")
+            );
+        }
+    }
 }

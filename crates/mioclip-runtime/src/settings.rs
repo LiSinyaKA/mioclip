@@ -18,6 +18,23 @@ use serde_json::{Map, Value, json};
 /// Bumped when a change needs migrating rather than merely defaulting.
 pub const CURRENT_VERSION: u64 = 1;
 
+pub const CURRENT_PLATFORM: &str = if cfg!(target_os = "windows") {
+    "windows"
+} else if cfg!(target_os = "macos") {
+    "macos"
+} else {
+    "linux"
+};
+
+fn normalize_platform_key(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "windows" | "win" | "win32" => "windows".into(),
+        "macos" | "mac" | "darwin" | "osx" => "macos".into(),
+        "linux" => "linux".into(),
+        other => other.to_owned(),
+    }
+}
+
 /// Visual feedback mode shown after clicking an action button on the floating toolbar.
 /// Serialized as an integer in `settings.json` for forward extensibility:
 /// `0` = Off (close immediately without confirmation feedback),
@@ -78,12 +95,23 @@ pub struct Settings {
     /// identifier. Anything absent uses the option's declared default.
     pub extension_options:
         std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    /// Secret extension option values (`OptionType::Secret`), persisted separately
+    /// in `local/secrets.json` so `settings.json` never contains API keys.
+    pub secret_extension_options:
+        std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    /// Machine-local extension option values (currently `OptionType::Path`),
+    /// stored under `local/locals.json` and excluded from sync/backups.
+    pub local_extension_options:
+        std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     /// Online update source URLs for extensions installed via online packages.
     pub extension_sources: std::collections::HashMap<String, String>,
     /// Custom icon or display overrides for extensions (ext_id -> icon_name or "text").
     pub extension_icons: std::collections::HashMap<String, String>,
-    /// List of application capture strategy rules.
+    /// List of application capture strategy rules for the current OS.
     pub app_rules: Vec<mioclip_core::AppRule>,
+    /// Application rules belonging to other operating systems, preserved across
+    /// load/save/sync so multi-OS backups never overwrite each other.
+    pub other_platform_app_rules: std::collections::HashMap<String, Vec<mioclip_core::AppRule>>,
     /// List of website / domain rules excluded from automatic selection popup.
     pub excluded_urls: Vec<String>,
     /// UI Theme mode: 0 = System, 1 = Dark, 2 = Light.
@@ -122,9 +150,12 @@ impl Default for Settings {
             ],
             disabled_extensions: vec!["mioclip.upper".into(), "mioclip.lower".into()],
             extension_options: std::collections::HashMap::new(),
+            secret_extension_options: std::collections::HashMap::new(),
+            local_extension_options: std::collections::HashMap::new(),
             extension_sources: std::collections::HashMap::new(),
             extension_icons: std::collections::HashMap::new(),
             app_rules: Vec::new(),
+            other_platform_app_rules: std::collections::HashMap::new(),
             excluded_urls: Vec::new(),
             theme: 0,
             language: 0,
@@ -147,6 +178,8 @@ const KNOWN: &[&str] = &[
     "extension order",
     "disabled extensions",
     "extension options",
+    "secret extension options",
+    "local extension options",
     "extension sources",
     "extension icons",
     "app rules",
@@ -174,8 +207,51 @@ impl Settings {
         self.extension_order.retain(|x| x != id);
         self.disabled_extensions.retain(|x| x != id);
         self.extension_options.remove(id);
+        self.secret_extension_options.remove(id);
+        self.local_extension_options.remove(id);
         self.extension_sources.remove(id);
         self.extension_icons.remove(id);
+    }
+
+    /// Returns syncable extension options overlaid with secret and machine-local (`Path`) options.
+    pub fn merged_extension_options(
+        &self,
+    ) -> std::collections::HashMap<String, std::collections::HashMap<String, String>> {
+        let mut merged = self.extension_options.clone();
+        for (ext_id, secret_opts) in &self.secret_extension_options {
+            merged
+                .entry(ext_id.clone())
+                .or_default()
+                .extend(secret_opts.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        for (ext_id, local_opts) in &self.local_extension_options {
+            merged
+                .entry(ext_id.clone())
+                .or_default()
+                .extend(local_opts.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        merged
+    }
+
+    /// Returns syncable + secret + machine-local options merged for a single extension ID.
+    pub fn merged_extension_options_for(
+        &self,
+        id: &str,
+    ) -> Option<std::collections::HashMap<String, String>> {
+        let synced = self.extension_options.get(id);
+        let secret = self.secret_extension_options.get(id);
+        let local = self.local_extension_options.get(id);
+        if synced.is_none() && secret.is_none() && local.is_none() {
+            return None;
+        }
+        let mut out = synced.cloned().unwrap_or_default();
+        if let Some(secret_opts) = secret {
+            out.extend(secret_opts.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        if let Some(local_opts) = local {
+            out.extend(local_opts.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        Some(out)
     }
 }
 
@@ -238,44 +314,50 @@ impl Settings {
         string_list("extension order", &mut settings.extension_order);
         string_list("disabled extensions", &mut settings.disabled_extensions);
 
-        if let Some(rules_val) = map.get("app rules")
-            && let Ok(rules) =
-                serde_json::from_value::<Vec<mioclip_core::AppRule>>(rules_val.clone())
-        {
-            settings.app_rules = rules;
-        }
-        string_list("excluded urls", &mut settings.excluded_urls);
-
-        match map.get("extension options") {
-            None => {}
-            Some(Value::Object(per_extension)) => {
-                for (extension, value) in per_extension {
-                    let Value::Object(fields) = value else {
-                        warnings.push(format!(
-                            "\"extension options\".{extension:?} should hold string values; skipping it"
-                        ));
-                        continue;
-                    };
-                    let entry = settings
-                        .extension_options
-                        .entry(extension.clone())
-                        .or_default();
-                    for (key, value) in fields {
-                        match value.as_str() {
-                            Some(text) => {
-                                entry.insert(key.clone(), text.to_string());
-                            }
-                            None => warnings.push(format!(
-                                "\"extension options\".{extension:?}.{key:?} should be a string; skipping it"
-                            )),
+        match map.get("app rules") {
+            Some(Value::Object(by_os)) => {
+                for (os_key, rules_val) in by_os {
+                    if let Ok(rules) =
+                        serde_json::from_value::<Vec<mioclip_core::AppRule>>(rules_val.clone())
+                    {
+                        let norm = normalize_platform_key(os_key);
+                        if norm == CURRENT_PLATFORM {
+                            settings.app_rules = rules;
+                        } else {
+                            settings.other_platform_app_rules.insert(norm, rules);
                         }
                     }
                 }
             }
-            Some(other) => warnings.push(format!(
-                "\"extension options\" should be an object of objects, found {other}"
-            )),
+            Some(rules_val @ Value::Array(_)) => {
+                if let Ok(rules) =
+                    serde_json::from_value::<Vec<mioclip_core::AppRule>>(rules_val.clone())
+                {
+                    settings.app_rules = rules;
+                }
+            }
+            _ => {}
         }
+        string_list("excluded urls", &mut settings.excluded_urls);
+
+        Self::parse_extension_options_map(
+            map,
+            "extension options",
+            &mut settings.extension_options,
+            &mut warnings,
+        );
+        Self::parse_extension_options_map(
+            map,
+            "secret extension options",
+            &mut settings.secret_extension_options,
+            &mut warnings,
+        );
+        Self::parse_extension_options_map(
+            map,
+            "local extension options",
+            &mut settings.local_extension_options,
+            &mut warnings,
+        );
 
         match map.get("extension sources") {
             None => {}
@@ -416,7 +498,62 @@ impl Settings {
         (settings, warnings)
     }
 
+    fn parse_nested_string_map(
+        per_extension: &Map<String, Value>,
+        label: &str,
+        target: &mut std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+        warnings: &mut Vec<String>,
+    ) {
+        for (extension, value) in per_extension {
+            let Value::Object(fields) = value else {
+                warnings.push(format!(
+                    "{label}.{extension:?} should hold string values; skipping it"
+                ));
+                continue;
+            };
+            let entry = target.entry(extension.clone()).or_default();
+            for (key, value) in fields {
+                match value.as_str() {
+                    Some(text) => {
+                        entry.insert(key.clone(), text.to_string());
+                    }
+                    None => warnings.push(format!(
+                        "{label}.{extension:?}.{key:?} should be a string; skipping it"
+                    )),
+                }
+            }
+        }
+    }
+
+    fn parse_extension_options_map(
+        map: &Map<String, Value>,
+        key_name: &str,
+        target: &mut std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+        warnings: &mut Vec<String>,
+    ) {
+        match map.get(key_name) {
+            None => {}
+            Some(Value::Object(per_extension)) => {
+                Self::parse_nested_string_map(per_extension, key_name, target, warnings);
+            }
+            Some(other) => warnings.push(format!(
+                "{key_name:?} should be an object of objects, found {other}"
+            )),
+        }
+    }
+
     pub fn to_value(&self) -> Value {
+        let mut by_os = Map::new();
+        for (os_key, rules) in &self.other_platform_app_rules {
+            if let Ok(val) = serde_json::to_value(rules) {
+                by_os.insert(os_key.clone(), val);
+            }
+        }
+        if let Ok(val) = serde_json::to_value(&self.app_rules) {
+            by_os.insert(CURRENT_PLATFORM.to_owned(), val);
+        }
+        let app_rules_val = Value::Object(by_os);
+
         let mut map = match json!({
             "version": CURRENT_VERSION,
             "auto trigger": self.auto_trigger,
@@ -429,9 +566,10 @@ impl Settings {
             "extension order": self.extension_order,
             "disabled extensions": self.disabled_extensions,
             "extension options": self.extension_options,
+            "local extension options": self.local_extension_options,
             "extension sources": self.extension_sources,
             "extension icons": self.extension_icons,
-            "app rules": self.app_rules,
+            "app rules": app_rules_val,
             "excluded urls": self.excluded_urls,
             "theme": self.theme,
             "language": self.language,
@@ -448,24 +586,53 @@ impl Settings {
         Value::Object(map)
     }
 
-    /// Only these keys may cross devices. Unclassified fields stay local.
+    /// Only these keys may cross devices. Visual display preferences
+    /// (`theme`, `accent`, `window material`) and machine-local keys (`hotkey`,
+    /// `shortcut enabled`, `start with windows`, `silent start`,
+    /// `update priority`, `local extension options`) stay in `local/locals.json`.
+    /// `secret extension options` are persisted separately in `local/secrets.json`.
     fn shared(key: &str) -> bool {
         matches!(
             key,
             "version"
                 | "auto trigger"
+                | "clipboard fallback"
                 | "hold trigger"
                 | "hold trigger ms"
                 | "bar offset"
                 | "extension order"
                 | "disabled extensions"
+                | "extension options"
+                | "extension sources"
                 | "extension icons"
-                | "theme"
+                | "app rules"
+                | "excluded urls"
                 | "language"
                 | "click feedback"
-                | "accent"
-                | "window material"
         )
+    }
+
+    fn locals_path(settings_path: &Path) -> PathBuf {
+        settings_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .join("local")
+            .join("locals.json")
+    }
+
+    fn secrets_path(settings_path: &Path) -> PathBuf {
+        settings_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .join("local")
+            .join("secrets.json")
+    }
+
+    /// Serialized contents of `local/secrets.json`.
+    pub fn secret_value(&self) -> Value {
+        serde_json::to_value(&self.secret_extension_options).unwrap_or_else(|_| json!({}))
     }
 
     /// The only export intended for synchronization.
@@ -483,7 +650,7 @@ impl Settings {
         value
             .as_object_mut()
             .unwrap()
-            .retain(|key, _| !Self::shared(key));
+            .retain(|key, _| !Self::shared(key) && key != "secret extension options");
         value
     }
 
@@ -491,7 +658,11 @@ impl Settings {
         let map = shared.as_object_mut().unwrap();
         map.retain(|key, _| Self::shared(key));
         if let Value::Object(local) = local {
-            map.extend(local.into_iter().filter(|(key, _)| !Self::shared(key)));
+            map.extend(
+                local
+                    .into_iter()
+                    .filter(|(key, _)| !Self::shared(key) && key != "secret extension options"),
+            );
         }
         shared
     }
@@ -499,9 +670,19 @@ impl Settings {
     pub fn load(path: &Path) -> (Self, Vec<String>) {
         let mut warnings = Vec::new();
         let shared = Self::read_file(path, &mut warnings);
-        let local = Self::read_file(&path.with_file_name("locals.json"), &mut warnings);
-        let (settings, validation) = Self::from_value(&Self::combine(shared, local));
+        let local = Self::read_file(&Self::locals_path(path), &mut warnings);
+        let (mut settings, validation) = Self::from_value(&Self::combine(shared, local));
         warnings.extend(validation);
+        if let Value::Object(secrets_obj) =
+            Self::read_file(&Self::secrets_path(path), &mut warnings)
+        {
+            Self::parse_nested_string_map(
+                &secrets_obj,
+                "secrets.json",
+                &mut settings.secret_extension_options,
+                &mut warnings,
+            );
+        }
         (settings, warnings)
     }
 
@@ -541,7 +722,17 @@ impl Settings {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        Self::write_file(&path.with_file_name("locals.json"), &self.local_value())?;
+        Self::write_file(&Self::locals_path(path), &self.local_value())?;
+        let secrets_path = Self::secrets_path(path);
+        if self.secret_extension_options.is_empty() {
+            match std::fs::remove_file(&secrets_path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        } else {
+            Self::write_file(&secrets_path, &self.secret_value())?;
+        }
         Self::write_file(path, &self.sync_value())
     }
 
@@ -552,6 +743,11 @@ impl Settings {
             }
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
             _ => {}
+        }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
         }
         let text = serde_json::to_string_pretty(value)?;
 
@@ -601,6 +797,11 @@ pub fn config_dir() -> Option<PathBuf> {
 
 pub fn config_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("settings.json"))
+}
+
+/// Directory for machine-local files excluded from sync and backups.
+pub fn local_dir() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("local"))
 }
 
 /// Where extensions are looked for.
@@ -755,33 +956,82 @@ mod tests {
     #[test]
     fn sync_cannot_read_or_override_local_fields() {
         let (settings, _) = Settings::from_value(&json!({
-            "hotkey":"Ctrl+Alt+T", "update priority":"official", "future field":true,
-            "extension options":{"demo":{"token":"private"}}, "theme":1, "accent":"purple"
+            "hotkey":"Ctrl+Alt+T",
+            "shortcut enabled":true,
+            "start with windows":true,
+            "silent start":true,
+            "update priority":"official",
+            "future field":true,
+            "clipboard fallback":false,
+            "extension options":{"demo":{"note":"hello"}},
+            "secret extension options":{"demo":{"token":"private"}},
+            "local extension options":{"demo":{"binPath":"C:\\tool.exe"}},
+            "extension sources":{"demo":"https://example.com/demo.zip"},
+            "app rules":[],
+            "excluded urls":["figma.com"],
+            "theme":1,
+            "accent":"purple",
+            "window material":"acrylic",
+            "language":2
         }));
         let shared = settings.sync_value();
         for key in [
-            "extension options",
-            "extension sources",
+            "theme",
+            "accent",
+            "window material",
             "hotkey",
+            "shortcut enabled",
+            "start with windows",
+            "silent start",
             "update priority",
-            "app rules",
-            "excluded urls",
+            "local extension options",
+            "secret extension options",
             "future field",
         ] {
-            assert!(shared.get(key).is_none());
+            assert!(shared.get(key).is_none(), "unexpected shared key: {key}");
         }
-        assert_eq!(shared["accent"], "purple");
+        for key in [
+            "clipboard fallback",
+            "extension options",
+            "extension sources",
+            "app rules",
+            "excluded urls",
+            "language",
+        ] {
+            assert!(shared.get(key).is_some(), "missing shared key: {key}");
+        }
         let mut local = settings.local_value();
-        assert!(local.get("theme").is_none());
+        assert!(local.get("language").is_none());
+        assert!(local.get("extension options").is_none());
+        assert!(local.get("secret extension options").is_none());
+        assert_eq!(local["theme"], 1);
+        assert_eq!(local["accent"], "purple");
+        assert_eq!(local["window material"], "acrylic");
+        assert_eq!(
+            local["local extension options"]["demo"]["binPath"],
+            "C:\\tool.exe"
+        );
         assert_eq!(local["future field"], true);
-        local["theme"] = json!(1);
+        local["language"] = json!(1);
         let merged = Settings::combine(
-            json!({"theme":2,"hotkey":"bad","extension options":{},"injected":1}),
+            json!({
+                "language":2,
+                "theme":0,
+                "hotkey":"bad",
+                "extension options":{"demo":{"note":"synced"}},
+                "local extension options":{"demo":{"binPath":"bad"}},
+                "injected":1
+            }),
             local,
         );
-        assert_eq!(merged["theme"], 2);
+        assert_eq!(merged["language"], 2);
+        assert_eq!(merged["theme"], 1);
         assert_eq!(merged["hotkey"], "Ctrl+Alt+T");
-        assert_eq!(merged["extension options"]["demo"]["token"], "private");
+        assert_eq!(merged["extension options"]["demo"]["note"], "synced");
+        assert_eq!(
+            merged["local extension options"]["demo"]["binPath"],
+            "C:\\tool.exe"
+        );
         assert!(merged.get("injected").is_none());
     }
 
@@ -806,12 +1056,27 @@ mod tests {
                 [("engine".into(), "google".into())].into(),
             )]
             .into(),
+            secret_extension_options: [(
+                "com.mioclip.ai".into(),
+                [("api_key".into(), "sk-top-secret".into())].into(),
+            )]
+            .into(),
+            local_extension_options: [(
+                "com.mioclip.tool".into(),
+                [("exe".into(), r"C:\Tools\tool.exe".into())].into(),
+            )]
+            .into(),
             extension_sources: std::collections::HashMap::new(),
             extension_icons: [("com.example.translate".into(), "translate".into())].into(),
             app_rules: vec![
                 mioclip_core::AppRule::disabled("photoshop.exe"),
                 mioclip_core::AppRule::pure_uia("excel.exe"),
             ],
+            other_platform_app_rules: [(
+                "macos".into(),
+                vec![mioclip_core::AppRule::disabled("com.apple.Preview")],
+            )]
+            .into(),
             excluded_urls: vec!["figma.com".into(), "*.notion.site".into()],
             theme: 1,
             language: 1,
@@ -821,9 +1086,37 @@ mod tests {
         original.extra.insert("scratch".into(), json!(7));
 
         original.save(&path).expect("save");
+        assert!(dir.join("local").join("locals.json").is_file());
+        assert!(dir.join("local").join("secrets.json").is_file());
+        assert!(!dir.join("locals.json").exists());
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("sk-top-secret")
+        );
+        assert!(
+            !std::fs::read_to_string(dir.join("local").join("locals.json"))
+                .unwrap()
+                .contains("sk-top-secret")
+        );
         let (loaded, warnings) = Settings::load(&path);
         assert_eq!(loaded, original);
         assert!(warnings.is_empty());
+
+        // Verify platform-bucketed JSON preserves other OS buckets and legacy arrays still load.
+        let saved_json: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(saved_json["app rules"].is_object());
+        assert_eq!(
+            saved_json["app rules"]["macos"][0]["pattern"],
+            "com.apple.Preview"
+        );
+        let (legacy, legacy_warnings) = Settings::from_value(&json!({
+            "app rules": [{ "pattern": "notepad.exe", "mode": "disabled" }]
+        }));
+        assert!(legacy_warnings.is_empty());
+        assert_eq!(legacy.app_rules.len(), 1);
+        assert_eq!(legacy.app_rules[0].pattern, "notepad.exe");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -854,6 +1147,12 @@ mod tests {
             .extension_options
             .insert(id.into(), [("key".into(), "val".into())].into());
         settings
+            .secret_extension_options
+            .insert(id.into(), [("token".into(), "sk-1".into())].into());
+        settings
+            .local_extension_options
+            .insert(id.into(), [("path".into(), r"C:\app.exe".into())].into());
+        settings
             .extension_sources
             .insert(id.into(), "https://example.com".into());
         settings
@@ -865,6 +1164,8 @@ mod tests {
         assert!(!settings.extension_order.contains(&id.to_string()));
         assert!(!settings.disabled_extensions.contains(&id.to_string()));
         assert!(!settings.extension_options.contains_key(id));
+        assert!(!settings.secret_extension_options.contains_key(id));
+        assert!(!settings.local_extension_options.contains_key(id));
         assert!(!settings.extension_sources.contains_key(id));
         assert!(!settings.extension_icons.contains_key(id));
     }

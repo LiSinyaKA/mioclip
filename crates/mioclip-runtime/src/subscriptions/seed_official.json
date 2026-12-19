@@ -12,8 +12,8 @@
   },
   "author": "MioClip Team",
   "homepage": "https://github.com/mioclip/mioclip-rules",
-  "version": "1.2.1",
-  "updatedAt": "2026-12-18T14:50:00Z",
+  "version": "1.2.2",
+  "updatedAt": "2026-12-19T11:30:00Z",
   "minAppVersion": "0.1.0",
   "ttlSec": 43200,
   "rules": [
@@ -28,6 +28,7 @@
         "en": "Marks dedicated image viewers and media preview popups read-only so hold/double-click never trigger paste."
       },
       "kind": "adapter",
+      "platforms": ["windows"],
       "apiVersion": 1,
       "match": [
         {
@@ -88,6 +89,7 @@
         "en": "Suppresses non-IBeam drag gestures over file lists while preserving paste inside Win32 Edit controls."
       },
       "kind": "adapter",
+      "platforms": ["windows"],
       "apiVersion": 1,
       "match": {
         "process": [
@@ -127,6 +129,7 @@
         "en": "Silences MioClip inside remote control windows like UU Remote so local popups never intercept remote mouse gestures."
       },
       "kind": "app",
+      "platforms": ["windows"],
       "apiVersion": 1,
       "match": {
         "process": [
@@ -147,6 +150,7 @@
         "en": "Uses non-invasive Pure UIA capture, anchors below selections to avoid native mini-toolbars, and enables paste inside pages and slides."
       },
       "kind": "adapter",
+      "platforms": ["windows"],
       "apiVersion": 1,
       "match": {
         "process": [
@@ -175,6 +179,7 @@
         "en": "Supports WPS custom text cursors, Pure UIA capture, below-selection placement, and staged clipboard compatibility."
       },
       "kind": "adapter",
+      "platforms": ["windows"],
       "apiVersion": 1,
       "match": {
         "process": [
@@ -206,6 +211,7 @@
         "en": "Silences non-IBeam cell range drags (no marching ants) while enabling selection capture and paste inside active cells and the formula bar."
       },
       "kind": "adapter",
+      "platforms": ["windows"],
       "apiVersion": 1,
       "match": {
         "process": [
@@ -235,6 +241,7 @@
         "en": "Bypasses cursor-shape gating for custom-drawn cursors and waits for staged clipboard writes to settle."
       },
       "kind": "adapter",
+      "platforms": ["windows"],
       "apiVersion": 1,
       "match": {
         "process": [
@@ -261,6 +268,7 @@
         "en": "Fork uses delayed clipboard rendering that can stall ~1s when clipboard-syncing tools contend for the lock; uses Pure UIA with deferred click-time capture so the bar appears instantly."
       },
       "kind": "adapter",
+      "platforms": ["windows"],
       "apiVersion": 1,
       "match": {
         "process": [
@@ -283,6 +291,7 @@
         "en": "Enables terminal auto-copy capture and agent TUI paste gestures in Herdr without injecting Ctrl+C."
       },
       "kind": "adapter",
+      "platforms": ["windows"],
       "apiVersion": 1,
       "match": {
         "process": [
@@ -317,6 +326,7 @@
         "en": "Uses Ctrl+Insert / Shift+Insert and selection auto-copy in terminals such as Git Bash, PuTTY, Xshell, and MobaXterm instead of Ctrl+C."
       },
       "kind": "adapter",
+      "platforms": ["windows"],
       "apiVersion": 1,
       "match": {
         "process": [
@@ -354,6 +364,7 @@
         "en": "Recognizes editors, IDEs, and terminals as editable surfaces for instant hold/double-click paste support."
       },
       "kind": "adapter",
+      "platforms": ["windows"],
       "apiVersion": 1,
       "match": {
         "process": [
@@ -431,6 +442,7 @@
         "en": "Identifies web browsers, address bar AutomationIds, and title suffixes for website exclusion rules."
       },
       "kind": "adapter",
+      "platforms": ["windows"],
       "apiVersion": 1,
       "match": {
         "process": [

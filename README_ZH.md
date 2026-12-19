@@ -54,7 +54,7 @@ https://github.com/user-attachments/assets/214e61ce-216a-46f3-bc83-5e834202355a
 - **免安装便携版（`*-windows-x86_64.zip`）**：解压后保持 `MioClip.exe` 与同级 `nsh/` 目录完整即可直接运行。
 - **应用内签名热更新**：内置国内镜像优先级切换与签名校验，检查、下载与重启更新一键完成。
 
-配置保存在 `%LOCALAPPDATA%\com.unifan.mioclip\`（其中通用偏好 `settings.json` 与本机隐私规则/密钥 `locals.json` 严格分离）。
+配置保存在 `%LOCALAPPDATA%\com.unifan.mioclip\`（根目录存放可同步的 `settings.json`、`rule_subscriptions.json`、`rules\`、`extensions\`；`local\` 子目录隔离仅限本机的 `locals.json`、`secrets.json`、`cloud_sync.json`、`stats.json`、`mioclip.log`、`rules_cache\`）。
 
 ---
 

@@ -76,7 +76,7 @@ pub fn load_all(settings: &Settings) -> (Vec<ExtensionEntry>, Vec<Offer>) {
     let actions = compose(
         &entries,
         &settings.extension_icons,
-        &settings.extension_options,
+        &settings.merged_extension_options(),
     );
     (entries, actions)
 }

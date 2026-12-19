@@ -238,6 +238,17 @@ pub fn backup_sync_section(
         });
     });
 
+    // Open data folder in default file manager (detached thread, non-blocking)
+    let b_open_dir = backend.clone();
+    let on_open_dir = Rc::new(move || {
+        if let Err(e) = b_open_dir.open_data_dir() {
+            let _ = local_status.try_set(Some(StatusBanner {
+                is_error: true,
+                message: e,
+            }));
+        }
+    });
+
     // Cloud save helper
     let b_save = backend.clone();
     let on_save_cloud = Rc::new(move || {
@@ -577,6 +588,7 @@ pub fn backup_sync_section(
 
     let on_export_btn = on_export.clone();
     let on_import_btn = on_import.clone();
+    let on_open_dir_btn = on_open_dir.clone();
     let on_upload_btn = on_upload_cloud.clone();
     let on_restore_btn = on_inspect_cloud.clone();
     let on_test_btn = on_test_cloud.clone();
@@ -618,6 +630,12 @@ pub fn backup_sync_section(
                             move || t_owned("导入备份"),
                             move || local_busy.get(),
                             move || on_import_btn(),
+                        ))
+                        .child(secondary_action_btn(
+                            "backup-open-dir-btn",
+                            move || t_owned("打开数据目录"),
+                            || false,
+                            move || on_open_dir_btn(),
                         )),
                 )
                 .child(status_banner(local_status)),

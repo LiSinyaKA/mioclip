@@ -1,6 +1,6 @@
-//! Local-only cloud sync configuration (`cloud_sync.json`).
+//! Local-only cloud sync configuration (`local/cloud_sync.json`).
 //!
-//! Stored separately from `settings.json`/`locals.json` and never written into
+//! Stored under `local/` alongside `locals.json` and never written into
 //! backup `.zip` archives so each device keeps its own cloud endpoint and
 //! DPAPI-protected credentials.
 
@@ -179,7 +179,7 @@ pub fn normalize_provider(raw: &str) -> &'static str {
 }
 
 pub fn config_path_in(dir: &Path) -> PathBuf {
-    dir.join(CLOUD_SYNC_FILE)
+    dir.join("local").join(CLOUD_SYNC_FILE)
 }
 
 pub fn load_from(dir: &Path) -> CloudSyncConfig {
@@ -191,8 +191,10 @@ pub fn load_from(dir: &Path) -> CloudSyncConfig {
 }
 
 pub fn save_to(dir: &Path, cfg: &CloudSyncConfig) -> Result<(), String> {
-    fs::create_dir_all(dir).map_err(|e| format!("无法创建配置目录: {e}"))?;
     let path = config_path_in(dir);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("无法创建配置目录: {e}"))?;
+    }
     let tmp = path.with_extension("json.tmp");
     let text =
         serde_json::to_string_pretty(cfg).map_err(|e| format!("序列化云同步配置失败: {e}"))?;

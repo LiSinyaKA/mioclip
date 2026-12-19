@@ -180,6 +180,9 @@ pub trait AppBackend: Send + Sync + 'static {
         let _ = provider;
         Box::pin(async { Err("Not supported".into()) })
     }
+    fn open_data_dir(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub(crate) type PopupAnchor = (f64, f64, &'static str, isize);
@@ -256,8 +259,7 @@ pub(crate) fn init_tracing() {
             None => return,
         };
 
-        let log_path: Option<PathBuf> =
-            settings::config_path().and_then(|p| p.parent().map(|dir| dir.join("mioclip.log")));
+        let log_path: Option<PathBuf> = settings::local_dir().map(|dir| dir.join("mioclip.log"));
         let file = log_path.as_ref().and_then(|path| {
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -309,7 +311,7 @@ pub(crate) static MODEL: LazyLock<Mutex<Model>> = LazyLock::new(|| {
     );
     shared.update_compiled_rules(Arc::clone(&compiled_rules));
     let (entries, actions) = catalog::load_all(&prefs);
-    let options = catalog::flatten_options(&entries, &prefs.extension_options);
+    let options = catalog::flatten_options(&entries, &prefs.merged_extension_options());
     let want_hook = prefs.auto_trigger || prefs.hold_trigger;
     let started = want_hook && capture::spawn(shared.clone(), deliver).is_ok();
     if want_hook && !started {
@@ -374,7 +376,10 @@ impl Model {
             *lock = prefs.app_rules.clone();
         }
         let (entries, actions) = catalog::load_all(&prefs);
-        self.options = Arc::new(catalog::flatten_options(&entries, &prefs.extension_options));
+        self.options = Arc::new(catalog::flatten_options(
+            &entries,
+            &prefs.merged_extension_options(),
+        ));
         self.actions = Arc::new(actions);
         self.entries = entries;
         self.prefs = prefs;
@@ -623,7 +628,10 @@ impl Model {
             "language" | "extension" | "reorder" | "options" | "icon" | "separator" | "refresh"
         ) {
             let (entries, actions) = catalog::load_all(&next);
-            self.options = Arc::new(catalog::flatten_options(&entries, &next.extension_options));
+            self.options = Arc::new(catalog::flatten_options(
+                &entries,
+                &next.merged_extension_options(),
+            ));
             self.actions = Arc::new(actions);
             self.entries = entries;
         }
@@ -1331,6 +1339,10 @@ impl AppBackend for LiveBackend {
                 .await
                 .map_err(|e| e.to_string())?
         })
+    }
+
+    fn open_data_dir(&self) -> Result<(), String> {
+        backup::open_data_dir()
     }
 }
 

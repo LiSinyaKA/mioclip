@@ -54,6 +54,36 @@ impl LocalizedText {
     }
 }
 
+/// Supported operating systems for rule-level and manifest-level isolation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RulePlatform {
+    Windows,
+    Macos,
+    Linux,
+}
+
+impl RulePlatform {
+    pub fn current() -> Self {
+        if cfg!(target_os = "windows") {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::Macos
+        } else {
+            Self::Linux
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "windows" | "win" | "win32" => Some(Self::Windows),
+            "macos" | "mac" | "darwin" | "osx" => Some(Self::Macos),
+            "linux" => Some(Self::Linux),
+            _ => None,
+        }
+    }
+}
+
 /// Rule category within a `mioclip.rules/v1` manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -500,6 +530,8 @@ pub struct RawRuleItem {
     #[serde(default)]
     pub description: Option<LocalizedText>,
     pub kind: RuleKind,
+    #[serde(default)]
+    pub platforms: Vec<String>,
     #[serde(default = "default_one")]
     pub api_version: u32,
     #[serde(default)]
@@ -541,6 +573,8 @@ pub struct RawRuleManifest {
     pub min_app_version: Option<String>,
     #[serde(default)]
     pub ttl_sec: Option<u64>,
+    #[serde(default)]
+    pub platforms: Vec<String>,
     #[serde(default)]
     pub rules: Vec<RawRuleItem>,
 }
@@ -602,6 +636,7 @@ pub struct ResolvedRuleItem {
     pub name: LocalizedText,
     pub description: Option<LocalizedText>,
     pub kind: RuleKind,
+    pub platforms: Vec<RulePlatform>,
     pub api_version: u32,
     pub enabled_by_default: bool,
     pub priority: i32,

@@ -2,26 +2,25 @@
 //!
 //! Archive layout (`mioclip.backup/v1`):
 //! - `manifest.json`: schema, appVersion, createdAt, deviceName, includesSecrets, counts
-//! - `settings.json`: shared settings (`Settings::sync_value()`)
-//! - `locals_synced.json`: portable local fields (`clipboard fallback`, `extension options`,
-//!   `extension sources`, `app rules`, `excluded urls`)
+//! - `settings.json`: syncable settings (`Settings::sync_value()`, zero secrets and zero display/local keys)
+//! - `secrets.json`: extension API keys (`local/secrets.json`), included ONLY when `includesSecrets` is true
 //! - `rule_subscriptions.json`: subscribed rules metadata (if present)
+//! - `rules/...`: locally imported rule packs (if present)
 //! - `extensions/...`: installed extension directories
 //!
-//! Machine-local keys (`hotkey`, `shortcut enabled`, `start with windows`, `silent start`)
-//! and `cloud_sync.json` / `mioclip.log` / `stats.json` / `rules_cache/` are never overwritten.
+//! Machine-local data under `local/` (`locals.json`, `cloud_sync.json`, `stats.json`,
+//! `mioclip.log`, `rules_cache/`) is never included in backups or overwritten on restore.
+//! `local/secrets.json` is restored/cleared only when the archive has `includesSecrets: true`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mioclip_ext::model::OptionType;
-use mioclip_ext::registry::ExtensionEntry;
 use mioclip_runtime::settings::Settings;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -31,14 +30,6 @@ pub const BACKUP_SCHEMA: &str = "mioclip.backup/v1";
 pub const SYNC_ARCHIVE_FILENAME: &str = "mioclip-sync.zip";
 pub const MAX_BACKUP_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
-
-const PORTABLE_LOCAL_KEYS: &[&str] = &[
-    "clipboard fallback",
-    "extension options",
-    "extension sources",
-    "app rules",
-    "excluded urls",
-];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -117,77 +108,6 @@ fn current_device_name() -> String {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Windows".into())
-}
-
-/// Collects top-level `OptionType::Secret` option IDs per extension ID.
-fn collect_secret_schema(entries: &[ExtensionEntry]) -> HashMap<String, HashSet<String>> {
-    let mut map = HashMap::new();
-    for entry in entries {
-        let Some(ext) = entry.extension.as_ref() else {
-            continue;
-        };
-        let ext_id = ext
-            .identifier
-            .clone()
-            .or_else(|| entry.identifier.clone())
-            .unwrap_or_else(|| {
-                entry
-                    .path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned()
-            });
-        let top_secrets: HashSet<String> = ext
-            .options
-            .iter()
-            .filter(|opt| matches!(opt.kind, OptionType::Secret))
-            .map(|opt| opt.identifier.clone())
-            .collect();
-        if !top_secrets.is_empty() {
-            map.insert(ext_id, top_secrets);
-        }
-    }
-    map
-}
-
-fn strip_secrets_from_options(
-    options: &HashMap<String, HashMap<String, String>>,
-    entries: &[ExtensionEntry],
-) -> HashMap<String, HashMap<String, String>> {
-    let schema = collect_secret_schema(entries);
-    let mut out = options.clone();
-    for (ext_id, ext_opts) in &mut out {
-        let Some(top_secrets) = schema.get(ext_id) else {
-            continue;
-        };
-        for key in top_secrets {
-            ext_opts.remove(key);
-        }
-    }
-    out
-}
-
-fn merge_preserved_secrets(
-    incoming: &mut HashMap<String, HashMap<String, String>>,
-    existing: &HashMap<String, HashMap<String, String>>,
-    entries: &[ExtensionEntry],
-) {
-    let schema = collect_secret_schema(entries);
-    for (ext_id, top_secrets) in schema {
-        let Some(old_opts) = existing.get(&ext_id) else {
-            continue;
-        };
-        let target = incoming.entry(ext_id).or_default();
-        for key in top_secrets {
-            if let Some(old_val) = old_opts.get(&key)
-                && !old_val.is_empty()
-                && !target.contains_key(&key)
-            {
-                target.insert(key, old_val.clone());
-            }
-        }
-    }
 }
 
 fn should_skip_file(name: &str) -> bool {
@@ -283,7 +203,6 @@ fn sanitize_zip_path(name: &str) -> Result<PathBuf, String> {
 pub fn create_backup_bytes(
     config_dir: &Path,
     prefs: &Settings,
-    entries: &[ExtensionEntry],
     subs_count: usize,
     include_secrets: bool,
 ) -> Result<(Vec<u8>, BackupSummary), String> {
@@ -328,24 +247,14 @@ pub fn create_backup_bytes(
         zip.write_all(&settings_bytes)
             .map_err(|e| format!("写入 settings 数据失败: {e}"))?;
 
-        let ext_options = if include_secrets {
-            prefs.extension_options.clone()
-        } else {
-            strip_secrets_from_options(&prefs.extension_options, entries)
-        };
-        let locals_synced = json!({
-            "clipboard fallback": prefs.clipboard_fallback,
-            "extension options": ext_options,
-            "extension sources": prefs.extension_sources,
-            "app rules": prefs.app_rules,
-            "excluded urls": prefs.excluded_urls,
-        });
-        let locals_bytes = serde_json::to_vec_pretty(&locals_synced)
-            .map_err(|e| format!("序列化 locals_synced 失败: {e}"))?;
-        zip.start_file("locals_synced.json", opts)
-            .map_err(|e| format!("写入 locals_synced 失败: {e}"))?;
-        zip.write_all(&locals_bytes)
-            .map_err(|e| format!("写入 locals_synced 数据失败: {e}"))?;
+        if include_secrets && !prefs.secret_extension_options.is_empty() {
+            let secrets_bytes = serde_json::to_vec_pretty(&prefs.secret_value())
+                .map_err(|e| format!("序列化 secrets 失败: {e}"))?;
+            zip.start_file("secrets.json", opts)
+                .map_err(|e| format!("写入 secrets 失败: {e}"))?;
+            zip.write_all(&secrets_bytes)
+                .map_err(|e| format!("写入 secrets 数据失败: {e}"))?;
+        }
 
         if subs_file.is_file() {
             let subs_bytes =
@@ -356,6 +265,7 @@ pub fn create_backup_bytes(
                 .map_err(|e| format!("写入规则订阅数据失败: {e}"))?;
         }
 
+        add_dir_recursive(&mut zip, opts, &config_dir.join("rules"), "rules")?;
         add_dir_recursive(&mut zip, opts, &ext_dir, "extensions")?;
         zip.finish().map_err(|e| format!("封装备份包失败: {e}"))?;
     }
@@ -444,17 +354,6 @@ pub fn inspect_backup_bytes(source: &str, bytes: &[u8]) -> Result<BackupPreview,
     })
 }
 
-fn read_json_object(path: &Path) -> Map<String, Value> {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|v| match v {
-            Value::Object(m) => Some(m),
-            _ => None,
-        })
-        .unwrap_or_default()
-}
-
 fn write_json_atomic(path: &Path, value: &Value) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
@@ -466,12 +365,11 @@ fn write_json_atomic(path: &Path, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Restores a validated backup archive into `config_dir`, preserving machine-local keys
-/// and existing local secrets (when the archive was exported without secrets).
+/// Restores a validated backup archive into `config_dir`.
+/// Machine-local data under `local/` is never touched except `local/secrets.json`,
+/// which is overwritten only when the archive has `includesSecrets: true` and `secrets.json`.
 pub fn restore_backup_bytes(
     config_dir: &Path,
-    current_prefs: &Settings,
-    current_entries: &[ExtensionEntry],
     bytes: &[u8],
 ) -> Result<BackupRestoreReport, String> {
     let manifest = validate_and_read_manifest(bytes)?;
@@ -480,7 +378,7 @@ pub fn restore_backup_bytes(
     let mut archive =
         ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("打开备份包失败: {e}"))?;
 
-    // 1. Read settings.json (shared settings)
+    // 1. Read settings.json (syncable settings + non-secret/non-path options + rules)
     let incoming_settings: Option<Value> = archive
         .by_name("settings.json")
         .ok()
@@ -489,17 +387,18 @@ pub fn restore_backup_bytes(
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .filter(|v| v.is_object());
 
-    // 2. Read locals_synced.json (portable local keys)
-    let incoming_locals: Option<Map<String, Value>> = archive
-        .by_name("locals_synced.json")
-        .ok()
-        .map(|f| read_bounded(f, MAX_ENTRY_BYTES, "locals_synced.json"))
-        .transpose()?
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| match v {
-            Value::Object(m) => Some(m),
-            _ => None,
-        });
+    // 2. Read optional secrets.json (only honored when manifest.includes_secrets is true)
+    let incoming_secrets: Option<Value> = if manifest.includes_secrets {
+        archive
+            .by_name("secrets.json")
+            .ok()
+            .map(|f| read_bounded(f, MAX_ENTRY_BYTES, "secrets.json"))
+            .transpose()?
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .filter(|v| v.is_object())
+    } else {
+        None
+    };
 
     // 3. Read rule_subscriptions.json if present
     let incoming_subs: Option<Vec<u8>> = archive
@@ -508,47 +407,57 @@ pub fn restore_backup_bytes(
         .map(|f| read_bounded(f, MAX_ENTRY_BYTES, "rule_subscriptions.json"))
         .transpose()?;
 
-    // 4. Extract extensions/ into a sibling staging folder
+    // 4. Extract extensions/ and rules/ into sibling staging folders
     let staging_ext = config_dir.join("extensions.restore.tmp");
     let backup_ext = config_dir.join("extensions.restore.prev");
     let target_ext = config_dir.join("extensions");
-    if staging_ext.exists() {
-        let _ = fs::remove_dir_all(&staging_ext);
-    }
-    if backup_ext.exists() {
-        let _ = fs::remove_dir_all(&backup_ext);
+    let staging_rules = config_dir.join("rules.restore.tmp");
+    let backup_rules = config_dir.join("rules.restore.prev");
+    let target_rules = config_dir.join("rules");
+    for tmp in [&staging_ext, &backup_ext, &staging_rules, &backup_rules] {
+        if tmp.exists() {
+            let _ = fs::remove_dir_all(tmp);
+        }
     }
     let mut has_extensions_payload = false;
+    let mut has_rules_payload = false;
     for idx in 0..archive.len() {
         let entry = archive
             .by_index(idx)
-            .map_err(|e| format!("读取扩展压缩条目失败: {e}"))?;
+            .map_err(|e| format!("读取压缩条目失败: {e}"))?;
         let name = entry
             .name()
-            .map_err(|e| format!("读取扩展压缩条目名失败: {e}"))?
+            .map_err(|e| format!("读取压缩条目名失败: {e}"))?
             .into_owned();
-        if entry.is_dir() || !name.starts_with("extensions/") {
+        if entry.is_dir() {
             continue;
         }
+        let (prefix, staging_root, flag) = if name.starts_with("extensions/") {
+            ("extensions", &staging_ext, &mut has_extensions_payload)
+        } else if name.starts_with("rules/") {
+            ("rules", &staging_rules, &mut has_rules_payload)
+        } else {
+            continue;
+        };
         let rel_full = sanitize_zip_path(&name)?;
         let rel = rel_full
-            .strip_prefix("extensions")
-            .map_err(|_| format!("无效扩展路径: {name}"))?;
+            .strip_prefix(prefix)
+            .map_err(|_| format!("无效路径: {name}"))?;
         if rel.as_os_str().is_empty() {
             continue;
         }
-        has_extensions_payload = true;
-        let out_path = staging_ext.join(rel);
+        *flag = true;
+        let out_path = staging_root.join(rel);
         if let Some(parent) = out_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("创建扩展目录失败: {e}"))?;
+            fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
         }
         let data = read_bounded(entry, MAX_ENTRY_BYTES, &name)?;
-        let mut f = File::create(&out_path).map_err(|e| format!("写入扩展文件失败: {e}"))?;
+        let mut f = File::create(&out_path).map_err(|e| format!("写入文件失败: {e}"))?;
         f.write_all(&data)
-            .map_err(|e| format!("保存扩展文件失败: {e}"))?;
+            .map_err(|e| format!("保存文件失败: {e}"))?;
     }
 
-    // 5. Swap extensions directory atomically with rollback on failure
+    // 5. Swap extensions/ atomically with rollback on failure
     // Also swap an empty staging dir when restoring a 0-extension backup so
     // extensions installed after the backup are cleanly removed.
     let should_swap_ext = has_extensions_payload || manifest.extension_count == 0;
@@ -576,45 +485,79 @@ pub fn restore_backup_bytes(
         let _ = fs::remove_dir_all(&staging_ext);
     }
 
-    // 6. Write settings.json
+    // 5b. Swap local rules/ atomically; remove existing rules/ when backup contains none
+    if has_rules_payload {
+        if target_rules.exists() {
+            fs::rename(&target_rules, &backup_rules).map_err(|e| {
+                let _ = fs::remove_dir_all(&staging_rules);
+                format!("备份现有本地规则目录失败: {e}")
+            })?;
+        }
+        if let Err(e) = fs::rename(&staging_rules, &target_rules) {
+            if backup_rules.exists() {
+                let _ = fs::rename(&backup_rules, &target_rules);
+            }
+            let _ = fs::remove_dir_all(&staging_rules);
+            return Err(format!("替换本地规则目录失败: {e}"));
+        }
+        if backup_rules.exists() {
+            let _ = fs::remove_dir_all(&backup_rules);
+        }
+    } else if target_rules.exists() {
+        let _ = fs::remove_dir_all(&target_rules);
+    }
+
+    // 6. Write settings.json (contains no secrets or machine-local fields)
     if let Some(settings_val) = incoming_settings {
         write_json_atomic(&config_dir.join("settings.json"), &settings_val)?;
     }
 
-    // 7. Merge portable local keys into locals.json while preserving device-local keys & secrets
-    if let Some(mut locals_in) = incoming_locals {
-        let locals_path = config_dir.join("locals.json");
-        let mut merged = read_json_object(&locals_path);
-
-        if !manifest.includes_secrets
-            && let Some(ext_opts_val) = locals_in.get("extension options")
-            && let Ok(mut parsed_opts) = serde_json::from_value::<
-                HashMap<String, HashMap<String, String>>,
-            >(ext_opts_val.clone())
+    // 7. Mirror local/secrets.json only when the backup explicitly carried secrets
+    if manifest.includes_secrets {
+        let secrets_path = config_dir.join("local").join("secrets.json");
+        if let Some(secrets_val) = incoming_secrets
+            && secrets_val.as_object().is_some_and(|m| !m.is_empty())
         {
-            merge_preserved_secrets(
-                &mut parsed_opts,
-                &current_prefs.extension_options,
-                current_entries,
-            );
-            if let Ok(val) = serde_json::to_value(parsed_opts) {
-                locals_in.insert("extension options".into(), val);
+            write_json_atomic(&secrets_path, &secrets_val)?;
+        } else {
+            match fs::remove_file(&secrets_path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("清理密钥文件失败: {e}")),
             }
         }
-
-        for key in PORTABLE_LOCAL_KEYS {
-            if let Some(val) = locals_in.remove(*key) {
-                merged.insert((*key).to_owned(), val);
-            }
-        }
-        write_json_atomic(&locals_path, &Value::Object(merged))?;
     }
 
-    // 8. Write rule_subscriptions.json if present and valid JSON
+    // 8. Write rule_subscriptions.json and prune stale online caches
     if let Some(subs_raw) = incoming_subs
         && let Ok(subs_val) = serde_json::from_slice::<Value>(&subs_raw)
     {
         write_json_atomic(&config_dir.join("rule_subscriptions.json"), &subs_val)?;
+        let active_online_ids: HashSet<String> = subs_val
+            .get("subscriptions")
+            .and_then(Value::as_array)
+            .or_else(|| subs_val.as_array())
+            .into_iter()
+            .flatten()
+            .filter(|rec| {
+                rec.get("url")
+                    .and_then(Value::as_str)
+                    .is_some_and(|u| !u.trim().is_empty())
+            })
+            .filter_map(|rec| rec.get("id").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        let cache_dir = config_dir.join("local").join("rules_cache");
+        if let Ok(rd) = fs::read_dir(&cache_dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("json")
+                    && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+                    && !active_online_ids.contains(stem)
+                {
+                    let _ = fs::remove_file(p);
+                }
+            }
+        }
     }
 
     Ok(BackupRestoreReport {
@@ -627,107 +570,138 @@ pub fn restore_backup_bytes(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
-    fn sample_ext_entry() -> ExtensionEntry {
-        let yaml = r#"
-name: Secret Demo
-identifier: com.test.secret-demo
-options:
-  - identifier: api_key
-    label: API Key
-    type: secret
-actions:
-  - title: Go
-    javascript: return "ok";
-"#;
-        let dir = tempfile::tempdir().unwrap();
-        let ext_dir = dir.path().join("SecretDemo.mioclipext");
-        fs::create_dir_all(&ext_dir).unwrap();
-        fs::write(ext_dir.join("Config.yaml"), yaml).unwrap();
-        mioclip_ext::registry::load_entry(ext_dir)
-    }
-
     #[test]
-    fn round_trip_strips_and_preserves_secrets_and_device_keys() {
+    fn round_trip_separates_secrets_display_and_device_keys() {
         let src = tempfile::tempdir().unwrap();
         let ext_sub = src.path().join("extensions").join("SecretDemo.mioclipext");
         fs::create_dir_all(&ext_sub).unwrap();
         fs::write(ext_sub.join("Config.yaml"), "name: Demo").unwrap();
+        fs::create_dir_all(src.path().join("local")).unwrap();
         fs::write(
-            src.path().join("cloud_sync.json"),
+            src.path().join("local/cloud_sync.json"),
             "{\"activeProvider\":\"s3\"}",
         )
         .unwrap();
         fs::write(src.path().join("rule_subscriptions.json"), "[]").unwrap();
 
-        let entry = sample_ext_entry();
         let mut prefs = Settings {
             hotkey: "Ctrl+Alt+Z".into(),
             theme: 1,
+            language: 2,
+            bar_offset: 12,
             excluded_urls: vec!["figma.com".into()],
             ..Default::default()
         };
         let mut ext_opts = HashMap::new();
-        ext_opts.insert("api_key".into(), "sk-secret".into());
         ext_opts.insert("note".into(), "keep-me".into());
         prefs
             .extension_options
             .insert("com.test.secret-demo".into(), ext_opts);
+        let mut secret_opts = HashMap::new();
+        secret_opts.insert("api_key".into(), "sk-src-secret".into());
+        prefs
+            .secret_extension_options
+            .insert("com.test.secret-demo".into(), secret_opts);
+        let mut local_opts = HashMap::new();
+        local_opts.insert("bin_path".into(), r"C:\Src\tool.exe".into());
+        prefs
+            .local_extension_options
+            .insert("com.test.secret-demo".into(), local_opts);
 
-        let (zip_bytes, summary) =
-            create_backup_bytes(src.path(), &prefs, std::slice::from_ref(&entry), 2, false)
-                .unwrap();
+        // 1. Export without secrets
+        let (zip_no_secrets, summary) = create_backup_bytes(src.path(), &prefs, 2, false).unwrap();
         assert!(!summary.includes_secrets);
         assert_eq!(summary.extension_count, 1);
         assert_eq!(summary.rule_count, 1);
 
-        // Verify cloud_sync.json is never inside the archive
-        let mut z = ZipArchive::new(Cursor::new(&zip_bytes)).unwrap();
-        assert!(z.by_name("cloud_sync.json").is_err());
+        let mut z = ZipArchive::new(Cursor::new(&zip_no_secrets)).unwrap();
+        assert!(z.by_name("secrets.json").is_err());
+        assert!(z.by_name("locals_synced.json").is_err());
+        assert!(z.by_name("local/cloud_sync.json").is_err());
+        assert!(z.by_name("local/locals.json").is_err());
+        assert!(z.by_name("local/secrets.json").is_err());
 
-        // Restore onto a second machine with its own hotkey and existing local secret
+        // Restore without secrets onto machine 2: theme/hotkey/path/secret/cloud_sync stay local
         let dst = tempfile::tempdir().unwrap();
         let mut dst_prefs = Settings {
             hotkey: "Ctrl+Shift+M".into(),
+            theme: 2,
+            language: 1,
             ..Default::default()
         };
-        let mut old_opts = HashMap::new();
-        old_opts.insert("api_key".into(), "sk-local".into());
+        let mut old_secrets = HashMap::new();
+        old_secrets.insert("api_key".into(), "sk-dst-local".into());
         dst_prefs
-            .extension_options
-            .insert("com.test.secret-demo".into(), old_opts);
+            .secret_extension_options
+            .insert("com.test.secret-demo".into(), old_secrets);
+        let mut old_local_opts = HashMap::new();
+        old_local_opts.insert("bin_path".into(), r"D:\Dst\tool.exe".into());
+        dst_prefs
+            .local_extension_options
+            .insert("com.test.secret-demo".into(), old_local_opts);
         dst_prefs.save(&dst.path().join("settings.json")).unwrap();
-        fs::write(dst.path().join("cloud_sync.json"), "{\"keep\":true}").unwrap();
+        fs::create_dir_all(dst.path().join("local")).unwrap();
+        fs::write(dst.path().join("local/cloud_sync.json"), "{\"keep\":true}").unwrap();
 
-        let report = restore_backup_bytes(
-            dst.path(),
-            &dst_prefs,
-            std::slice::from_ref(&entry),
-            &zip_bytes,
-        )
-        .unwrap();
+        let report = restore_backup_bytes(dst.path(), &zip_no_secrets).unwrap();
         assert_eq!(report.extension_count, 1);
 
         let (reloaded, _) = Settings::load(&dst.path().join("settings.json"));
-        assert_eq!(reloaded.theme, 1);
+        assert_eq!(reloaded.theme, 2);
         assert_eq!(reloaded.hotkey, "Ctrl+Shift+M");
+        assert_eq!(reloaded.language, 2);
+        assert_eq!(reloaded.bar_offset, 12);
         assert_eq!(reloaded.excluded_urls, vec!["figma.com"]);
-        let reloaded_opts = reloaded
-            .extension_options
-            .get("com.test.secret-demo")
-            .unwrap();
-        assert_eq!(reloaded_opts.get("api_key").unwrap(), "sk-local");
-        assert_eq!(reloaded_opts.get("note").unwrap(), "keep-me");
-        assert!(
-            dst.path()
-                .join("extensions/SecretDemo.mioclipext/Config.yaml")
-                .is_file()
+        assert_eq!(
+            reloaded.extension_options["com.test.secret-demo"]["note"],
+            "keep-me"
         );
         assert_eq!(
-            fs::read_to_string(dst.path().join("cloud_sync.json")).unwrap(),
+            reloaded.secret_extension_options["com.test.secret-demo"]["api_key"],
+            "sk-dst-local"
+        );
+        assert_eq!(
+            reloaded.local_extension_options["com.test.secret-demo"]["bin_path"],
+            r"D:\Dst\tool.exe"
+        );
+        assert_eq!(
+            fs::read_to_string(dst.path().join("local/cloud_sync.json")).unwrap(),
             "{\"keep\":true}"
         );
+
+        // 2. Export WITH secrets -> includes secrets.json and restores local/secrets.json
+        let (zip_with_secrets, sum_sec) = create_backup_bytes(src.path(), &prefs, 2, true).unwrap();
+        assert!(sum_sec.includes_secrets);
+        let mut z2 = ZipArchive::new(Cursor::new(&zip_with_secrets)).unwrap();
+        assert!(z2.by_name("secrets.json").is_ok());
+
+        restore_backup_bytes(dst.path(), &zip_with_secrets).unwrap();
+        let (reloaded2, _) = Settings::load(&dst.path().join("settings.json"));
+        assert_eq!(
+            reloaded2.secret_extension_options["com.test.secret-demo"]["api_key"],
+            "sk-src-secret"
+        );
+        // Display/local keys still untouched
+        assert_eq!(reloaded2.theme, 2);
+        assert_eq!(reloaded2.hotkey, "Ctrl+Shift+M");
+        assert_eq!(
+            reloaded2.local_extension_options["com.test.secret-demo"]["bin_path"],
+            r"D:\Dst\tool.exe"
+        );
+
+        // 3. Export WITH secrets when secrets are empty -> removes target local/secrets.json
+        let mut empty_secret_prefs = prefs.clone();
+        empty_secret_prefs.secret_extension_options.clear();
+        let (zip_empty_secrets, _) =
+            create_backup_bytes(src.path(), &empty_secret_prefs, 2, true).unwrap();
+        restore_backup_bytes(dst.path(), &zip_empty_secrets).unwrap();
+        assert!(!dst.path().join("local/secrets.json").exists());
+        let (reloaded3, _) = Settings::load(&dst.path().join("settings.json"));
+        assert!(reloaded3.secret_extension_options.is_empty());
     }
 
     #[test]
@@ -763,6 +737,8 @@ actions:
         )
         .unwrap();
         fs::write(dir.path().join("rule_subscriptions.json"), "[]").unwrap();
+        fs::create_dir_all(dir.path().join("rules")).unwrap();
+        fs::write(dir.path().join("rules/local-pack.json"), "{\"ok\":true}").unwrap();
 
         let original_prefs = Settings {
             theme: 1,
@@ -770,19 +746,23 @@ actions:
             bar_offset: 12,
             hotkey: "Ctrl+Alt+A".into(),
             excluded_urls: vec!["figma.com".into()],
+            other_platform_app_rules: [(
+                "macos".into(),
+                vec![mioclip_core::AppRule::disabled("com.apple.Preview")],
+            )]
+            .into(),
             ..Default::default()
         };
         original_prefs
             .save(&dir.path().join("settings.json"))
             .unwrap();
-        let entries_a = vec![mioclip_ext::registry::load_entry(ext_a.clone())];
 
-        // 1. Export backup containing ExtA and original settings
+        // 1. Export backup containing ExtA, local-pack.json, and original settings
         let (backup_with_ext, sum_a) =
-            create_backup_bytes(dir.path(), &original_prefs, &entries_a, 0, true).unwrap();
+            create_backup_bytes(dir.path(), &original_prefs, 0, true).unwrap();
         assert_eq!(sum_a.extension_count, 1);
 
-        // 2. Mutate settings, rules, and add ExtB after backup
+        // 2. Mutate settings, rules, add ExtB, remove local-pack, and create stale cache
         let ext_b = dir.path().join("extensions").join("ExtB.mioclipext");
         fs::create_dir_all(&ext_b).unwrap();
         fs::write(
@@ -790,6 +770,9 @@ actions:
             "name: ExtB\nidentifier: com.test.extb\nactions:\n  - title: B\n    javascript: return 'b';\n",
         )
         .unwrap();
+        fs::create_dir_all(dir.path().join("local/rules_cache")).unwrap();
+        fs::write(dir.path().join("local/rules_cache/stale-sub.json"), "{}").unwrap();
+        let _ = fs::remove_file(dir.path().join("rules/local-pack.json"));
         let mutated_prefs = Settings {
             theme: 2,
             language: 1,
@@ -802,29 +785,36 @@ actions:
             .save(&dir.path().join("settings.json"))
             .unwrap();
 
-        // 3. Restore backup_with_ext -> verifies settings, rules, ExtA restored, ExtB removed, hotkey preserved
-        let rep =
-            restore_backup_bytes(dir.path(), &mutated_prefs, &entries_a, &backup_with_ext).unwrap();
+        // 3. Restore backup_with_ext -> verifies syncable settings/rules/local-pack/ExtA restored,
+        //    ExtB & stale-sub.json removed, macOS app rules & theme/hotkey preserved
+        let rep = restore_backup_bytes(dir.path(), &backup_with_ext).unwrap();
         assert_eq!(rep.extension_count, 1);
         let (reloaded, _) = Settings::load(&dir.path().join("settings.json"));
         let subs =
             mioclip_runtime::subscriptions::SubscriptionManager::load_in(Some(dir.path().into()));
         let _compiled = subs.compile(&reloaded);
-        assert_eq!(reloaded.theme, 1);
+        assert_eq!(reloaded.theme, 2);
         assert_eq!(reloaded.language, 2);
         assert_eq!(reloaded.bar_offset, 12);
         assert_eq!(reloaded.excluded_urls, vec!["figma.com"]);
         assert_eq!(reloaded.hotkey, "Ctrl+Shift+K");
+        assert_eq!(
+            reloaded.other_platform_app_rules["macos"][0].pattern,
+            "com.apple.Preview"
+        );
         assert!(ext_a.join("Config.yaml").is_file());
         assert!(!ext_b.exists());
+        assert!(dir.path().join("rules/local-pack.json").is_file());
+        assert!(!dir.path().join("local/rules_cache/stale-sub.json").exists());
 
-        // 4. Export & restore a 0-extension backup -> removes ExtA cleanly
+        // 4. Export & restore a 0-extension / 0-local-rule backup -> removes ExtA & rules/ cleanly
         let empty_dir = tempfile::tempdir().unwrap();
         let (empty_zip, sum_empty) =
-            create_backup_bytes(empty_dir.path(), &mutated_prefs, &[], 0, false).unwrap();
+            create_backup_bytes(empty_dir.path(), &mutated_prefs, 0, false).unwrap();
         assert_eq!(sum_empty.extension_count, 0);
-        let rep_empty = restore_backup_bytes(dir.path(), &reloaded, &[], &empty_zip).unwrap();
+        let rep_empty = restore_backup_bytes(dir.path(), &empty_zip).unwrap();
         assert_eq!(rep_empty.extension_count, 0);
         assert!(!ext_a.exists());
+        assert!(!dir.path().join("rules/local-pack.json").exists());
     }
 }

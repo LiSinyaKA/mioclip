@@ -17,7 +17,8 @@ mod tests;
 
 pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
     let id = entry_id(entry);
-    let stored = settings.extension_options.get(&id);
+    let merged_stored = settings.merged_extension_options_for(&id);
+    let stored = merged_stored.as_ref();
     let ext = entry.extension.as_ref();
     let fields: Vec<_> = ext
         .into_iter()
@@ -259,8 +260,10 @@ pub fn edit(entries: &[ExtensionEntry], prefs: &mut Settings, payload: &str) -> 
         .find(|e| entry_id(e) == id)
         .and_then(|e| e.extension.as_ref())
         .ok_or("找不到扩展")?;
-    let mut clear_keys = Vec::new();
-    let mut normalized_changes = HashMap::with_capacity(changes.len());
+    let mut clear_secret_keys = Vec::new();
+    let mut synced_changes = HashMap::with_capacity(changes.len());
+    let mut secret_changes = HashMap::new();
+    let mut local_changes = HashMap::new();
     for (key, value) in changes {
         let def = ext
             .options
@@ -302,22 +305,73 @@ pub fn edit(entries: &[ExtensionEntry], prefs: &mut Settings, payload: &str) -> 
             }
             return Err(format!("选项无效：{key}"));
         }
-        if matches!(def.kind, OptionType::Secret) {
+        if matches!(def.kind, OptionType::Path { .. }) {
+            local_changes.insert(key, value);
+        } else if matches!(def.kind, OptionType::Secret) {
             let trimmed = value.trim();
             if trimmed.is_empty() {
-                clear_keys.push(key);
+                clear_secret_keys.push(key);
             } else {
-                normalized_changes.insert(key, trimmed.to_owned());
+                secret_changes.insert(key, trimmed.to_owned());
             }
         } else {
-            normalized_changes.insert(key, value);
+            synced_changes.insert(key, value);
         }
     }
-    let entry = prefs.extension_options.entry(id).or_default();
-    for key in clear_keys {
-        entry.remove(&key);
+
+    let prune_keys = |map: &mut HashMap<String, HashMap<String, String>>, keys: &[&String]| {
+        if keys.is_empty() {
+            return;
+        }
+        if let Some(entry) = map.get_mut(&id) {
+            for k in keys {
+                entry.remove(*k);
+            }
+            if entry.is_empty() {
+                map.remove(&id);
+            }
+        }
+    };
+
+    let synced_keys: Vec<&String> = synced_changes.keys().collect();
+    let secret_keys: Vec<&String> = secret_changes
+        .keys()
+        .chain(clear_secret_keys.iter())
+        .collect();
+    let local_keys: Vec<&String> = local_changes.keys().collect();
+
+    prune_keys(&mut prefs.extension_options, &secret_keys);
+    prune_keys(&mut prefs.extension_options, &local_keys);
+    prune_keys(&mut prefs.secret_extension_options, &synced_keys);
+    prune_keys(&mut prefs.secret_extension_options, &local_keys);
+    prune_keys(&mut prefs.local_extension_options, &synced_keys);
+    prune_keys(&mut prefs.local_extension_options, &secret_keys);
+
+    if !synced_changes.is_empty() {
+        prefs
+            .extension_options
+            .entry(id.clone())
+            .or_default()
+            .extend(synced_changes);
     }
-    entry.extend(normalized_changes);
+    if !clear_secret_keys.is_empty() {
+        let clear_refs: Vec<&String> = clear_secret_keys.iter().collect();
+        prune_keys(&mut prefs.secret_extension_options, &clear_refs);
+    }
+    if !secret_changes.is_empty() {
+        prefs
+            .secret_extension_options
+            .entry(id.clone())
+            .or_default()
+            .extend(secret_changes);
+    }
+    if !local_changes.is_empty() {
+        prefs
+            .local_extension_options
+            .entry(id)
+            .or_default()
+            .extend(local_changes);
+    }
     Ok(())
 }
 
