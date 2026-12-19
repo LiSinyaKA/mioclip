@@ -33,6 +33,7 @@ MioClip 的核心原则是 **「绝不打扰」**。但在不同桌面软件与�
 - **大小写不敏感与 `.exe` 自适应**：`Code.exe`、`code.exe`、`code` 均等价匹配。
 - **通配符模糊匹配**：支持 `*` 与 `?`，例如 `mobaxterm_personal*.exe` 或 `*game*`。
 - 在主界面 **「规则管理 → 应用规则」** 中支持手动输入、点击切换策略、**从运行中的应用选择**（异步扫描桌面窗口并支持过滤后台进程）及浏览 `.exe` 添加。
+- **跨平台隔离**：`settings.json` 中的 `app rules` 按系统分桶保存（`windows` / `macos` / `linux`），跨系统同步或恢复备份时各端仅读写自己的桶并保留其他平台规则；网址规则 `excluded urls` 保持跨平台通用。
 
 ---
 
@@ -67,8 +68,10 @@ MioClip 的核心原则是 **「绝不打扰」**。但在不同桌面软件与�
 1. **用户手动规则永远最高优先**：用户在本地「规则管理 → 应用规则 / 网址规则」中添加的条目，始终覆盖一切订阅规则（例如用户手动将 `winword.exe` 设为「完全静默」，立即覆盖订阅中的 Word 适配）。
 2. **订阅规则 `priority` 排序**：多条启用的订阅规则同时命中窗口时，编译期按整数字段 `priority`（默认 `0`）**从大到小**排序；同优先级保留清单顺序，最先定义某一适配字段的高优先级规则生效。
 
-### 4.2 清单结构与前向兼容
-- **顶层字段**：`schema`（固定 `"mioclip.rules/v1"`）、`id`、`name`（`string | { zh?, en? }`）、`description`、`author`、`homepage`、`version`、`updatedAt`、`minAppVersion`、`ttlSec`、`rules[]`。
+### 4.2 清单结构、平台隔离与前向兼容
+- **顶层字段**：`schema`（固定 `"mioclip.rules/v1"`）、`id`、`name`（`string | { zh?, en? }`）、`description`、`author`、`homepage`、`version`、`updatedAt`、`minAppVersion`、`ttlSec`、`platforms`、`rules[]`。
+- **平台隔离 (`platforms`)**：支持顶层与单条规则两级声明（`["windows", "macos", "linux"]`），优先级为单条规则 → 顶层 → 默认（`website` 默认全平台，`app`/`adapter` 默认 `["windows"]`）；不匹配当前系统的规则在加载与编译时自动跳过。
+- **存储位置**：本地导入的规则包保存在根目录 `rules/`（随备份同步与镜像清理）；在线 URL 订阅的规则正文缓存在 `local/rules_cache/`（缺失缓存时自动忽略 ETag/TTL 强制全量拉取）。
 - **前向兼容隔离**：
   - 顶层 `schema` 主版本大于当前支持上限或顶层 `minAppVersion` 高于当前版本时，整份清单返回 `UPGRADE_REQUIRED` 错误；
   - 单条规则若用到更高版本的 `apiVersion`、`minAppVersion`、未知 `kind` 或未知适配字段值，仅该条目被标记为 `upgrade_required` 并保留提示，**其余兼容条目与旧缓存继续正常工作**；
