@@ -53,7 +53,7 @@ pub fn extension_glyph(ext: &ExtensionItem, active: bool, size: f32) -> AnyEleme
         .unwrap_or(fallback_name);
     let tone = move || {
         if active {
-            theme().primary
+            theme().foreground
         } else {
             theme().muted_foreground
         }
@@ -67,7 +67,7 @@ pub fn extension_glyph(ext: &ExtensionItem, active: bool, size: f32) -> AnyEleme
         return text(txt)
             .text_size(px(10.5))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(text_primary)
+            .text_color(tone)
             .number_of_lines(1)
             .into_element();
     }
@@ -79,14 +79,14 @@ pub fn extension_glyph(ext: &ExtensionItem, active: bool, size: f32) -> AnyEleme
         return text(if lower == "upper" { "AB" } else { "ab" })
             .text_size(px(12.0))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(text_muted)
+            .text_color(tone)
             .into_element();
     }
     if lower == "text" || lower == "none" {
         return text("Aa")
             .text_size(px(11.0))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(text_muted)
+            .text_color(tone)
             .into_element();
     }
     let fallback_icon = if ext.separator {
