@@ -1,5 +1,6 @@
 //! Pure Rust backend owning selection capture, action execution, settings, stats, and subscriptions.
 
+pub mod backup;
 pub mod extensions;
 pub mod install;
 pub mod protocol;
@@ -97,6 +98,88 @@ pub trait AppBackend: Send + Sync + 'static {
         value: String,
         enabled: bool,
     ) -> LocalBoxFuture<'static, Result<(), String>>;
+    fn pick_save_backup_path(&self, default_name: String) -> LocalBoxFuture<'static, String> {
+        let _ = default_name;
+        Box::pin(async { String::new() })
+    }
+    fn export_local_backup(
+        &self,
+        path: String,
+        include_secrets: bool,
+    ) -> LocalBoxFuture<'static, Result<BackupSummary, String>> {
+        let _ = (path, include_secrets);
+        Box::pin(async { Err("Not supported".into()) })
+    }
+    fn inspect_local_backup(
+        &self,
+        path: String,
+    ) -> LocalBoxFuture<'static, Result<BackupPreview, String>> {
+        let _ = path;
+        Box::pin(async { Err("Not supported".into()) })
+    }
+    fn restore_local_backup(
+        &self,
+        path: String,
+    ) -> LocalBoxFuture<'static, Result<BackupRestoreReport, String>> {
+        let _ = path;
+        Box::pin(async { Err("Not supported".into()) })
+    }
+    fn load_cloud_sync_config(&self) -> CloudSyncPublicConfig {
+        CloudSyncPublicConfig {
+            active_provider: "webdav".into(),
+            webdav: WebDavPublicConfig {
+                remote_dir: "/MioClip".into(),
+                include_secrets: true,
+                ..Default::default()
+            },
+            s3: S3PublicConfig {
+                region: "auto".into(),
+                prefix: "mioclip".into(),
+                path_style: true,
+                include_secrets: true,
+                ..Default::default()
+            },
+        }
+    }
+    fn save_cloud_sync_config(
+        &self,
+        input: SaveCloudSyncInput,
+    ) -> LocalBoxFuture<'static, Result<CloudSyncPublicConfig, String>> {
+        let _ = input;
+        Box::pin(async { Err("Not supported".into()) })
+    }
+    fn test_cloud_sync(
+        &self,
+        provider: String,
+    ) -> LocalBoxFuture<'static, Result<CloudTestReport, String>> {
+        let _ = provider;
+        Box::pin(async { Err("Not supported".into()) })
+    }
+    fn upload_cloud_sync(
+        &self,
+        provider: String,
+    ) -> LocalBoxFuture<'static, Result<CloudUploadReport, String>> {
+        let _ = provider;
+        Box::pin(async { Err("Not supported".into()) })
+    }
+    fn inspect_cloud_sync(
+        &self,
+        provider: String,
+    ) -> LocalBoxFuture<'static, Result<BackupPreview, String>> {
+        let _ = provider;
+        Box::pin(async { Err("Not supported".into()) })
+    }
+    fn restore_cloud_sync(
+        &self,
+        provider: String,
+    ) -> LocalBoxFuture<'static, Result<BackupRestoreReport, String>> {
+        let _ = provider;
+        Box::pin(async { Err("Not supported".into()) })
+    }
+    fn clear_cloud_sync(&self, provider: String) -> LocalBoxFuture<'static, Result<(), String>> {
+        let _ = provider;
+        Box::pin(async { Err("Not supported".into()) })
+    }
 }
 
 pub(crate) type PopupAnchor = (f64, f64, &'static str, isize);
@@ -263,6 +346,41 @@ impl Model {
         let compiled = Arc::new(self.subs.compile(&self.prefs));
         self.compiled_rules = Arc::clone(&compiled);
         self.shared.update_compiled_rules(compiled);
+    }
+
+    pub(crate) fn reload_after_restore(&mut self) {
+        let prefs = settings::config_path()
+            .map(|path| Settings::load(&path).0)
+            .unwrap_or_default();
+        sync_extension_language(prefs.language);
+        self.subs = SubscriptionManager::load();
+        self.shared
+            .auto_trigger
+            .store(prefs.auto_trigger, Ordering::Release);
+        self.shared
+            .hold_trigger
+            .store(prefs.hold_trigger, Ordering::Release);
+        self.shared
+            .clipboard_fallback
+            .store(prefs.clipboard_fallback, Ordering::Release);
+        self.shared
+            .hold_ms
+            .store(prefs.hold_trigger_ms, Ordering::Release);
+        let want_hook = prefs.auto_trigger || prefs.hold_trigger;
+        if want_hook && !self.started && capture::spawn(self.shared.clone(), deliver).is_ok() {
+            self.started = true;
+        }
+        if let Ok(mut lock) = self.shared.app_rules.write() {
+            *lock = prefs.app_rules.clone();
+        }
+        let (entries, actions) = catalog::load_all(&prefs);
+        self.options = Arc::new(catalog::flatten_options(&entries, &prefs.extension_options));
+        self.actions = Arc::new(actions);
+        self.entries = entries;
+        self.prefs = prefs;
+        self.refresh_rules();
+        self.dismiss();
+        mioclip_core::hook::MouseHook::wake();
     }
 
     fn dismiss(&mut self) {
@@ -1103,6 +1221,115 @@ impl AppBackend for LiveBackend {
         Box::pin(async move {
             let _ = sub_bridge::mutate(action, id, value, enabled).await?;
             Ok(())
+        })
+    }
+
+    fn pick_save_backup_path(&self, default_name: String) -> LocalBoxFuture<'static, String> {
+        Box::pin(async move {
+            blocking(move || backup::pick_save_backup_path(&default_name))
+                .await
+                .unwrap_or_default()
+        })
+    }
+
+    fn export_local_backup(
+        &self,
+        path: String,
+        include_secrets: bool,
+    ) -> LocalBoxFuture<'static, Result<BackupSummary, String>> {
+        Box::pin(async move {
+            blocking(move || backup::export_local(&path, include_secrets))
+                .await
+                .map_err(|e| e.to_string())?
+        })
+    }
+
+    fn inspect_local_backup(
+        &self,
+        path: String,
+    ) -> LocalBoxFuture<'static, Result<BackupPreview, String>> {
+        Box::pin(async move {
+            blocking(move || backup::inspect_local(&path))
+                .await
+                .map_err(|e| e.to_string())?
+        })
+    }
+
+    fn restore_local_backup(
+        &self,
+        path: String,
+    ) -> LocalBoxFuture<'static, Result<BackupRestoreReport, String>> {
+        Box::pin(async move {
+            blocking(move || backup::restore_local(&path))
+                .await
+                .map_err(|e| e.to_string())?
+        })
+    }
+
+    fn load_cloud_sync_config(&self) -> CloudSyncPublicConfig {
+        backup::load_public_config()
+    }
+
+    fn save_cloud_sync_config(
+        &self,
+        input: SaveCloudSyncInput,
+    ) -> LocalBoxFuture<'static, Result<CloudSyncPublicConfig, String>> {
+        Box::pin(async move {
+            blocking(move || backup::save_config(input))
+                .await
+                .map_err(|e| e.to_string())?
+        })
+    }
+
+    fn test_cloud_sync(
+        &self,
+        provider: String,
+    ) -> LocalBoxFuture<'static, Result<CloudTestReport, String>> {
+        Box::pin(async move {
+            blocking(move || backup::test_cloud(&provider))
+                .await
+                .map_err(|e| e.to_string())?
+        })
+    }
+
+    fn upload_cloud_sync(
+        &self,
+        provider: String,
+    ) -> LocalBoxFuture<'static, Result<CloudUploadReport, String>> {
+        Box::pin(async move {
+            blocking(move || backup::upload_cloud(&provider))
+                .await
+                .map_err(|e| e.to_string())?
+        })
+    }
+
+    fn inspect_cloud_sync(
+        &self,
+        provider: String,
+    ) -> LocalBoxFuture<'static, Result<BackupPreview, String>> {
+        Box::pin(async move {
+            blocking(move || backup::inspect_cloud(&provider))
+                .await
+                .map_err(|e| e.to_string())?
+        })
+    }
+
+    fn restore_cloud_sync(
+        &self,
+        provider: String,
+    ) -> LocalBoxFuture<'static, Result<BackupRestoreReport, String>> {
+        Box::pin(async move {
+            blocking(move || backup::restore_cloud(&provider))
+                .await
+                .map_err(|e| e.to_string())?
+        })
+    }
+
+    fn clear_cloud_sync(&self, provider: String) -> LocalBoxFuture<'static, Result<(), String>> {
+        Box::pin(async move {
+            blocking(move || backup::clear_cloud(&provider))
+                .await
+                .map_err(|e| e.to_string())?
         })
     }
 }

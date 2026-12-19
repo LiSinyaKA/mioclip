@@ -830,10 +830,12 @@ pub fn apple_switch(
         })
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct SegmentedOption {
     pub value: SharedString,
     pub label: SharedString,
+    pub dot: Option<Rc<dyn Fn() -> bool>>,
+    pub dot_test_id: Option<&'static str>,
 }
 
 impl SegmentedOption {
@@ -841,7 +843,15 @@ impl SegmentedOption {
         Self {
             value: value.into(),
             label: label.into(),
+            dot: None,
+            dot_test_id: None,
         }
+    }
+
+    pub fn with_dot(mut self, test_id: &'static str, show: impl Fn() -> bool + 'static) -> Self {
+        self.dot = Some(Rc::new(show));
+        self.dot_test_id = Some(test_id);
+        self
     }
 }
 
@@ -968,53 +978,76 @@ pub fn apple_segmented(
         let is_active = move || sel_a() == val_active;
         let is_active_text = move || sel_b() == val;
 
-        track = track.child(
-            view()
-                .flex_1()
-                .h_full()
-                .items_center()
-                .justify_center()
-                .rounded(px(7.0))
-                .px_2()
-                .role(AccessibilityRole::Tab)
-                .accessible(true)
-                .label(opt.label.clone())
-                .style_when(
-                    move || pill_width() <= 0.0 && is_active(),
-                    |s| {
-                        s.bg(move || {
-                            if is_win_acrylic() {
-                                AdaptiveColor::new(
-                                    rgb(0xFFFFFF).opacity(0.72),
-                                    rgb(0xFFFFFF).opacity(0.18),
-                                )
-                            } else {
-                                AdaptiveColor::rgb(0xFFFFFF, 0x3A3A3D)
-                            }
-                        })
-                    },
-                )
-                .on_press(move || {
-                    if !dis_press() {
-                        on_ch(val_press.as_ref());
+        let mut seg = view()
+            .flex_1()
+            .flex_row()
+            .gap(px(5.0))
+            .h_full()
+            .items_center()
+            .justify_center()
+            .rounded(px(7.0))
+            .px_2()
+            .role(AccessibilityRole::Tab)
+            .accessible(true)
+            .label(opt.label.clone())
+            .style_when(
+                move || pill_width() <= 0.0 && is_active(),
+                |s| {
+                    s.bg(move || {
+                        if is_win_acrylic() {
+                            AdaptiveColor::new(
+                                rgb(0xFFFFFF).opacity(0.72),
+                                rgb(0xFFFFFF).opacity(0.18),
+                            )
+                        } else {
+                            AdaptiveColor::rgb(0xFFFFFF, 0x3A3A3D)
+                        }
+                    })
+                },
+            )
+            .on_press(move || {
+                if !dis_press() {
+                    on_ch(val_press.as_ref());
+                }
+            })
+            .child(
+                text(opt.label)
+                    .text_size(px(if small { 12.0 } else { 13.0 }))
+                    .number_of_lines(1)
+                    .style_with(move |s| {
+                        if is_active_text() {
+                            s.font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_primary())
+                        } else {
+                            s.font_weight(FontWeight::MEDIUM)
+                                .text_color(AdaptiveColor::rgb(0x515156, 0x98989D))
+                        }
+                    })
+                    .hover(|s| s.text_color(AdaptiveColor::rgb(0x1D1D1F, 0xF5F5F7))),
+            );
+
+        if let Some(dot_fn) = opt.dot {
+            let dot_tid = opt.dot_test_id;
+            seg = seg.child(when(
+                move || dot_fn(),
+                move || {
+                    let mut d = view()
+                        .accessible(true)
+                        .label(move || crate::i18n::t_owned("发现新版本"))
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(move || theme().destructive);
+                    if let Some(tid) = dot_tid {
+                        d = d.test_id(tid);
                     }
-                })
-                .child(
-                    text(opt.label)
-                        .text_size(px(if small { 12.0 } else { 13.0 }))
-                        .number_of_lines(1)
-                        .style_with(move |s| {
-                            if is_active_text() {
-                                s.font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(text_primary())
-                            } else {
-                                s.font_weight(FontWeight::MEDIUM)
-                                    .text_color(AdaptiveColor::rgb(0x515156, 0x98989D))
-                            }
-                        })
-                        .hover(|s| s.text_color(AdaptiveColor::rgb(0x1D1D1F, 0xF5F5F7))),
-                ),
-        );
+                    d
+                },
+            ));
+        }
+
+        track = track.child(seg);
     }
 
     track

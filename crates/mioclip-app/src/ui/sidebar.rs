@@ -28,21 +28,13 @@ pub fn app_icon() -> ImageSrc {
     ImageSrc::from(APP_ICON_DATA_URI.clone())
 }
 
-pub const PAGES: [&str; 6] = [
-    "概览",
-    "扩展中心",
-    "规则管理",
-    "使用统计",
-    "常规设置",
-    "关于",
-];
-const GLYPHS: [NavGlyph; 6] = [
+pub const PAGES: [&str; 5] = ["概览", "扩展中心", "规则管理", "使用统计", "常规设置"];
+const GLYPHS: [NavGlyph; 5] = [
     NavGlyph::Gauge,
     NavGlyph::Layers,
     NavGlyph::Filter,
     NavGlyph::Chart,
     NavGlyph::Settings,
-    NavGlyph::Info,
 ];
 
 #[allow(clippy::too_many_arguments)]
@@ -65,14 +57,7 @@ pub fn sidebar(
     let on_toggle: Rc<dyn Fn(&'static str, bool)> = Rc::new(on_toggle);
 
     let pill_y = animated_value(tab.get_untracked() as f32 * 39.0);
-    let replays: [Signal<u64>; 6] = [
-        signal(0),
-        signal(0),
-        signal(0),
-        signal(0),
-        signal(0),
-        signal(0),
-    ];
+    let replays: [Signal<u64>; 5] = [signal(0), signal(0), signal(0), signal(0), signal(0)];
     let previous = stored(tab.get_untracked());
 
     effect(move || {
@@ -215,7 +200,7 @@ pub fn sidebar(
                     ),
             );
 
-        if index == 5 {
+        if index == 4 {
             row_view = row_view.child(when(
                 move || has_upd(),
                 || {

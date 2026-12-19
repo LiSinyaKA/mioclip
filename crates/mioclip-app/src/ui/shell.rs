@@ -27,7 +27,6 @@ use crate::{
     backend::{AppBackend, AppSnapshot, BarPayload, ResultPayload},
     i18n::{english, t, t_owned},
     ui::{
-        about::about_page,
         action_bar::{
             ActionBarState, BAR_HEIGHT, BAR_PAD_BOTTOM, BAR_PAD_TOP, BAR_PAD_X, BarPlace,
             CONFIRM_PILL_MIN_WIDTH, ExitRequest, ExitVariant, ResultBubbleState,
@@ -164,7 +163,13 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
     let tray_auto = signal(initial_snap.auto);
     let tray_hold = signal(initial_snap.hold);
     let snapshot = signal(initial_snap);
+    let initial_prefs_tab = if cfg.initial_tab == 5 {
+        "about"
+    } else {
+        "general"
+    };
     let tab = signal(cfg.initial_tab.min(PAGES.len() - 1));
+    let prefs_tab = signal(SharedString::from(initial_prefs_tab));
     let stats_tick = signal(0_u64);
     let main_open = signal(!silent_launch);
     let main_win: Stored<Option<WindowRef>> = stored(None);
@@ -455,7 +460,8 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
             move || r()
         },
         move || {
-            tab.set(5);
+            tab.set(4);
+            prefs_tab.set(SharedString::from("about"));
             updater.check_in_background(true);
         },
     );
@@ -1097,13 +1103,15 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                 });
             }
 
+            let has_update: Rc<dyn Fn() -> bool> = Rc::new(move || {
+                matches!(
+                    updater.phase.get(),
+                    UpdatePhase::Available | UpdatePhase::Downloading | UpdatePhase::Ready
+                )
+            });
+            let hu_sb = has_update.clone();
             let sb = sidebar(
-                move || {
-                    matches!(
-                        updater.phase.get(),
-                        UpdatePhase::Available | UpdatePhase::Downloading | UpdatePhase::Ready
-                    )
-                },
+                move || hu_sb(),
                 tab,
                 move || snapshot.get().auto,
                 move || snapshot.get().hold,
@@ -1236,28 +1244,23 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                     }
                                 }))
                                 .child(when(move || tab.get() == 4, {
+                                    let bc = backend_c.clone();
+                                    let rfc = refresh_c.clone();
                                     let chc = on_change_c.clone();
                                     let hkc = apply_hk_c.clone();
+                                    let hu_prefs = has_update.clone();
                                     move || {
                                         preferences_page(PreferencesParams {
+                                            backend: bc.clone(),
+                                            on_refresh_snapshot: rfc.clone(),
                                             get_snapshot: move || snapshot.get(),
                                             on_change: chc.clone(),
                                             shortcut: hkc.clone(),
                                             allow_login_item: !headless,
-                                        })
-                                    }
-                                }))
-                                .child(when(move || tab.get() == 5, {
-                                    let chc = on_change_c.clone();
-                                    move || {
-                                        let chp = chc.clone();
-                                        about_page(
+                                            active_tab: prefs_tab,
                                             updater,
-                                            move || snapshot.get().update_priority,
-                                            Rc::new(move |next| {
-                                                chp("updatePriority", next, true);
-                                            }),
-                                        )
+                                            has_update: hu_prefs.clone(),
+                                        })
                                     }
                                 })),
                         ),

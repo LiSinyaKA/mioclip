@@ -246,6 +246,67 @@ fn translate_en(key: &str) -> Option<&'static str> {
         "片段" => "Snippet",
         "内容" => "Content",
         "外观" => "Icon",
+        "备份与同步" => "Backup & Sync",
+        "本地备份与恢复" => "Local Backup & Restore",
+        "导出或导入包含共享设置、扩展目录、扩展选项、规则与订阅的 .zip 备份包。本机热键、启动项与云同步凭据始终保留在本机。" => {
+            "Export or restore a .zip archive containing shared settings, extensions, options, rules, and subscriptions. Local hotkey, startup items, and cloud credentials stay on this device."
+        }
+        "包含扩展密钥（API Key）" => "Include extension secrets (API keys)",
+        "导出时剔除 secret 字段；恢复无密钥备份时会保留本机已有密钥。" => {
+            "Omit secret fields on export; restoring a secret-free backup preserves existing local keys."
+        }
+        "导出备份" => "Export Backup",
+        "导入备份" => "Import Backup",
+        "云端同步" => "Cloud Sync",
+        "支持坚果云、Nextcloud、Alist、群晖等 WebDAV，或 AWS S3、Cloudflare R2、MinIO、阿里云 OSS、腾讯云 COS 等对象存储。凭据通过 Windows DPAPI 加密保存于本机，且不会打包进备份。" => {
+            "Supports Jianguoyun, Nextcloud, Alist, Synology WebDAV, or AWS S3, Cloudflare R2, MinIO, OSS, and COS. Credentials are encrypted locally with Windows DPAPI and excluded from backups."
+        }
+        "服务器地址" => "Server URL",
+        "远程目录" => "Remote Folder",
+        "用户名" => "Username",
+        "密码 / 应用专用密码" => "Password / App Password",
+        "已保存（留空保持不变）" => "Saved (leave blank to keep)",
+        "路径前缀" => "Key Prefix",
+        "Path-Style 访问" => "Use Path-Style URLs",
+        "MinIO、群晖与部分自建对象存储建议开启；AWS S3 与阿里云 OSS 可按需关闭。" => {
+            "Recommended for MinIO and self-hosted stores; disable for virtual-host endpoints."
+        }
+        "同步扩展密钥（API Key）" => "Sync extension secrets (API keys)",
+        "上传时包含扩展配置中的 secret 字段（仅同步至你自己的私有云端）。" => {
+            "Include secret option fields when uploading to your own private cloud storage."
+        }
+        "上传到云端" => "Upload",
+        "从云端恢复" => "Restore",
+        "测试连接" => "Test",
+        "保存配置" => "Save",
+        "清空云端" => "Clear Remote",
+        "确认恢复备份" => "Confirm Restore",
+        "确认恢复" => "Restore",
+        "确认清空云端备份" => "Clear Remote Backup",
+        "确认清空" => "Clear",
+        "将删除云端存储中的 mioclip-sync.zip 文件，不影响本机当前数据。" => {
+            "This deletes mioclip-sync.zip from your cloud storage. Local data will not be affected."
+        }
+        "正在处理…" => "Working…",
+        "未同步" => "Never synced",
+        "上次同步" => "Last sync",
+        "云端文件" => "Remote file",
+        "已包含密钥" => "Includes secrets",
+        "不含密钥（保留本机密钥）" => "No secrets (keeps local keys)",
+        "规则" => "Rules",
+        "订阅" => "Subscriptions",
+        "来源" => "Source",
+        "导出时间" => "Exported",
+        "来源设备" => "Device",
+        "包体积" => "Size",
+        "恢复将覆盖共享设置、扩展目录、扩展选项、应用/网站规则与规则订阅，但保留本机热键、启动项与云端凭据。" => {
+            "Restoring replaces shared settings, extensions, options, rules, and subscriptions while keeping this device's hotkey, startup settings, and cloud credentials."
+        }
+        "常规" => "General",
+        "服务端点" => "Endpoint",
+        "区域" => "Region",
+        "存储桶" => "Bucket",
+        "配置已保存" => "Configuration saved",
         _ => return None,
     })
 }

@@ -14,10 +14,12 @@ use mioclip_app::{
     AboutFixture, SelectionBarOverlayFixture, StartupHudFixture, TestHost, TestHostProps,
     ToolbarFixture, TooltipFixture,
     backend::{
-        ActionOffer, AppBackend, AppRuleItem, AppSnapshot, BatchUpdateItem, BatchUpdatePreview,
-        BatchUpdateResult, ChoiceItem, ExtensionField, ExtensionItem, InstallPreview, ListSubField,
-        LocalBoxFuture, RuleItemView, RuleSubscriptionView, SubProbePreview, SyncResult,
-        TodayStats, UsageBucket, UsageReport, UsageTriggers,
+        ActionOffer, AppBackend, AppRuleItem, AppSnapshot, BackupPreview, BackupRestoreReport,
+        BackupSummary, BatchUpdateItem, BatchUpdatePreview, BatchUpdateResult, ChoiceItem,
+        CloudSyncPublicConfig, CloudTestReport, CloudUploadReport, ExtensionField, ExtensionItem,
+        InstallPreview, ListSubField, LocalBoxFuture, RuleItemView, RuleSubscriptionView,
+        S3PublicConfig, SaveCloudSyncInput, SubProbePreview, SyncResult, TodayStats, UsageBucket,
+        UsageReport, UsageTriggers, WebDavPublicConfig,
     },
     build_app_with_backend, register_test_fixture,
     updater::{AppUpdateInfo, ShellInfo, UpdateDriver, UpdateFuture, UpdateProgress},
@@ -53,6 +55,8 @@ struct MockState {
     sub_mutations: Vec<(String, String, String, bool)>,
     running_visible: Vec<String>,
     running_all: Vec<String>,
+    cloud_config: Option<CloudSyncPublicConfig>,
+    cloud_ops: Vec<String>,
 }
 
 struct MockBackend {
@@ -788,6 +792,199 @@ impl AppBackend for MockBackend {
         }
         Box::pin(async { Ok(()) })
     }
+
+    fn pick_save_backup_path(&self, default_name: String) -> LocalBoxFuture<'static, String> {
+        Box::pin(async move { format!("C:\\Backups\\{default_name}") })
+    }
+
+    fn export_local_backup(
+        &self,
+        path: String,
+        include_secrets: bool,
+    ) -> LocalBoxFuture<'static, Result<BackupSummary, String>> {
+        self.state
+            .lock()
+            .unwrap()
+            .cloud_ops
+            .push(format!("export:{include_secrets}"));
+        Box::pin(async move {
+            Ok(BackupSummary {
+                bytes: 2048,
+                created_at: "2026-12-19T10:00:00Z".into(),
+                includes_secrets: include_secrets,
+                extension_count: 3,
+                rule_count: 2,
+                subscription_count: 1,
+                saved_path: Some(path),
+            })
+        })
+    }
+
+    fn load_cloud_sync_config(&self) -> CloudSyncPublicConfig {
+        self.state
+            .lock()
+            .unwrap()
+            .cloud_config
+            .clone()
+            .unwrap_or_else(|| CloudSyncPublicConfig {
+                active_provider: "webdav".into(),
+                webdav: WebDavPublicConfig {
+                    remote_dir: "/MioClip".into(),
+                    include_secrets: true,
+                    ..Default::default()
+                },
+                s3: S3PublicConfig {
+                    region: "auto".into(),
+                    prefix: "mioclip".into(),
+                    path_style: true,
+                    include_secrets: true,
+                    ..Default::default()
+                },
+            })
+    }
+
+    fn save_cloud_sync_config(
+        &self,
+        input: SaveCloudSyncInput,
+    ) -> LocalBoxFuture<'static, Result<CloudSyncPublicConfig, String>> {
+        let mut st = self.state.lock().unwrap();
+        let prev = st.cloud_config.clone().unwrap_or_default();
+        let next = CloudSyncPublicConfig {
+            active_provider: input.active_provider.clone(),
+            webdav: WebDavPublicConfig {
+                server_url: input.webdav_server_url,
+                remote_dir: if input.webdav_remote_dir.trim().is_empty() {
+                    "/MioClip".into()
+                } else {
+                    input.webdav_remote_dir
+                },
+                username: input.webdav_username,
+                has_password: prev.webdav.has_password || !input.webdav_password.is_empty(),
+                include_secrets: input.webdav_include_secrets,
+                last_synced_at_ms: prev.webdav.last_synced_at_ms,
+                last_remote_bytes: prev.webdav.last_remote_bytes,
+            },
+            s3: S3PublicConfig {
+                endpoint: input.s3_endpoint,
+                region: if input.s3_region.trim().is_empty() {
+                    "auto".into()
+                } else {
+                    input.s3_region
+                },
+                bucket: input.s3_bucket,
+                prefix: input.s3_prefix,
+                access_key_id: input.s3_access_key_id,
+                has_secret_key: prev.s3.has_secret_key || !input.s3_secret_access_key.is_empty(),
+                path_style: input.s3_path_style,
+                include_secrets: input.s3_include_secrets,
+                last_synced_at_ms: prev.s3.last_synced_at_ms,
+                last_remote_bytes: prev.s3.last_remote_bytes,
+            },
+        };
+        st.cloud_ops.push(format!("save:{}", input.active_provider));
+        st.cloud_config = Some(next.clone());
+        Box::pin(async move { Ok(next) })
+    }
+
+    fn test_cloud_sync(
+        &self,
+        provider: String,
+    ) -> LocalBoxFuture<'static, Result<CloudTestReport, String>> {
+        self.state
+            .lock()
+            .unwrap()
+            .cloud_ops
+            .push(format!("test:{provider}"));
+        Box::pin(async move {
+            Ok(CloudTestReport {
+                ok: true,
+                provider,
+                remote_exists: true,
+                remote_bytes: Some(4096),
+                target_url: "https://example.com/mioclip-sync.zip".into(),
+                message: "连接成功，已检测到云端备份".into(),
+            })
+        })
+    }
+
+    fn upload_cloud_sync(
+        &self,
+        provider: String,
+    ) -> LocalBoxFuture<'static, Result<CloudUploadReport, String>> {
+        self.state
+            .lock()
+            .unwrap()
+            .cloud_ops
+            .push(format!("upload:{provider}"));
+        Box::pin(async move {
+            Ok(CloudUploadReport {
+                provider,
+                remote_url: "https://example.com/mioclip-sync.zip".into(),
+                summary: BackupSummary {
+                    bytes: 4096,
+                    created_at: "2026-12-19T10:00:00Z".into(),
+                    includes_secrets: true,
+                    extension_count: 3,
+                    rule_count: 2,
+                    subscription_count: 1,
+                    saved_path: None,
+                },
+                synced_at_ms: 1_797_667_200_000,
+            })
+        })
+    }
+
+    fn inspect_cloud_sync(
+        &self,
+        provider: String,
+    ) -> LocalBoxFuture<'static, Result<BackupPreview, String>> {
+        self.state
+            .lock()
+            .unwrap()
+            .cloud_ops
+            .push(format!("inspect:{provider}"));
+        Box::pin(async move {
+            Ok(BackupPreview {
+                source: provider,
+                app_version: "0.1.5".into(),
+                created_at: "2026-12-19T10:00:00Z".into(),
+                device_name: "DESKTOP-TEST".into(),
+                includes_secrets: true,
+                extension_count: 3,
+                rule_count: 2,
+                subscription_count: 1,
+                bytes: 4096,
+            })
+        })
+    }
+
+    fn restore_cloud_sync(
+        &self,
+        provider: String,
+    ) -> LocalBoxFuture<'static, Result<BackupRestoreReport, String>> {
+        self.state
+            .lock()
+            .unwrap()
+            .cloud_ops
+            .push(format!("restore:{provider}"));
+        Box::pin(async {
+            Ok(BackupRestoreReport {
+                extension_count: 3,
+                rule_count: 2,
+                subscription_count: 1,
+                includes_secrets: true,
+            })
+        })
+    }
+
+    fn clear_cloud_sync(&self, provider: String) -> LocalBoxFuture<'static, Result<(), String>> {
+        self.state
+            .lock()
+            .unwrap()
+            .cloud_ops
+            .push(format!("clear:{provider}"));
+        Box::pin(async { Ok(()) })
+    }
 }
 
 struct MockUpdateDriver {
@@ -1220,10 +1417,23 @@ fn preferences_and_about_updater_full_flow() -> Result<(), String> {
     );
 
     // Switch to About & run full check -> download -> install update lifecycle
+    assert!(!app.screen().matches("id:update-dot")?);
+    assert!(!app.screen().matches("id:about-tab-update-dot")?);
     app.press("关于")?;
     app.wait_for("检查更新")?;
     app.press("检查更新")?;
     app.wait_for("text:/发现新版本/")?;
+    app.wait_for("id:update-dot")?;
+    app.wait_for("id:about-tab-update-dot")?;
+
+    // Both dots stay visible when switching to another settings sub-tab
+    app.press("常规")?;
+    app.wait_for("外观与语言")?;
+    assert!(app.screen().matches("id:update-dot")?);
+    assert!(app.screen().matches("id:about-tab-update-dot")?);
+
+    app.press("关于")?;
+    app.wait_for("下载更新")?;
     app.press("下载更新")?;
     app.wait_for("text:/更新已验证/")?;
     app.press("安装并重启")?;
@@ -1396,5 +1606,55 @@ fn range_and_number_with_unit_controls_work() -> Result<(), String> {
                 })
                 .is_some_and(|(port, delay)| port == "30021" && delay > 500 && delay % 50 == 0)
     }));
+    Ok(())
+}
+
+#[test]
+fn backup_and_cloud_sync_ui_flow() -> Result<(), String> {
+    let state = MockBackend::with_sample_data();
+    let mut app = start_app_with(
+        Arc::clone(&state),
+        MockUpdateDriver::with_update("0.2.0"),
+        4,
+    );
+
+    // Switch from 常规设置 to 备份与同步
+    app.wait_for("外观与语言")?;
+    app.press("备份与同步")?;
+    app.wait_for("本地备份与恢复")?;
+    app.wait_for("id:webdav-url-input")?;
+
+    // Local export
+    app.press("id:backup-export-btn")?;
+    app.wait_for("text:/备份已导出/")?;
+
+    // Switch cloud provider to S3, save, test, inspect & confirm restore
+    app.press("S3")?;
+    app.wait_for("id:s3-endpoint-input")?;
+    app.type_text("id:s3-endpoint-input", "https://r2.example.com")?;
+    app.type_text("id:s3-bucket-input", "mioclip-backup")?;
+    app.press("id:cloud-save-btn")?;
+    app.wait_for("配置已保存")?;
+    app.press("id:cloud-test-btn")?;
+    app.wait_for("text:/连接成功/")?;
+    app.press("id:cloud-restore-btn")?;
+    app.wait_for("确认恢复备份")?;
+    app.wait_for("DESKTOP-TEST")?;
+    app.press("id:restore-confirm-btn")?;
+    app.wait_for("text:/恢复成功/")?;
+
+    // Clear remote confirmation modal
+    app.press("id:cloud-clear-btn")?;
+    app.wait_for("确认清空云端备份")?;
+    app.press("id:clear-confirm-btn")?;
+    app.wait_for("云端备份已清空")?;
+
+    let ops = state.lock().unwrap().cloud_ops.clone();
+    assert!(ops.contains(&"export:false".to_owned()));
+    assert!(ops.contains(&"save:s3".to_owned()));
+    assert!(ops.contains(&"test:s3".to_owned()));
+    assert!(ops.contains(&"inspect:s3".to_owned()));
+    assert!(ops.contains(&"restore:s3".to_owned()));
+    assert!(ops.contains(&"clear:s3".to_owned()));
     Ok(())
 }

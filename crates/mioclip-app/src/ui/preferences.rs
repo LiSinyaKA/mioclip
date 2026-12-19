@@ -9,15 +9,18 @@ use nsh_core::{
 };
 
 use crate::{
-    backend::AppSnapshot,
+    backend::{AppBackend, AppSnapshot},
     i18n::{t_owned, tr},
     ui::{
+        about::about_page,
+        backup::backup_sync_section,
         controls::{SegmentedOption, apple_segmented, apple_select, choice, setting_row},
         icons::IconName,
         shortcut_dialog::{keycap_badges, shortcut_recorder_dialog},
         surface::{apple_card_spaced, style_card_surface, text_muted, text_primary},
         theme::ACCENT_PRESETS,
     },
+    updater::UpdaterController,
 };
 
 pub type ShortcutDoneCb = Box<dyn FnOnce(bool)>;
@@ -62,16 +65,24 @@ impl ShortcutController {
 }
 
 pub struct PreferencesParams<F> {
+    pub backend: Rc<dyn AppBackend>,
+    pub on_refresh_snapshot: Rc<dyn Fn()>,
     pub get_snapshot: F,
     pub on_change: crate::ui::ChangeCallback,
     pub shortcut: ShortcutController,
     pub allow_login_item: bool,
+    pub active_tab: Signal<SharedString>,
+    pub updater: UpdaterController,
+    pub has_update: Rc<dyn Fn() -> bool>,
 }
 
 pub fn preferences_page<F>(params: PreferencesParams<F>) -> impl IntoElement
 where
     F: Fn() -> AppSnapshot + Clone + 'static,
 {
+    let active_tab = params.active_tab;
+    let updater = params.updater;
+    let has_update_tab = params.has_update;
     let owner = Owner::current();
     let recorder_open = signal(false);
     let recorder_draft = signal(String::new());
@@ -109,6 +120,7 @@ where
     let gs_off = params.get_snapshot.clone();
     let gs_cfb = params.get_snapshot.clone();
     let gs_hk = params.get_snapshot.clone();
+    let gs_prio = params.get_snapshot.clone();
     let gs_sil = params.get_snapshot;
 
     let ch_lang = params.on_change.clone();
@@ -123,6 +135,7 @@ where
     let ch_off_inc = params.on_change.clone();
     let ch_off_rst = params.on_change.clone();
     let ch_cfb = params.on_change.clone();
+    let ch_prio = params.on_change.clone();
     let ch_sil = params.on_change;
     let shortcut = params.shortcut;
 
@@ -130,8 +143,10 @@ where
     let gs_off_inc = gs_off.clone();
     let gs_off_lbl = gs_off;
     let gs_delay_items = gs_delay.clone();
+    let backend_backup = params.backend;
+    let refresh_backup = params.on_refresh_snapshot;
 
-    view()
+    let general_section = view()
         .gap(px(12.0))
         // 1. Appearance & Language card
         .child(apple_card_spaced(
@@ -635,7 +650,62 @@ where
                         hk_dlg,
                     )),
             )
-        })
+        });
+
+    view()
+        .gap(px(12.0))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_start()
+                .child(dynamic(move || {
+                    let _ = crate::i18n::language();
+                    let hu = has_update_tab.clone();
+                    untracked(move || {
+                        apple_segmented(
+                            false,
+                            Some(348.0),
+                            vec![
+                                SegmentedOption::new("general", t_owned("常规")),
+                                SegmentedOption::new("backup", t_owned("备份与同步")),
+                                SegmentedOption::new("about", t_owned("关于")).with_dot(
+                                    "about-tab-update-dot",
+                                    {
+                                        let hu_dot = hu.clone();
+                                        move || hu_dot()
+                                    },
+                                ),
+                            ],
+                            move || active_tab.get(),
+                            || false,
+                            move |next| active_tab.set(SharedString::from(next.to_owned())),
+                        )
+                    })
+                })),
+        )
+        .child(when(
+            move || active_tab.get() == "general",
+            move || general_section.clone(),
+        ))
+        .child(when(
+            move || active_tab.get() == "backup",
+            move || backup_sync_section(backend_backup.clone(), refresh_backup.clone()),
+        ))
+        .child(when(
+            move || active_tab.get() == "about",
+            move || {
+                let gs_p = gs_prio.clone();
+                let ch_p = ch_prio.clone();
+                about_page(
+                    updater,
+                    move || gs_p().update_priority,
+                    Rc::new(move |next| {
+                        ch_p("updatePriority", next, true);
+                    }),
+                )
+            },
+        ))
 }
 
 fn setting_row_switch(

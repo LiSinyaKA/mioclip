@@ -7,6 +7,7 @@ pub type ChangeCallback = Rc<dyn Fn(&str, &str, bool)>;
 
 pub mod about;
 pub mod action_bar;
+pub mod backup;
 pub mod controls;
 pub mod extensions;
 pub mod icon_picker;

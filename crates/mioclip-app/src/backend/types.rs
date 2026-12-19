@@ -452,3 +452,117 @@ pub struct SyncResult {
     #[serde(default)]
     pub changed: bool,
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSummary {
+    pub bytes: u64,
+    pub created_at: String,
+    pub includes_secrets: bool,
+    pub extension_count: usize,
+    pub rule_count: usize,
+    pub subscription_count: usize,
+    #[serde(default)]
+    pub saved_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupPreview {
+    pub source: String,
+    pub app_version: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub device_name: String,
+    pub includes_secrets: bool,
+    pub extension_count: usize,
+    pub rule_count: usize,
+    pub subscription_count: usize,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupRestoreReport {
+    pub extension_count: usize,
+    pub rule_count: usize,
+    pub subscription_count: usize,
+    pub includes_secrets: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavPublicConfig {
+    pub server_url: String,
+    pub remote_dir: String,
+    pub username: String,
+    pub has_password: bool,
+    pub include_secrets: bool,
+    pub last_synced_at_ms: u64,
+    #[serde(default)]
+    pub last_remote_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct S3PublicConfig {
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    pub prefix: String,
+    pub access_key_id: String,
+    pub has_secret_key: bool,
+    pub path_style: bool,
+    pub include_secrets: bool,
+    pub last_synced_at_ms: u64,
+    #[serde(default)]
+    pub last_remote_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSyncPublicConfig {
+    pub active_provider: String,
+    pub webdav: WebDavPublicConfig,
+    pub s3: S3PublicConfig,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveCloudSyncInput {
+    pub active_provider: String,
+    pub webdav_server_url: String,
+    pub webdav_remote_dir: String,
+    pub webdav_username: String,
+    pub webdav_password: String,
+    pub webdav_include_secrets: bool,
+    pub s3_endpoint: String,
+    pub s3_region: String,
+    pub s3_bucket: String,
+    pub s3_prefix: String,
+    pub s3_access_key_id: String,
+    pub s3_secret_access_key: String,
+    pub s3_path_style: bool,
+    pub s3_include_secrets: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudTestReport {
+    pub ok: bool,
+    pub provider: String,
+    pub remote_exists: bool,
+    #[serde(default)]
+    pub remote_bytes: Option<u64>,
+    pub target_url: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudUploadReport {
+    pub provider: String,
+    pub remote_url: String,
+    pub summary: BackupSummary,
+    pub synced_at_ms: u64,
+}
