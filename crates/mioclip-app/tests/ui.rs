@@ -1023,7 +1023,7 @@ impl UpdateDriver for MockUpdateDriver {
     fn shell_info(&self) -> ShellInfo {
         ShellInfo {
             version: Some("0.1.3".into()),
-            nsh_version: "0.10.0".into(),
+            nsh_version: "0.10.1".into(),
             packages: true,
         }
     }

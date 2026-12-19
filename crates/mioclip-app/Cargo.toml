@@ -19,9 +19,9 @@ mioclip-runtime = { path = "../mioclip-runtime" }
 mioclip-exec.workspace = true
 mioclip-ext.workspace = true
 
-nsh-core = { version = "=0.10.0", features = ["svg", "updater"] }
-nsh-base = { version = "=0.10.0", default-features = false, features = ["plot"] }
-nsh-updater = "=0.10.0"
+nsh-core = { version = "=0.10.1", features = ["svg", "updater"] }
+nsh-base = { version = "=0.10.1", default-features = false, features = ["plot"] }
+nsh-updater = "=0.10.1"
 
 anyhow.workspace = true
 async-channel = "2"
@@ -38,7 +38,7 @@ url = "2"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "=0.10.0", default-features = false, features = ["plot", "svg", "updater"] }
+nsh-platform-windows = { version = "=0.10.1", default-features = false, features = ["plot", "svg", "updater"] }
 windows = { version = "0.62.2", features = [
     "Win32_UI_HiDpi",
     "Win32_System_Registry",
@@ -56,5 +56,5 @@ windows = { version = "0.62.2", features = [
 winresource = "0.1"
 
 [dev-dependencies]
-nsh-engine = { version = "=0.10.0", default-features = false }
-nsh-testing = { version = "=0.10.0", default-features = false }
+nsh-engine = { version = "=0.10.1", default-features = false }
+nsh-testing = { version = "=0.10.1", default-features = false }
