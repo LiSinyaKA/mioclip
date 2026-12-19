@@ -1,3 +1,5 @@
+https://github.com/user-attachments/assets/e6093967-b928-4fc1-a837-b2071c18d9e9
+
 <div align="center">
   <p><img src="icon.png" width="96" alt="MioClip Logo" /></p>
   <h1>MioClip</h1>
@@ -25,7 +27,7 @@
   <p>
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/banner-en-dark.png" />
-      <img src="docs/screenshots/banner-en.png" width="860" alt="MioClip Overview Banner" />
+      <img src="docs/screenshots/banner-en.png" width="860" alt="MioClip overview" />
     </picture>
   </p>
 </div>
