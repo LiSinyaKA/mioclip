@@ -2,7 +2,7 @@
 
 use nsh_core::{element::ImageSrc, prelude::*};
 
-pub const MAX_INLINE_SVG_BYTES: usize = 8 * 1024;
+pub const MAX_INLINE_SVG_BYTES: usize = 4 * 1024;
 pub const MAX_SVG_PRIMITIVES: usize = 128;
 
 pub fn svg_icon(

@@ -58,14 +58,14 @@ MioClip 在启动时会自动扫描并加载用户扩展目录：
 | `name` | `string` | ✅ | 扩展显示名称（如 `Google 翻译`） |
 | `identifier` | `string` | 推荐 | 扩展唯一标识符（反向域名规范，如 `com.mioclip.extension.translate`），用于配置持久化与在线更新 |
 | `description` | `string` | 否 | 扩展的功能描述，在设置页信息弹窗中展示 |
-| `icon` | `string` | 否 | 扩展图标。支持内联 `<svg>`（≤ 8 KB、≤ 128 图元）、内置 Lucide 图标名（90+ 个，支持离线 `iconify:` 别名回退）或纯文字（`text` / `text:译`） |
+| `icon` | `string` | 否 | 扩展图标。支持内联 `<svg>`（≤ 4 KB、≤ 128 图元）、内置 Lucide 图标名（90+ 个，支持离线 `iconify:` 别名回退）或纯文字（`text` / `text:译`） |
 | `version` | `string \| number` | 否 | 扩展版本号（如 `1.0.2`） |
 | `platforms` | `list<string>` | 否 | 支持的操作系统平台限制（如 `[windows]` 或 `[macos, linux]`）。未声明则默认全平台激活 |
 | `options` | `list<Option>` | 否 | 扩展声明的用户可配置参数列表（见第 5 节） |
 | `actions` | `list<Action>` | ✅ | 扩展所包含的操作动作列表 |
 
 ### 2.1 图标声明与自定义 (`icon`)
-* **内联 `<svg>`（推荐定制品牌图标）**：直接传入 `<svg viewBox="0 0 24 24" ...>...</svg>` 字符串。大小上限 **8 KB（8192 B）**、最多 **128** 个矢量图元（支持 `path`、`circle`、`ellipse`、`rect`、`line`、`polyline`、`polygon`、`g`），推荐使用 `currentColor` 自动适配浅色/深色主题。安全起见，不执行脚本，也不发起外网图标请求。
+* **内联 `<svg>`（推荐定制品牌图标）**：直接传入 `<svg viewBox="0 0 24 24" ...>...</svg>` 字符串。大小上限 **4 KB（4096 B）**、最多 **128** 个矢量图元（支持 `path`、`circle`、`ellipse`、`rect`、`line`、`polyline`、`polygon`、`g`），推荐使用 `currentColor` 自动适配浅色/深色主题。安全起见，不执行脚本，也不发起外网图标请求。
 * **内置离线图标库（90+ Lucide 图标）**：例如 `search`、`copy`、`translate`、`sparkles`、`code`、`terminal`、`globe`、`mail`、`cloud` 等；传统 `iconify:<set>:<name>` 写法会在本地离线映射回内置最接近的图标，零网络开销。
 * **纯文字 / 自定义短文本**：设为 `text` 或 `none` 时在弹出条显示动作标题；设为 `text:译`、`text:AI`（`text:<短文本>`）时可自定义显示短标签。
 * **界面可视化修改**：用户可在 MioClip「扩展中心」点击任意扩展图标或调色板按钮打开独立外观弹窗，实时预览切换图标库 / 文字 / SVG，或一键「恢复默认」。

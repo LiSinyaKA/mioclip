@@ -800,7 +800,7 @@ fn render_svg_mode(state: IconPickerState) -> View {
                         }),
                 )
                 .child(when(invalid_svg, || {
-                    text(|| t_owned("SVG 格式无效或超过 8 KB"))
+                    text(|| t_owned("SVG 格式无效或超过 4 KB"))
                         .text_size(px(11.5))
                         .text_color(move || theme().destructive)
                 })),

@@ -7,7 +7,7 @@ use mioclip_runtime::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-pub const MAX_CUSTOM_ICON_BYTES: usize = 8 * 1024;
+pub const MAX_CUSTOM_ICON_BYTES: usize = crate::ui::icons::MAX_INLINE_SVG_BYTES;
 
 #[cfg(test)]
 mod tests;
@@ -179,7 +179,7 @@ pub fn set_icon(
     let lower = icon.to_ascii_lowercase();
     if lower.starts_with("<svg") {
         if icon.len() > MAX_CUSTOM_ICON_BYTES {
-            return Err("SVG 图标不能超过 8 KB".into());
+            return Err("SVG 图标不能超过 4 KB".into());
         }
         if !lower.contains("</svg>") {
             return Err("SVG 图标格式无效".into());
