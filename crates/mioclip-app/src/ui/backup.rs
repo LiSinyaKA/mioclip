@@ -55,6 +55,8 @@ fn format_sync_time(ms: u64) -> String {
 pub fn backup_sync_section(
     backend: Rc<dyn AppBackend>,
     on_refresh_snapshot: Rc<dyn Fn()>,
+    initial_provider: u8,
+    on_change: crate::ui::ChangeCallback,
 ) -> impl IntoElement {
     let initial: CloudSyncPublicConfig = backend.load_cloud_sync_config();
     let owner = Owner::current();
@@ -64,12 +66,12 @@ pub fn backup_sync_section(
     let local_busy = signal(false);
     let local_status = signal(None::<StatusBanner>);
 
-    // Cloud sync state
-    let provider = signal(if initial.active_provider == "s3" {
-        SharedString::from("s3")
-    } else {
-        SharedString::from("webdav")
-    });
+    // Cloud sync state (persisted as integer enum in local/locals.json)
+    let provider = signal(SharedString::from(
+        mioclip_runtime::settings::CloudProvider::from_u8(initial_provider)
+            .unwrap_or_default()
+            .as_str(),
+    ));
     let cloud_busy = signal(false);
     let cloud_status = signal(None::<StatusBanner>);
 
@@ -565,8 +567,10 @@ pub fn backup_sync_section(
         });
     });
 
+    let ch_provider_seg = on_change.clone();
     let provider_seg = dynamic(move || {
         let _ = crate::i18n::language();
+        let ch_prov = ch_provider_seg.clone();
         untracked(move || {
             apple_segmented(
                 true,
@@ -578,8 +582,11 @@ pub fn backup_sync_section(
                 move || provider.get(),
                 || false,
                 move |next| {
-                    provider.set(SharedString::from(next.to_owned()));
+                    let mode = mioclip_runtime::settings::CloudProvider::parse_str(next)
+                        .unwrap_or_default();
+                    provider.set(SharedString::from(mode.as_str()));
                     cloud_status.set(None);
+                    ch_prov("cloudProvider", &mode.as_u8().to_string(), true);
                 },
             )
         })

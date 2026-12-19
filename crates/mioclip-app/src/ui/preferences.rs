@@ -121,6 +121,7 @@ where
     let gs_cfb = params.get_snapshot.clone();
     let gs_hk = params.get_snapshot.clone();
     let gs_prio = params.get_snapshot.clone();
+    let gs_backup = params.get_snapshot.clone();
     let gs_sil = params.get_snapshot;
 
     let ch_lang = params.on_change.clone();
@@ -136,6 +137,7 @@ where
     let ch_off_rst = params.on_change.clone();
     let ch_cfb = params.on_change.clone();
     let ch_prio = params.on_change.clone();
+    let ch_backup = params.on_change.clone();
     let ch_sil = params.on_change;
     let shortcut = params.shortcut;
 
@@ -690,7 +692,14 @@ where
         ))
         .child(when(
             move || active_tab.get() == "backup",
-            move || backup_sync_section(backend_backup.clone(), refresh_backup.clone()),
+            move || {
+                backup_sync_section(
+                    backend_backup.clone(),
+                    refresh_backup.clone(),
+                    gs_backup().cloud_provider,
+                    ch_backup.clone(),
+                )
+            },
         ))
         .child(when(
             move || active_tab.get() == "about",

@@ -88,6 +88,7 @@ fn sample_snapshot() -> AppSnapshot {
         language: 1,
         appearance: 1,
         click_feedback: 1,
+        cloud_provider: 0,
         offset: 8,
         hotkey: "Ctrl+Alt+Q".to_owned(),
         update_priority: "mirror".to_owned(),
@@ -368,6 +369,7 @@ impl AppBackend for MockBackend {
             "fallback" => st.snapshot.fallback = enabled,
             "silentStart" => st.snapshot.silent_start = enabled,
             "clickFeedback" => st.snapshot.click_feedback = value.parse().unwrap_or(1),
+            "cloudProvider" => st.snapshot.cloud_provider = value.parse().unwrap_or(0),
             "language" => st.snapshot.language = value.parse().unwrap_or(0),
             "appearance" => st.snapshot.appearance = value.parse().unwrap_or(0),
             "material" => st.snapshot.material = value.to_owned(),
@@ -1638,9 +1640,21 @@ fn backup_and_cloud_sync_ui_flow() -> Result<(), String> {
     app.wait_for("text:/备份已导出/")?;
     app.press("id:backup-open-dir-btn")?;
 
-    // Switch cloud provider to S3, save, test, inspect & confirm restore
+    // Switch cloud provider to S3, verify tab persists across settings tab switches
     app.press("S3")?;
     app.wait_for("id:s3-endpoint-input")?;
+    app.press("常规")?;
+    app.wait_for("外观与语言")?;
+    app.press("备份与同步")?;
+    app.wait_for("id:s3-endpoint-input")?;
+    assert!(
+        state
+            .lock()
+            .unwrap()
+            .changes
+            .iter()
+            .any(|(k, v, en)| k == "cloudProvider" && v == "1" && *en)
+    );
     app.type_text("id:s3-endpoint-input", "https://r2.example.com")?;
     app.type_text("id:s3-bucket-input", "mioclip-backup")?;
     app.press("id:cloud-save-btn")?;

@@ -61,6 +61,45 @@ impl ClickFeedback {
     }
 }
 
+/// Selected cloud sync provider tab persisted in `local/locals.json` as an integer:
+/// `0` = WebDAV (default), `1` = S3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum CloudProvider {
+    #[default]
+    WebDav = 0,
+    S3 = 1,
+}
+
+impl CloudProvider {
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::WebDav),
+            1 => Some(Self::S3),
+            _ => None,
+        }
+    }
+
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WebDav => "webdav",
+            Self::S3 => "s3",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "0" | "webdav" => Some(Self::WebDav),
+            "1" | "s3" => Some(Self::S3),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// Whether selecting text pops the bar by itself. Off means passive mode:
@@ -120,6 +159,8 @@ pub struct Settings {
     pub language: u8,
     /// Toolbar click feedback mode: 0 = Off, 1 = Confirmation Capsule (default).
     pub click_feedback: ClickFeedback,
+    /// Selected cloud sync provider tab: 0 = WebDAV (default), 1 = S3 (stored in `local/locals.json`).
+    pub cloud_provider: CloudProvider,
     /// Every key we did not recognise, preserved as-is.
     pub extra: Map<String, Value>,
 }
@@ -160,6 +201,7 @@ impl Default for Settings {
             theme: 0,
             language: 0,
             click_feedback: ClickFeedback::default(),
+            cloud_provider: CloudProvider::default(),
             extra: Map::new(),
         }
     }
@@ -187,6 +229,7 @@ const KNOWN: &[&str] = &[
     "theme",
     "language",
     "click feedback",
+    "cloud provider",
 ];
 
 /// How far the bar may be pushed from the selection, either way.
@@ -489,6 +532,25 @@ impl Settings {
             )),
         }
 
+        match map.get("cloud provider") {
+            None => {}
+            Some(Value::Number(n)) => match n
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .and_then(CloudProvider::from_u8)
+            {
+                Some(mode) => settings.cloud_provider = mode,
+                None => warnings.push(format!(
+                    "\"cloud provider\" should be 0 (WebDAV) or 1 (S3), found {n}; using {}",
+                    settings.cloud_provider.as_u8()
+                )),
+            },
+            Some(other) => warnings.push(format!(
+                "\"cloud provider\" should be an integer, found {other}; using {}",
+                settings.cloud_provider.as_u8()
+            )),
+        }
+
         settings.extra = map
             .iter()
             .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
@@ -574,6 +636,7 @@ impl Settings {
             "theme": self.theme,
             "language": self.language,
             "click feedback": self.click_feedback.as_u8(),
+            "cloud provider": self.cloud_provider.as_u8(),
         }) {
             Value::Object(map) => map,
             _ => unreachable!("json! of an object literal"),
@@ -1081,6 +1144,7 @@ mod tests {
             theme: 1,
             language: 1,
             click_feedback: ClickFeedback::Off,
+            cloud_provider: CloudProvider::S3,
             extra: Map::new(),
         };
         original.extra.insert("scratch".into(), json!(7));
@@ -1195,5 +1259,26 @@ mod tests {
             Settings::from_value(&json!({ "click feedback": "capsule" }));
         assert_eq!(bad_type.click_feedback, ClickFeedback::Capsule);
         assert_eq!(bad_type_warnings.len(), 1);
+    }
+
+    #[test]
+    fn cloud_provider_serializes_as_integer_enum_in_locals() {
+        let def = Settings::default();
+        assert_eq!(def.cloud_provider, CloudProvider::WebDav);
+        assert_eq!(def.local_value()["cloud provider"], json!(0));
+        assert!(def.sync_value().get("cloud provider").is_none());
+
+        let (s3, w1) = Settings::from_value(&json!({ "cloud provider": 1 }));
+        assert_eq!(s3.cloud_provider, CloudProvider::S3);
+        assert!(w1.is_empty());
+        assert_eq!(s3.local_value()["cloud provider"], json!(1));
+
+        let (bad_num, w2) = Settings::from_value(&json!({ "cloud provider": 9 }));
+        assert_eq!(bad_num.cloud_provider, CloudProvider::WebDav);
+        assert_eq!(w2.len(), 1);
+
+        let (bad_str, w3) = Settings::from_value(&json!({ "cloud provider": "s3" }));
+        assert_eq!(bad_str.cloud_provider, CloudProvider::WebDav);
+        assert_eq!(w3.len(), 1);
     }
 }

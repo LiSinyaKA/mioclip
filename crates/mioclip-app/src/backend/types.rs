@@ -258,6 +258,8 @@ pub struct AppSnapshot {
     #[serde(default = "default_click_feedback")]
     pub click_feedback: u8,
     #[serde(default)]
+    pub cloud_provider: u8,
+    #[serde(default)]
     pub offset: i32,
     #[serde(default = "default_hotkey")]
     pub hotkey: String,
@@ -320,6 +322,7 @@ impl Default for AppSnapshot {
             language: 0,
             appearance: 0,
             click_feedback: 1,
+            cloud_provider: 0,
             offset: 0,
             hotkey: default_hotkey(),
             update_priority: default_update_priority(),

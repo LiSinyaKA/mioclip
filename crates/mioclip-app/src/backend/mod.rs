@@ -429,6 +429,7 @@ impl Model {
             "language": self.prefs.language,
             "appearance": self.prefs.theme,
             "clickFeedback": self.prefs.click_feedback.as_u8(),
+            "cloudProvider": self.prefs.cloud_provider.as_u8(),
             "offset": self.prefs.bar_offset,
             "hotkey": self.prefs.hotkey,
             "updatePriority": self.prefs.extra.get("update priority").and_then(|v| v.as_str()).filter(|s| *s == "official").unwrap_or("mirror"),
@@ -531,6 +532,11 @@ impl Model {
                     .and_then(mioclip_runtime::settings::ClickFeedback::from_u8)
                     .ok_or("Invalid preference")?;
                 next.click_feedback = mode;
+            }
+            "cloudProvider" => {
+                let mode = mioclip_runtime::settings::CloudProvider::parse_str(value)
+                    .ok_or("Invalid cloud provider")?;
+                next.cloud_provider = mode;
             }
             "updatePriority" if matches!(value, "mirror" | "official") => {
                 next.extra.insert("update priority".into(), json!(value));
