@@ -65,6 +65,8 @@ https://github.com/user-attachments/assets/214e61ce-216a-46f3-bc83-5e834202355a
 | ![概览与工具条预览](docs/screenshots/readme-overview.png) | ![扩展中心](docs/screenshots/readme-extensions.png) |
 | **应用 / 网址规则与官方规则订阅** | **使用统计与近 6 个月趋势分析** |
 | ![规则订阅与过滤](docs/screenshots/readme-rules.png) | ![使用统计与趋势分析](docs/screenshots/readme-stats.png) |
+| **常用片段与可视化变量选择器** | **本地备份与 WebDAV / S3 云同步** |
+| ![常用片段与可视化变量选择器](docs/screenshots/readme-snippets.png) | ![本地备份与 WebDAV / S3 云同步](docs/screenshots/readme-backup.png) |
 
 ---
 

@@ -65,6 +65,8 @@ User settings are stored under `%LOCALAPPDATA%\com.unifan.mioclip\` (with syncab
 | ![Overview & Live Toolbar Preview](docs/screenshots/readme-overview.png) | ![Extension Center & Drag Reorder](docs/screenshots/readme-extensions.png) |
 | **App / Site Rules & Rule Subscriptions** | **Usage Statistics & 6-Month Analytics** |
 | ![App / Site Rules & Subscriptions](docs/screenshots/readme-rules.png) | ![Usage Statistics & Analytics](docs/screenshots/readme-stats.png) |
+| **Snippets & Visual Variable Picker** | **Local Backup & WebDAV / S3 Cloud Sync** |
+| ![Snippets & Visual Variable Picker](docs/screenshots/readme-snippets.png) | ![Local Backup & WebDAV / S3 Cloud Sync](docs/screenshots/readme-backup.png) |
 
 ---
 
