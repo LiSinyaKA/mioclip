@@ -612,3 +612,55 @@ fn source_viewer_and_duplicate_extension_bundle_work() {
     assert!(copied_cfg.contains("示例 (副本)"));
     assert!(copied_cfg.contains("Demo (Copy)"));
 }
+
+#[test]
+fn create_folder_and_separator_after_selection_and_top_fallback() {
+    let mk_entry = |id: &str, name: &str| ExtensionEntry {
+        path: std::path::PathBuf::new(),
+        name: name.into(),
+        identifier: Some(id.into()),
+        state: mioclip_ext::registry::ExtensionState::Enabled,
+        action_count: 1,
+        warnings: vec![],
+        error: None,
+        extension: None,
+    };
+    let entries = vec![
+        mk_entry("ext.a", "Alpha"),
+        mk_entry("ext.b", "Beta"),
+        mk_entry("ext.c", "Gamma"),
+    ];
+    let mut prefs = Settings::default();
+    prefs.extension_order = vec!["ext.a".into(), "ext.b".into(), "ext.c".into()];
+
+    // No selection -> inserts at top (index 0).
+    let top_sep = create_separator_after(&entries, &mut prefs, None).unwrap();
+    assert_eq!(prefs.extension_order[0], top_sep);
+
+    // Selected root item ext.b -> inserts right after ext.b.
+    let mid_folder = create_folder_after(&entries, &mut prefs, "Mid", Some("ext.b")).unwrap();
+    let pos_b = prefs.extension_order.iter().position(|x| x == "ext.b").unwrap();
+    assert_eq!(prefs.extension_order[pos_b + 1], mid_folder);
+
+    // Selected child inside folder -> inserts right after child inside folder.items.
+    prefs
+        .extension_folders
+        .iter_mut()
+        .find(|f| f.id == mid_folder)
+        .unwrap()
+        .items = vec!["ext.a".into(), "ext.c".into()];
+    let inner_sep = create_separator_after(&entries, &mut prefs, Some("ext.a")).unwrap();
+    let items = &prefs
+        .extension_folders
+        .iter()
+        .find(|f| f.id == mid_folder)
+        .unwrap()
+        .items;
+    assert_eq!(items, &vec!["ext.a".to_owned(), inner_sep.clone(), "ext.c".to_owned()]);
+    assert!(prefs.extension_order.contains(&inner_sep));
+
+    // Disabled selection falls back to index 0.
+    prefs.disabled_extensions = vec!["ext.c".into()];
+    let f_top = create_folder_after(&entries, &mut prefs, "Top", Some("ext.c")).unwrap();
+    assert_eq!(prefs.extension_order[0], f_top);
+}

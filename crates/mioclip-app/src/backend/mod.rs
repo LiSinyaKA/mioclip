@@ -576,18 +576,8 @@ impl Model {
             }
             "separator" => {
                 if enabled {
-                    for entry in &self.entries {
-                        let id = entry_id(entry);
-                        if !next.extension_order.contains(&id) {
-                            next.extension_order.push(id);
-                        }
-                    }
-                    let stamp = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_err(|e| e.to_string())?
-                        .as_nanos();
-                    next.extension_order
-                        .push(format!("{SEPARATOR_ID_PREFIX}{stamp}"));
+                    let after = (!value.is_empty()).then_some(value);
+                    extensions::create_separator_after(&self.entries, &mut next, after)?;
                 } else if self
                     .entries
                     .iter()
@@ -629,8 +619,20 @@ impl Model {
                 } else {
                     "新建文件夹"
                 };
-                let parent = (!value.is_empty()).then_some(value);
-                extensions::create_folder(&self.entries, &mut next, default_name, parent)?;
+                if value.trim_start().starts_with('{') {
+                    let parsed: serde_json::Value =
+                        serde_json::from_str(value).map_err(|_| "Invalid folder payload")?;
+                    let after = parsed.get("after").and_then(|v| v.as_str());
+                    extensions::create_folder_after(
+                        &self.entries,
+                        &mut next,
+                        default_name,
+                        after,
+                    )?;
+                } else {
+                    let parent = (!value.is_empty()).then_some(value);
+                    extensions::create_folder(&self.entries, &mut next, default_name, parent)?;
+                }
             }
             "folderRename" => extensions::rename_folder(&mut next, value)?,
             "folderDelete" => extensions::delete_folder(&mut next, value)?,

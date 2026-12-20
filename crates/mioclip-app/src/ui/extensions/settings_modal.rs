@@ -1,9 +1,6 @@
 //! Centered PopClip-style modal dialog for extension options and folder management.
 
-use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
-};
+use std::{collections::HashMap, rc::Rc};
 
 use nsh_base::{button, theme};
 use nsh_core::{element::input, prelude::*};
@@ -22,73 +19,6 @@ use crate::{
 
 use super::{extension_glyph, extension_source_badge};
 
-const MAX_FOLDER_DEPTH: usize = 4;
-
-fn folder_depth(all: &[ExtensionItem], id: &str) -> usize {
-    let mut depth = 0usize;
-    let mut cur = id;
-    let mut seen = HashSet::new();
-    while seen.insert(cur) {
-        if let Some(parent) = all
-            .iter()
-            .find(|e| e.id == cur)
-            .and_then(|e| e.parent_folder.as_deref())
-        {
-            depth += 1;
-            cur = parent;
-            if depth >= MAX_FOLDER_DEPTH + 1 {
-                break;
-            }
-        } else {
-            break;
-        }
-    }
-    depth
-}
-
-fn is_ancestor_or_self(all: &[ExtensionItem], maybe_ancestor: &str, node_id: &str) -> bool {
-    if maybe_ancestor == node_id {
-        return true;
-    }
-    let mut cur = node_id;
-    let mut seen = HashSet::new();
-    while seen.insert(cur) {
-        let Some(parent) = all
-            .iter()
-            .find(|e| e.id == cur)
-            .and_then(|e| e.parent_folder.as_deref())
-        else {
-            return false;
-        };
-        if parent == maybe_ancestor {
-            return true;
-        }
-        cur = parent;
-    }
-    false
-}
-
-fn folder_subtree_height(all: &[ExtensionItem], id: &str) -> usize {
-    fn inner(all: &[ExtensionItem], id: &str, seen: &mut HashSet<String>) -> usize {
-        let Some(item) = all.iter().find(|e| e.id == id && e.folder) else {
-            return 0;
-        };
-        if !seen.insert(id.to_owned()) {
-            return 0;
-        }
-        let mut h = 0usize;
-        for cid in &item.folder_items {
-            if all.iter().any(|e| e.id == *cid && e.folder) {
-                h = h.max(1 + inner(all, cid, seen));
-            }
-        }
-        seen.remove(id);
-        h
-    }
-    let mut seen = HashSet::new();
-    inner(all, id, &mut seen)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn extension_settings_modal<F>(
     get_extensions: F,
@@ -97,7 +27,6 @@ pub(super) fn extension_settings_modal<F>(
     on_refresh: Rc<dyn Fn()>,
     picker_state: IconPickerState,
     settings_modal_id: Signal<Option<String>>,
-    collapsed_folders: Signal<HashSet<String>>,
     drafts: Signal<HashMap<String, String>>,
     option_error: Signal<Option<String>>,
     delete_target: Signal<Option<(String, String)>>,
@@ -139,11 +68,8 @@ where
                 if ext.folder {
                     render_folder_modal_card(
                         ext,
-                        all,
-                        get_exts.clone(),
                         picker_state,
                         settings_modal_id,
-                        collapsed_folders,
                         drafts,
                         option_error,
                         on_change.clone(),
@@ -538,31 +464,17 @@ fn render_source_viewer_card(
         )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_folder_modal_card<F>(
+fn render_folder_modal_card(
     folder: ExtensionItem,
-    all: Vec<ExtensionItem>,
-    get_extensions: F,
     picker_state: IconPickerState,
     settings_modal_id: Signal<Option<String>>,
-    collapsed_folders: Signal<HashSet<String>>,
     drafts: Signal<HashMap<String, String>>,
     option_error: Signal<Option<String>>,
     on_change: crate::ui::ChangeCallback,
-) -> View
-where
-    F: Fn() -> Vec<ExtensionItem> + Clone + 'static,
-{
+) -> View {
     let folder_id = folder.id.clone();
     let folder_name = folder.name.clone();
-    let folder_items = folder.folder_items.clone();
-    let my_depth = folder_depth(&all, &folder_id);
-    let can_create_sub = my_depth + 1 < MAX_FOLDER_DEPTH;
-    let parent_id = folder.parent_folder.clone();
-    let grandparent_id = parent_id
-        .as_deref()
-        .and_then(|pid| all.iter().find(|e| e.id == pid))
-        .and_then(|p| p.parent_folder.clone());
+    let item_count = folder.folder_items.len();
 
     let picker_tgt = IconPickerTarget {
         id: folder.id.clone(),
@@ -574,9 +486,6 @@ where
 
     let id_del = folder_id.clone();
     let on_del = on_change.clone();
-    let id_toggle = folder_id.clone();
-    let on_toggle = on_change.clone();
-    let item_count = folder_items.len();
     let count_lbl = if english() {
         format!("{item_count} item{}", if item_count == 1 { "" } else { "s" })
     } else {
@@ -628,314 +537,59 @@ where
                 ),
         )
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .flex_shrink_0()
-                .child(
-                    icon_button(
-                        IconName::Trash,
-                        SharedString::from(tr("删除文件夹", "Delete folder")),
-                        false,
-                        true,
-                        false,
-                        move || {
-                            settings_modal_id.set(None);
-                            on_del("folderDelete", &id_del, false);
-                        },
-                    )
-                    .test_id(&format!("delete-{folder_id}")),
-                )
-                .child(apple_switch(
-                    true,
-                    folder_name.clone(),
-                    folder.enabled,
-                    false,
-                    move |next| on_toggle("extension", &id_toggle, next),
-                )),
+            icon_button(
+                IconName::Trash,
+                SharedString::from(tr("删除文件夹", "Delete folder")),
+                false,
+                true,
+                false,
+                move || {
+                    settings_modal_id.set(None);
+                    on_del("folderDelete", &id_del, false);
+                },
+            )
+            .test_id(&format!("delete-{folder_id}")),
         );
 
     let draft_name = signal(folder_name);
     let fid_ren = folder_id.clone();
-    let on_ren = on_change.clone();
-    let fid_sub = folder_id.clone();
-    let on_sub = on_change.clone();
-    let get_exts_sub = get_extensions;
-    let fid_out = folder_id.clone();
-    let on_out = on_change.clone();
+    let on_ren = on_change;
 
-    let mut body_inner = view()
-        .p_4()
-        .gap_3()
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(
-                    input()
-                        .test_id(&format!("folder-name-{folder_id}"))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .h(px(30.0))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(move || theme().border)
-                        .bg(move || theme().card)
-                        .px(px(10.0))
-                        .text_size(px(12.5))
-                        .text_color(move || theme().foreground)
-                        .placeholder(tr("文件夹名称", "Folder name"))
-                        .value(move || draft_name.get())
-                        .on_change(move |v: &str| draft_name.set(v.to_owned())),
-                )
-                .child(choice(
-                    None,
-                    || SharedString::from(tr("保存名称", "Save name")),
-                    false,
-                    false,
-                    move || {
-                        let val = draft_name.get_untracked();
-                        if let Ok(payload) = serde_json::to_string(&(fid_ren.clone(), val)) {
-                            on_ren("folderRename", &payload, true);
-                        }
-                    },
-                )),
-        )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .flex_wrap()
-                .child(can_create_sub.then(|| {
-                    choice(
-                        Some(IconName::FolderPlus),
-                        || SharedString::from(tr("新建子文件夹", "New subfolder")),
-                        false,
-                        false,
-                        move || {
-                            let before: HashSet<String> = get_exts_sub()
-                                .into_iter()
-                                .filter(|e| e.folder)
-                                .map(|e| e.id)
-                                .collect();
-                            on_sub("folderCreate", &fid_sub, true);
-                            collapsed_folders.update(|s| {
-                                s.remove(&fid_sub);
-                            });
-                            if let Some(new_id) = get_exts_sub()
-                                .into_iter()
-                                .find(|e| e.folder && !before.contains(&e.id))
-                                .map(|e| e.id)
-                            {
-                                settings_modal_id.set(Some(new_id));
-                            }
-                        },
-                    )
-                    .test_id(&format!("folder-new-sub-{folder_id}"))
-                }))
-                .child(parent_id.is_some().then(|| {
-                    choice(
-                        Some(IconName::ArrowUp),
-                        || SharedString::from(tr("移到上一级", "Move up a level")),
-                        false,
-                        false,
-                        move || {
-                            let payload = serde_json::json!({
-                                "id": fid_out,
-                                "parentId": grandparent_id,
-                                "index": 0,
-                            });
-                            on_out("treeMove", &payload.to_string(), true);
-                        },
-                    )
-                    .test_id(&format!("folder-outdent-{folder_id}"))
-                })),
-        );
-
-    if folder_items.is_empty() {
-        body_inner = body_inner.child(
-            text(|| {
-                SharedString::from(tr(
-                    "添加扩展或子文件夹后，划词时悬停该按钮即可逐层横向展开。",
-                    "Add extensions or subfolders to open them in cascading horizontal bars.",
-                ))
-            })
-            .text_size(px(12.0))
-            .text_color(text_muted),
-        );
-    } else {
-        let mut list_card = view()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(move || theme().border)
-            .bg(move || theme().card)
-            .px_2()
-            .py_1();
-        for (pos, cid) in folder_items.iter().enumerate() {
-            let Some(child_ext) = all.iter().find(|e| &e.id == cid) else {
-                continue;
-            };
-            let up_items = folder_items.clone();
-            let dn_items = folder_items.clone();
-            let rm_items = folder_items.clone();
-            let fid_u = folder_id.clone();
-            let fid_d = folder_id.clone();
-            let fid_r = folder_id.clone();
-            let on_u = on_change.clone();
-            let on_d = on_change.clone();
-            let on_r = on_change.clone();
-            let can_up = pos > 0;
-            let can_dn = pos + 1 < folder_items.len();
-            let rm_id = cid.clone();
-            let child_title: SharedString = if child_ext.folder {
-                SharedString::from(child_ext.name.clone())
-            } else {
-                t_owned(&child_ext.name)
-            };
-            list_card = list_card.child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
+    let body_inner = view().p_4().child(
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(
+                input()
+                    .test_id(&format!("folder-name-{folder_id}"))
+                    .flex_1()
+                    .min_w(px(0.0))
                     .h(px(30.0))
-                    .px_1()
-                    .child(extension_glyph(child_ext, true, 14.0))
-                    .child(
-                        text(child_title)
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_size(px(12.5))
-                            .text_color(text_primary)
-                            .number_of_lines(1),
-                    )
-                    .child(icon_button(
-                        IconName::ArrowUp,
-                        SharedString::from(tr("上移", "Move up")),
-                        false,
-                        false,
-                        !can_up,
-                        move || {
-                            if !can_up {
-                                return;
-                            }
-                            let mut next = up_items.clone();
-                            next.swap(pos, pos - 1);
-                            if let Ok(p) = serde_json::to_string(&(fid_u.clone(), next)) {
-                                on_u("folderItems", &p, true);
-                            }
-                        },
-                    ))
-                    .child(icon_button(
-                        IconName::ArrowDown,
-                        SharedString::from(tr("下移", "Move down")),
-                        false,
-                        false,
-                        !can_dn,
-                        move || {
-                            if !can_dn {
-                                return;
-                            }
-                            let mut next = dn_items.clone();
-                            next.swap(pos, pos + 1);
-                            if let Ok(p) = serde_json::to_string(&(fid_d.clone(), next)) {
-                                on_d("folderItems", &p, true);
-                            }
-                        },
-                    ))
-                    .child(icon_button(
-                        IconName::X,
-                        SharedString::from(tr("移出文件夹", "Remove from folder")),
-                        false,
-                        true,
-                        false,
-                        move || {
-                            let mut next = rm_items.clone();
-                            next.retain(|x| x != &rm_id);
-                            if let Ok(p) = serde_json::to_string(&(fid_r.clone(), next)) {
-                                on_r("folderItems", &p, true);
-                            }
-                        },
-                    )),
-            );
-        }
-        body_inner = body_inner.child(list_card);
-    }
-
-    let available: Vec<&ExtensionItem> = all
-        .iter()
-        .filter(|e| {
-            !e.separator
-                && e.error.is_none()
-                && !folder_items.iter().any(|x| x == &e.id)
-                && !is_ancestor_or_self(&all, &e.id, &folder_id)
-                && (!e.folder
-                    || my_depth + 1 + folder_subtree_height(&all, &e.id) < MAX_FOLDER_DEPTH)
-        })
-        .collect();
-    if !available.is_empty() {
-        let mut chips = view().flex_row().flex_wrap().gap(px(6.0));
-        for cand in available {
-            let mut next = folder_items.clone();
-            next.push(cand.id.clone());
-            let fid_add = folder_id.clone();
-            let cand_id = cand.id.clone();
-            let on_add = on_change.clone();
-            let chip_label: SharedString = if cand.folder {
-                SharedString::from(cand.name.clone())
-            } else {
-                t_owned(&cand.name)
-            };
-            chips = chips.child(
-                button()
-                    .test_id(&format!("folder-add-{folder_id}-{cand_id}"))
-                    .h(px(26.0))
-                    .px(px(8.0))
-                    .rounded(px(7.0))
+                    .rounded_md()
                     .border_1()
                     .border_color(move || theme().border)
                     .bg(move || theme().card)
-                    .hover(|s| s.border_color(move || theme().primary.opacity(0.45)))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .on_press(move || {
-                        if let Ok(p) = serde_json::to_string(&(fid_add.clone(), next.clone())) {
-                            on_add("folderItems", &p, true);
-                        }
-                    })
-                    .child(icon(
-                        if cand.folder {
-                            IconName::Folder
-                        } else {
-                            IconName::Plus
-                        },
-                        11.0,
-                        2.1,
-                        move || theme().primary,
-                    ))
-                    .child(
-                        text(chip_label)
-                            .text_size(px(11.5))
-                            .text_color(move || theme().foreground)
-                            .number_of_lines(1),
-                    ),
-            );
-        }
-        body_inner = body_inner.child(
-            view()
-                .gap(px(6.0))
-                .child(
-                    text(|| SharedString::from(tr("添加扩展或子文件夹", "Add extensions or folders")))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(text_muted),
-                )
-                .child(chips),
-        );
-    }
+                    .px(px(10.0))
+                    .text_size(px(12.5))
+                    .text_color(move || theme().foreground)
+                    .placeholder(tr("文件夹名称", "Folder name"))
+                    .value(move || draft_name.get())
+                    .on_change(move |v: &str| draft_name.set(v.to_owned())),
+            )
+            .child(choice(
+                None,
+                || SharedString::from(tr("保存名称", "Save name")),
+                false,
+                false,
+                move || {
+                    let val = draft_name.get_untracked();
+                    if let Ok(payload) = serde_json::to_string(&(fid_ren.clone(), val)) {
+                        on_ren("folderRename", &payload, true);
+                    }
+                },
+            )),
+    );
 
     let footer = view()
         .flex_row()
@@ -963,7 +617,7 @@ where
 
     view()
         .test_id("ext-settings-modal")
-        .w(px(440.0))
+        .w(px(380.0))
         .max_w(relative(0.92))
         .rounded(px(12.0))
         .border_1()
@@ -975,6 +629,6 @@ where
         .shadow_2xl()
         .overflow_hidden()
         .child(header)
-        .child(scroll().max_h(px(400.0)).child(body_inner))
+        .child(body_inner)
         .child(footer)
 }

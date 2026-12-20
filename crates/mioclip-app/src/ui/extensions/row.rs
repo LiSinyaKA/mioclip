@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
+    time::Duration,
 };
 
 use nsh_base::{button, theme};
@@ -40,6 +41,7 @@ pub(super) struct RowCtx {
     pub(super) drag_state: DragTreeState,
     pub(super) collapsed_folders: Signal<HashSet<String>>,
     pub(super) selected_id: Signal<Option<String>>,
+    pub(super) reveal_id: Signal<Option<String>>,
     pub(super) settings_modal_id: Signal<Option<String>>,
     pub(super) drafts: Signal<HashMap<String, String>>,
     pub(super) option_error: Signal<Option<String>>,
@@ -211,6 +213,22 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
     let collapsed_r = ctx.collapsed_folders;
     let on_move = on_change.clone();
 
+    let should_reveal = ctx.reveal_id.get_untracked().as_deref() == Some(ext_id.as_str());
+    let row_ref = should_reveal.then(element_ref);
+    if should_reveal {
+        ctx.reveal_id.set(None);
+        if let Some(rr) = row_ref.clone() {
+            spawn(async move {
+                timer(Duration::from_millis(20)).await;
+                rr.reveal(
+                    RevealOptions::default()
+                        .vertical(ScrollAlignment::Nearest)
+                        .animated(true),
+                );
+            });
+        }
+    }
+
     let mut inner = view()
         .test_id(&format!("row-{ext_id}"))
         .flex_row()
@@ -248,6 +266,10 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
                 s
             }
         });
+
+    if let Some(ref rr) = row_ref {
+        inner = inner.element_ref(rr);
+    }
 
     if ctx.draggable {
         inner = inner
@@ -308,6 +330,8 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
 
     if is_sep {
         let id_sep = ext.id.clone();
+        let id_sep_sel = ext.id.clone();
+        let sel_sep_sig = ctx.selected_id;
         let on_sep_rm = on_change.clone();
         inner = inner
             .child(
@@ -316,12 +340,15 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
                     .flex_shrink_0(),
             )
             .child(
-                view()
+                button()
                     .flex_1()
                     .min_w(px(0.0))
+                    .h(px(22.0))
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
+                    .bg(rgb(0x000000).opacity(0.0))
+                    .on_press(move || sel_sep_sig.set(Some(id_sep_sel.clone())))
                     .child(
                         view()
                             .flex_1()
@@ -353,8 +380,9 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
                 .h(px(22.0)),
             );
     } else {
-        // Disclosure chevron gutter (folders show chevron; leaves reserve matching blank space).
-        let chevron_slot: AnyElement = if is_folder && !ctx.searchable_flat {
+        // Disclosure chevron gutter (only non-empty folders show chevron; empty folders and leaves reserve blank space).
+        let has_children = !ext.folder_items.is_empty();
+        let chevron_slot: AnyElement = if is_folder && !ctx.searchable_flat && has_children {
             let fid_c = ext.id.clone();
             let collapsed_sig = ctx.collapsed_folders;
             let chevron_icon = if is_collapsed {
@@ -470,7 +498,7 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
             .bg(rgb(0x000000).opacity(0.0))
             .on_press(move || {
                 sel_row_sig.set(Some(id_row_click.clone()));
-                if is_folder && !ctx.searchable_flat {
+                if is_folder && !ctx.searchable_flat && has_children {
                     collapsed_row_sig.update(|set| {
                         if !set.remove(&id_row_click) {
                             set.insert(id_row_click.clone());

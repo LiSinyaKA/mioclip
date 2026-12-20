@@ -247,6 +247,7 @@ where
     let disabled_collapsed = signal(false);
     let add_menu_open = signal(false);
     let selected_id = signal(None::<String>);
+    let reveal_id = signal(None::<String>);
     let drafts = signal(HashMap::<String, String>::new());
     let option_error = signal(None::<String>);
     let delete_target = signal(None::<(String, String)>);
@@ -417,6 +418,7 @@ where
 
     let get_exts_online = params.get_extensions.clone();
     let get_exts_new_folder = params.get_extensions.clone();
+    let get_exts_new_sep = params.get_extensions.clone();
     let has_online = move || {
         get_exts_online()
             .iter()
@@ -473,23 +475,29 @@ where
                         false,
                         move || {
                             add_menu_open.set(false);
-                            let before_ids: std::collections::HashSet<String> =
-                                get_exts_new_folder()
-                                    .into_iter()
-                                    .filter(|e| e.folder)
-                                    .map(|e| e.id)
-                                    .collect();
-                            on_change_folder("folderCreate", "", true);
+                            let before_list = get_exts_new_folder();
+                            let before_ids: std::collections::HashSet<String> = before_list
+                                .iter()
+                                .filter(|e| e.folder)
+                                .map(|e| e.id.clone())
+                                .collect();
+                            let anchor = selected_id.get_untracked().filter(|sid| {
+                                before_list
+                                    .iter()
+                                    .any(|e| &e.id == sid && (e.separator || (e.enabled && e.error.is_none())))
+                            });
+                            let payload = anchor
+                                .map(|a| serde_json::json!({ "after": a }).to_string())
+                                .unwrap_or_default();
+                            on_change_folder("folderCreate", &payload, true);
                             search.set(String::new());
                             if let Some(new_id) = get_exts_new_folder()
                                 .into_iter()
                                 .find(|e| e.folder && !before_ids.contains(&e.id))
                                 .map(|e| e.id)
                             {
-                                option_error.set(None);
-                                drafts.set(HashMap::new());
                                 selected_id.set(Some(new_id.clone()));
-                                settings_modal_id.set(Some(new_id));
+                                reveal_id.set(Some(new_id));
                             }
                         },
                     )
@@ -503,8 +511,27 @@ where
                         false,
                         move || {
                             add_menu_open.set(false);
-                            on_change_sep("separator", "", true);
+                            let before_list = get_exts_new_sep();
+                            let before_ids: std::collections::HashSet<String> = before_list
+                                .iter()
+                                .filter(|e| e.separator)
+                                .map(|e| e.id.clone())
+                                .collect();
+                            let anchor = selected_id.get_untracked().filter(|sid| {
+                                before_list
+                                    .iter()
+                                    .any(|e| &e.id == sid && (e.separator || (e.enabled && e.error.is_none())))
+                            });
+                            on_change_sep("separator", anchor.as_deref().unwrap_or(""), true);
                             search.set(String::new());
+                            if let Some(new_id) = get_exts_new_sep()
+                                .into_iter()
+                                .find(|e| e.separator && !before_ids.contains(&e.id))
+                                .map(|e| e.id)
+                            {
+                                selected_id.set(Some(new_id.clone()));
+                                reveal_id.set(Some(new_id));
+                            }
                         },
                     )
                     .test_id("ext-new-separator-btn"),
@@ -617,7 +644,6 @@ where
         params.on_refresh_snapshot.clone(),
         picker_state,
         settings_modal_id,
-        collapsed_folders,
         drafts,
         option_error,
         delete_target,
@@ -723,6 +749,7 @@ where
                             drag_state: drag_state.clone(),
                             collapsed_folders,
                             selected_id,
+                            reveal_id,
                             settings_modal_id,
                             drafts,
                             option_error,
@@ -783,6 +810,7 @@ where
                             drag_state: drag_state.clone(),
                             collapsed_folders,
                             selected_id,
+                            reveal_id,
                             settings_modal_id,
                             drafts,
                             option_error,
@@ -885,6 +913,7 @@ where
                                 drag_state: drag_state.clone(),
                                 collapsed_folders,
                                 selected_id,
+                                reveal_id,
                                 settings_modal_id,
                                 drafts,
                                 option_error,

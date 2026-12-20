@@ -5,7 +5,7 @@ use mioclip_ext::{
 use mioclip_runtime::{
     catalog,
     settings::{ExtensionFolder, Settings},
-    types::{FOLDER_ID_PREFIX, entry_id, is_builtin, is_folder, is_separator},
+    types::{FOLDER_ID_PREFIX, SEPARATOR_ID_PREFIX, entry_id, is_builtin, is_folder, is_separator},
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -617,6 +617,114 @@ fn would_create_cycle(
         }
     }
     false
+}
+
+fn find_root_ancestor(folders: &[ExtensionFolder], id: &str) -> String {
+    let mut cur = id.to_owned();
+    let mut seen = std::collections::HashSet::new();
+    while seen.insert(cur.clone()) {
+        if let Some(parent) = folders.iter().find(|f| f.items.iter().any(|c| c == &cur)) {
+            cur = parent.id.clone();
+        } else {
+            break;
+        }
+    }
+    cur
+}
+
+fn insert_id_after(
+    entries: &[ExtensionEntry],
+    prefs: &mut Settings,
+    new_id: &str,
+    after_id: Option<&str>,
+    check_folder_depth: bool,
+) {
+    for entry in entries {
+        let id = entry_id(entry);
+        if !prefs.extension_order.contains(&id) {
+            prefs.extension_order.push(id);
+        }
+    }
+    if let Some(anchor) = after_id.filter(|s| !s.is_empty())
+        && !prefs.disabled_extensions.iter().any(|d| d == anchor)
+    {
+        if let Some(parent_idx) = prefs
+            .extension_folders
+            .iter()
+            .position(|f| f.items.iter().any(|c| c == anchor))
+        {
+            let parent_id = prefs.extension_folders[parent_idx].id.clone();
+            let depth_ok = !check_folder_depth
+                || folder_depth(&prefs.extension_folders, &parent_id) + 1
+                    < catalog::MAX_FOLDER_DEPTH;
+            if depth_ok {
+                if let Some(pos) = prefs.extension_folders[parent_idx]
+                    .items
+                    .iter()
+                    .position(|c| c == anchor)
+                {
+                    prefs.extension_folders[parent_idx]
+                        .items
+                        .insert(pos + 1, new_id.to_owned());
+                    // Keep ID in extension_order so catalog::load_all restores separators too.
+                    prefs.extension_order.push(new_id.to_owned());
+                    return;
+                }
+            } else {
+                let root_id = find_root_ancestor(&prefs.extension_folders, &parent_id);
+                if let Some(pos) = prefs.extension_order.iter().position(|x| x == &root_id) {
+                    prefs.extension_order.insert(pos + 1, new_id.to_owned());
+                } else {
+                    prefs.extension_order.insert(0, new_id.to_owned());
+                }
+                return;
+            }
+        } else if let Some(pos) = prefs.extension_order.iter().position(|x| x == anchor) {
+            prefs.extension_order.insert(pos + 1, new_id.to_owned());
+            return;
+        }
+    }
+    prefs.extension_order.insert(0, new_id.to_owned());
+}
+
+pub fn create_folder_after(
+    entries: &[ExtensionEntry],
+    prefs: &mut Settings,
+    default_name: &str,
+    after_id: Option<&str>,
+) -> Result<String, String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let id = format!("{FOLDER_ID_PREFIX}{stamp}");
+    let name = default_name.trim();
+    prefs.extension_folders.push(ExtensionFolder {
+        id: id.clone(),
+        name: if name.is_empty() {
+            "文件夹".into()
+        } else {
+            name.to_owned()
+        },
+        icon: Some("folder".into()),
+        items: Vec::new(),
+    });
+    insert_id_after(entries, prefs, &id, after_id, true);
+    Ok(id)
+}
+
+pub fn create_separator_after(
+    entries: &[ExtensionEntry],
+    prefs: &mut Settings,
+    after_id: Option<&str>,
+) -> Result<String, String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let id = format!("{SEPARATOR_ID_PREFIX}{stamp}");
+    insert_id_after(entries, prefs, &id, after_id, false);
+    Ok(id)
 }
 
 pub fn create_folder(

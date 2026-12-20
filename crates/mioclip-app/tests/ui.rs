@@ -1939,12 +1939,21 @@ fn extensions_nested_folders_tree_and_settings_modal_work() -> Result<(), String
         1,
     );
 
-    // Create root folder via `+` menu -> auto-opens centered Folder Settings Modal.
+    // Create root folder via `+` menu -> directly creates and selects row without opening modal.
     app.wait_for("id:ext-add-menu")?;
     app.press("id:ext-add-menu")?;
     app.wait_for("id:ext-new-folder-btn")?;
     app.press("id:ext-new-folder-btn")?;
+    app.wait_for("id:row-mioclip.folder.1")?;
+    app.wait_for_gone("id:ext-settings-modal", Duration::from_secs(1))?;
+    // Empty folder hides its expand/collapse chevron.
+    app.wait_for_gone("id:toggle-folder-mioclip.folder.1", Duration::from_secs(1))?;
+
+    // Open streamlined Folder Modal (rename, change icon, delete only).
+    app.press("id:expand-mioclip.folder.1")?;
     app.wait_for("id:ext-settings-modal")?;
+    app.wait_for("id:modal-icon-btn")?;
+    app.wait_for("id:delete-mioclip.folder.1")?;
     app.wait_for("保存名称")?;
 
     // Rename root folder to "工具箱".
@@ -1952,54 +1961,20 @@ fn extensions_nested_folders_tree_and_settings_modal_work() -> Result<(), String
     app.type_text("id:folder-name-mioclip.folder.1", "工具箱")?;
     app.press("保存名称")?;
     app.wait_for("id:extensions-enabled >> 工具箱")?;
-
-    // Create nested subfolder inside "工具箱" -> switches modal to folder 2.
-    app.press("id:folder-new-sub-mioclip.folder.1")?;
-    app.wait_for("id:folder-name-mioclip.folder.2")?;
-    app.clear("id:folder-name-mioclip.folder.2")?;
-    app.type_text("id:folder-name-mioclip.folder.2", "子目录")?;
-    app.press("保存名称")?;
-    app.wait_for("id:folder-add-mioclip.folder.2-cloud.translate")?;
-    app.press("id:folder-add-mioclip.folder.2-cloud.translate")?;
-    app.wait_for("text:文件夹 · 1 项")?;
     app.press("id:settings-modal-close")?;
     app.wait_for_gone("id:ext-settings-modal", Duration::from_secs(1))?;
 
-    // Collapse root folder -> hides nested subfolder and Translate.
-    app.wait_for("id:extensions-enabled >> 子目录")?;
-    app.wait_for("id:extensions-enabled >> Translate")?;
-    app.press("id:toggle-folder-mioclip.folder.1")?;
-    app.wait_for_gone("子目录", Duration::from_secs(1))?;
-    app.wait_for_gone("Translate", Duration::from_secs(1))?;
-    app.press("id:toggle-folder-mioclip.folder.1")?;
-    app.wait_for("子目录")?;
-    app.wait_for("Translate")?;
-
-    // Delete middle subfolder -> Translate is promoted into "工具箱".
-    app.press("id:expand-mioclip.folder.2")?;
+    // Delete folder via the streamlined modal.
+    app.press("id:expand-mioclip.folder.1")?;
     app.wait_for("id:ext-settings-modal")?;
-    app.press("id:delete-mioclip.folder.2")?;
+    app.press("id:delete-mioclip.folder.1")?;
     app.wait_for_gone("id:ext-settings-modal", Duration::from_secs(1))?;
-    app.wait_for_gone("子目录", Duration::from_secs(1))?;
-    app.wait_for("id:extensions-enabled >> Translate")?;
-
-    // Verify Translate now belongs to root folder 工具箱.
-    let parent = state
-        .lock()
-        .unwrap()
-        .snapshot
-        .extensions
-        .iter()
-        .find(|e| e.id == "cloud.translate")
-        .and_then(|e| e.parent_folder.clone());
-    assert_eq!(parent.as_deref(), Some("mioclip.folder.1"));
+    app.wait_for_gone("工具箱", Duration::from_secs(1))?;
 
     let changes = state.lock().unwrap().changes.clone();
-    assert!(changes.iter().any(|(k, v, _)| k == "folderCreate" && v == "mioclip.folder.1"));
+    assert!(changes.iter().any(|(k, v, _)| k == "folderCreate" && v.is_empty()));
     assert!(changes.iter().any(|(k, v, _)| k == "folderRename" && v.contains("工具箱")));
-    assert!(changes.iter().any(|(k, v, _)| k == "folderRename" && v.contains("子目录")));
-    assert!(changes.iter().any(|(k, v, _)| k == "folderItems" && v.contains("cloud.translate")));
-    assert!(changes.iter().any(|(k, v, _)| k == "folderDelete" && v == "mioclip.folder.2"));
+    assert!(changes.iter().any(|(k, v, _)| k == "folderDelete" && v == "mioclip.folder.1"));
     Ok(())
 }
 
@@ -2012,14 +1987,12 @@ fn extensions_direct_row_drag_nests_into_folder() -> Result<(), String> {
         1,
     );
 
-    // Create a folder at row 0 via `+` menu and close its modal.
+    // Create a folder at row 0 via `+` menu (directly created and selected, no modal).
     app.wait_for("id:ext-add-menu")?;
     app.press("id:ext-add-menu")?;
     app.wait_for("id:ext-new-folder-btn")?;
     app.press("id:ext-new-folder-btn")?;
-    app.wait_for("id:ext-settings-modal")?;
-    app.press("id:settings-modal-close")?;
-    app.wait_for_gone("id:ext-settings-modal", Duration::from_secs(1))?;
+    app.wait_for("id:row-mioclip.folder.1")?;
 
     // Tree order: [mioclip.folder.1 (0), builtin.copy (1), cloud.translate (2), local.helper (3)].
     // Drag Translate directly (no grip button) upward onto folder center (-64px).
