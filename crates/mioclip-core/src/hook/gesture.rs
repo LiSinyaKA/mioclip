@@ -85,6 +85,27 @@ impl RawMouseEvent {
             clipboard_sequence: 0,
         }
     }
+
+    /// Synthetic keyboard press event emitted by the low-level keyboard hook
+    /// to dismiss the floating action bar when the user starts typing.
+    pub fn key_down(time_ms: u32) -> Self {
+        Self {
+            kind: MouseEventKind::KeyDown,
+            point: Point::new(0, 0),
+            time_ms,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            hwnd: 0,
+            root_hwnd: 0,
+            window_rect: Rect::default(),
+            foreground_hwnd: 0,
+            foreground_rect: Rect::default(),
+            cursor: 0,
+            saw_ibeam: false,
+            clipboard_sequence: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +116,8 @@ pub enum MouseEventKind {
     Wheel,
     /// Any non-left button going down.
     OtherDown,
+    /// A real non-modifier key press while the action bar is visible.
+    KeyDown,
     /// Internal wake-up signal so the capture thread reacts without polling.
     Wake,
 }
@@ -240,6 +263,7 @@ impl GestureDetector {
                 }
                 None
             }
+            MouseEventKind::KeyDown => Some(Event::Dismiss),
             MouseEventKind::Wake => None,
         }
     }
@@ -863,6 +887,31 @@ mod tests {
         assert_eq!(
             d.on_event(ev(MouseEventKind::OtherDown, 10, 10, 1200)),
             Some(Event::Dismiss)
+        );
+    }
+
+    #[test]
+    fn key_down_dismisses_without_disturbing_gesture_state() {
+        let mut d = detector();
+        assert_eq!(d.on_event(RawMouseEvent::key_down(1000)), Some(Event::Dismiss));
+
+        // Subsequent drag still classifies normally.
+        assert_eq!(
+            click(
+                &mut d,
+                ev(MouseEventKind::LeftDown, 100, 100, 1100),
+                ev(MouseEventKind::LeftUp, 220, 100, 1250),
+            )
+            .map(|t| t.kind),
+            Some(TriggerKind::Drag)
+        );
+
+        // KeyDown mid-press dismisses without wiping button_down / history.
+        d.on_event(ev(MouseEventKind::LeftDown, 100, 100, 1400));
+        assert_eq!(d.on_event(RawMouseEvent::key_down(1420)), Some(Event::Dismiss));
+        assert_eq!(
+            trigger(d.on_event(ev(MouseEventKind::LeftUp, 220, 100, 1550))).map(|t| t.kind),
+            Some(TriggerKind::Drag)
         );
     }
 

@@ -48,10 +48,6 @@ pub enum ActionFeedback {
         large: bool,
         preview: bool,
     },
-    Menu {
-        extension_id: String,
-        items: Vec<mioclip_exec::MenuItem>,
-    },
     OpenSettings {
         extension_id: String,
     },
@@ -251,17 +247,6 @@ where
                 preview,
             });
         }
-        Ok(mioclip_exec::Effect::ShowMenu { items }) => {
-            tracing::info!(
-                action = %action.title,
-                count = items.len(),
-                "action produced dynamic submenu"
-            );
-            on_feedback(ActionFeedback::Menu {
-                extension_id: offer.extension_id.clone(),
-                items,
-            });
-        }
         Ok(mioclip_exec::Effect::ShowStatus { ok: false }) => {
             tracing::info!(action = %action.title, "action requested failure status pill");
             on_feedback(ActionFeedback::Error {
@@ -351,12 +336,6 @@ pub fn run_module_action_with_callbacks<E>(
                 preview,
             });
         }
-        Ok(mioclip_exec::Effect::ShowMenu { items }) => {
-            on_feedback(ActionFeedback::Menu {
-                extension_id: target.extension_id.clone(),
-                items,
-            });
-        }
         Ok(mioclip_exec::Effect::ShowStatus { ok: false }) => {
             on_feedback(ActionFeedback::Error {
                 message: String::new(),
@@ -373,67 +352,6 @@ pub fn run_module_action_with_callbacks<E>(
         Ok(_) => {}
         Err(e) => {
             tracing::error!(title = %target.title, error = %e, "module action failed");
-            on_feedback(ActionFeedback::Error {
-                message: e.to_string(),
-            });
-        }
-    }
-}
-
-/// Runs a single item clicked from a dynamic `mioclip.showMenu(...)` submenu.
-pub fn run_menu_item_with_callbacks<E>(
-    item: &mioclip_exec::MenuItem,
-    can_paste: bool,
-    process: &str,
-    policy: ProcessActionPolicy,
-    modifiers: Modifiers,
-    on_feedback: E,
-) where
-    E: FnOnce(ActionFeedback),
-{
-    #[cfg(windows)]
-    unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
-        let _ = AllowSetForegroundWindow(ASFW_ANY);
-    }
-
-    let empty_opts = std::collections::HashMap::new();
-    let app_name = process.strip_suffix(".exe").unwrap_or(process);
-    let inv = mioclip_exec::Invocation {
-        full_text: &item.value,
-        matched: &item.value,
-        html: None,
-        markdown: None,
-        options: &empty_opts,
-        boolean_options: None,
-        number_options: None,
-        item: None,
-        modifiers,
-        can_paste,
-        can_cut: false,
-        app_name,
-        process,
-        copy_shortcut: policy.copy_shortcut,
-        paste_shortcut: policy.paste_shortcut,
-        paste_settle_ms: policy.paste_settle_ms,
-    };
-    match mioclip_exec::run_menu_item(item, &inv) {
-        Ok(mioclip_exec::Effect::ShowResult {
-            text,
-            pastable,
-            large,
-            preview,
-        }) => {
-            on_feedback(ActionFeedback::Result {
-                text,
-                pastable,
-                large,
-                preview,
-            });
-        }
-        Ok(_) => {}
-        Err(e) => {
-            tracing::error!(title = %item.title, error = %e, "menu item execution failed");
             on_feedback(ActionFeedback::Error {
                 message: e.to_string(),
             });

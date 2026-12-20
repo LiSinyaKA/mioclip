@@ -151,7 +151,6 @@ pub(crate) fn parse_toolbar_event(raw: &str) -> ToolbarEvent {
         place: BarPlace::parse(payload.place.as_deref()),
         labels: payload.labels,
         work_area: payload.work_area,
-        dynamic_dropdown: payload.dynamic_dropdown,
     })
 }
 
@@ -763,23 +762,14 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                 label.title = t(&label.title).to_owned();
                                 localize_menu_entries(&mut label.submenu);
                             }
-                            if let Some(dd) = &mut next_st.dynamic_dropdown {
-                                localize_menu_entries(&mut dd.items);
-                            }
-                            let next_path = next_st
-                                .dynamic_dropdown
-                                .as_ref()
-                                .map(|dd| vec![dd.parent_index])
-                                .unwrap_or_default();
-                            let is_dyn_update = next_st.dynamic_dropdown.is_some();
                             let _ = pending_action_exit_rev.try_with(|r| *r = None);
-                            let layout = compute_overlay_layout(&next_st, &next_path);
+                            let layout = compute_overlay_layout(&next_st, &[]);
                             let pl = next_st.place;
 
                             ctrl_bar.cancel_exit();
                             let _ = result_state.try_set(None);
                             bar_state.set(next_st);
-                            let _ = open_path.try_set(next_path);
+                            let _ = open_path.try_set(Vec::new());
                             bar_open.set(true);
                             (
                                 layout.win_x,
@@ -788,7 +778,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                 layout.win_h,
                                 pl,
                                 None,
-                                !is_dyn_update,
+                                true,
                             )
                         }
                         ToolbarEvent::Result(res) => {

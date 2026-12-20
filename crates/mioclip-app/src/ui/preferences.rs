@@ -14,7 +14,10 @@ use crate::{
     ui::{
         about::about_page,
         backup::backup_sync_section,
-        controls::{SegmentedOption, apple_segmented, apple_select, choice, setting_row},
+        controls::{
+            SegmentedOption, apple_number_input, apple_segmented, apple_select, choice,
+            setting_row,
+        },
         icons::IconName,
         shortcut_dialog::{keycap_badges, shortcut_recorder_dialog},
         surface::{apple_card_spaced, style_card_surface, text_muted, text_primary},
@@ -132,18 +135,18 @@ where
     let ch_hold = params.on_change.clone();
     let ch_fb = params.on_change.clone();
     let ch_delay = params.on_change.clone();
-    let ch_off_dec = params.on_change.clone();
-    let ch_off_inc = params.on_change.clone();
-    let ch_off_rst = params.on_change.clone();
+    let ch_off_y_val = params.on_change.clone();
+    let ch_off_y_rst = params.on_change.clone();
+    let ch_off_x_val = params.on_change.clone();
+    let ch_off_x_rst = params.on_change.clone();
     let ch_cfb = params.on_change.clone();
     let ch_prio = params.on_change.clone();
     let ch_backup = params.on_change.clone();
     let ch_sil = params.on_change;
     let shortcut = params.shortcut;
 
-    let gs_off_dec = gs_off.clone();
-    let gs_off_inc = gs_off.clone();
-    let gs_off_lbl = gs_off;
+    let gs_off_y = gs_off.clone();
+    let gs_off_x = gs_off;
     let gs_delay_items = gs_delay.clone();
     let backend_backup = params.backend;
     let refresh_backup = params.on_refresh_snapshot;
@@ -386,31 +389,79 @@ where
                         .gap_2()
                         .py_3()
                         .child(
-                            text(|| t_owned("工具条偏移"))
+                            text(|| t_owned("垂直偏移"))
                                 .flex_1()
                                 .text_size(px(13.0))
                                 .text_color(move || theme().foreground),
                         )
-                        .child(
-                            text(move || format!("{} px", gs_off_lbl().offset))
-                                .text_size(px(13.0))
-                                .text_color(move || theme().foreground),
-                        )
-                        .child(choice(None, "−", false, false, move || {
-                            let next = (gs_off_dec().offset - 1).max(-200);
-                            ch_off_dec("offset", &next.to_string(), true);
-                        }))
-                        .child(choice(None, "+", false, false, move || {
-                            let next = (gs_off_inc().offset + 1).min(200);
-                            ch_off_inc("offset", &next.to_string(), true);
-                        }))
+                        .child(apple_number_input(
+                            t_owned("垂直偏移"),
+                            "0",
+                            true,
+                            Some(-200.0),
+                            Some(200.0),
+                            Some(1.0),
+                            Some("px".into()),
+                            move || gs_off_y().offset.to_string(),
+                            move |next| {
+                                if let Ok(v) = next.trim().parse::<f64>()
+                                    && v.is_finite()
+                                {
+                                    let clamped = (v.round() as i32).clamp(-200, 200);
+                                    ch_off_y_val("offset", &clamped.to_string(), true);
+                                }
+                            },
+                            Some("bar-offset-y".into()),
+                        ))
                         .child(choice(
                             None,
                             move || t_owned("重置"),
                             false,
                             false,
                             move || {
-                                ch_off_rst("offset", "0", true);
+                                ch_off_y_rst("offset", "0", true);
+                            },
+                        )),
+                )
+                .child(pref_divider())
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .py_3()
+                        .child(
+                            text(|| t_owned("水平偏移"))
+                                .flex_1()
+                                .text_size(px(13.0))
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(apple_number_input(
+                            t_owned("水平偏移"),
+                            "0",
+                            true,
+                            Some(-200.0),
+                            Some(200.0),
+                            Some(1.0),
+                            Some("px".into()),
+                            move || gs_off_x().offset_x.to_string(),
+                            move |next| {
+                                if let Ok(v) = next.trim().parse::<f64>()
+                                    && v.is_finite()
+                                {
+                                    let clamped = (v.round() as i32).clamp(-200, 200);
+                                    ch_off_x_val("offsetX", &clamped.to_string(), true);
+                                }
+                            },
+                            Some("bar-offset-x".into()),
+                        ))
+                        .child(choice(
+                            None,
+                            move || t_owned("重置"),
+                            false,
+                            false,
+                            move || {
+                                ch_off_x_rst("offsetX", "0", true);
                             },
                         )),
                 )
@@ -470,9 +521,9 @@ where
                             untracked(move || {
                                 apple_select(
                                     vec![
-                                        SelectItem::new("1", t_owned("快速 (260ms)")),
-                                        SelectItem::new("2", t_owned("普通 (550ms)")),
-                                        SelectItem::new("3", t_owned("慢速 (1.2s)")),
+                                        SelectItem::new("1", t_owned("快速")),
+                                        SelectItem::new("2", t_owned("普通")),
+                                        SelectItem::new("3", t_owned("慢速")),
                                         SelectItem::new("0", t_owned("关闭")),
                                     ],
                                     move || SharedString::from(gs_t().tooltip_speed.to_string()),

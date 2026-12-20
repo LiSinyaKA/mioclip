@@ -142,13 +142,6 @@ pub struct MenuEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DynamicDropdown {
-    pub parent_index: usize,
-    pub items: Vec<MenuEntry>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ActionOffer {
     pub title: String,
     #[serde(default)]
@@ -299,6 +292,8 @@ pub struct AppSnapshot {
     pub cloud_provider: u8,
     #[serde(default)]
     pub offset: i32,
+    #[serde(default)]
+    pub offset_x: i32,
     #[serde(default = "default_hotkey")]
     pub hotkey: String,
     #[serde(default = "default_update_priority")]
@@ -339,7 +334,7 @@ fn default_click_feedback() -> u8 {
     1
 }
 fn default_tooltip_speed() -> u8 {
-    2
+    3
 }
 fn default_hotkey() -> String {
     "Ctrl+Alt+Q".to_owned()
@@ -363,9 +358,10 @@ impl Default for AppSnapshot {
             language: 0,
             appearance: 0,
             click_feedback: 1,
-            tooltip_speed: 2,
+            tooltip_speed: 3,
             cloud_provider: 0,
             offset: 0,
+            offset_x: 0,
             hotkey: default_hotkey(),
             update_priority: default_update_priority(),
             shortcut_enabled: false,
@@ -403,8 +399,6 @@ pub struct BarPayload {
     pub labels: Vec<ActionOffer>,
     #[serde(default)]
     pub work_area: Option<[f32; 4]>,
-    #[serde(default)]
-    pub dynamic_dropdown: Option<DynamicDropdown>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -122,12 +122,17 @@ impl Anchor {
     }
 }
 
-/// Gap in physical px between the selection and the bar.
-const BAR_GAP_TEXT: i32 = 4;
-/// Larger gap when anchoring off the mouse, to clear the cursor glyph.
-const BAR_GAP_MOUSE: i32 = 16;
-/// Assumed line height when the capture layer reported no text geometry.
-const TYPICAL_LINE_HEIGHT: i32 = 20;
+/// Gap in logical pixels (DIP) between the selection and the bar.
+const BAR_GAP_TEXT_DIP: f64 = 8.0;
+/// Larger gap in logical pixels (DIP) when anchoring off the mouse, to clear the cursor glyph.
+const BAR_GAP_MOUSE_DIP: f64 = 14.0;
+/// Internal upward placement bias (`0.0..=1.0`).
+/// `0.45` keeps the bar slightly biased below while letting selections ending
+/// just above the midpoint pop above.
+const ABOVE_BIAS: f64 = 0.45;
+
+/// Assumed line height in logical pixels (DIP) when the capture layer reported no text geometry.
+const TYPICAL_LINE_HEIGHT_DIP: f64 = 20.0;
 
 /// A captured text selection plus everything needed to place a bar next to it.
 #[derive(Debug, Clone, Default)]
@@ -220,9 +225,9 @@ impl Selection {
     /// where it started was read as backwards, and the bar appeared at the far
     /// end of the selection from the cursor. Below one line of travel the
     /// gesture cannot have changed line, so `x` decides.
-    fn dragged_forward(&self) -> bool {
+    fn dragged_forward_with(&self, line_h: i32) -> bool {
         let dy = self.mouse_end.y - self.mouse_start.y;
-        if dy.abs() <= self.line_height() {
+        if dy.abs() <= line_h {
             return self.mouse_end.x >= self.mouse_start.x;
         }
         dy > 0
@@ -232,77 +237,107 @@ impl Selection {
     ///
     /// Only meaningful alongside `SelFull` geometry; the fallback covers the
     /// mouse-only levels and any app that reports a degenerate rect.
-    fn line_height(&self) -> i32 {
+    fn line_height_scaled(&self, scale: f64) -> i32 {
         let measured = self.start_bottom.y - self.start_top.y;
         if measured > 0 {
             measured
         } else {
-            TYPICAL_LINE_HEIGHT
+            (TYPICAL_LINE_HEIGHT_DIP * scale.max(1.0)).round() as i32
+        }
+    }
+
+    /// Slightly below-biased automatic placement side following the user's release cursor.
+    ///
+    /// Uses an internal `0.45` upward bias:
+    /// - Multi-line `SelFull`: `cut_y = sel_top + sel_height * 0.45`
+    /// - Single-line `SelFull`: `cut_y = sel_top - 0.10 * line_h`
+    /// - `MouseDual`: `threshold = 0.60 * line_h`
+    /// - `MouseSingle` / `None`: `Place::Below`.
+    fn auto_place(&self, line_h: i32) -> Place {
+        let p = ABOVE_BIAS;
+        match self.pos_level {
+            PosLevel::SelFull => {
+                let sel_top = self.start_top.y.min(self.end_top.y);
+                let sel_bottom = self.start_bottom.y.max(self.end_bottom.y);
+                let sel_height = (sel_bottom - sel_top).max(line_h);
+                let cut_y = if sel_height > (line_h * 3) / 2 {
+                    sel_top + (sel_height as f64 * p).round() as i32
+                } else {
+                    sel_top + ((p - 0.5) * 2.0 * line_h as f64).round() as i32
+                };
+                if self.mouse_end.y < cut_y {
+                    Place::Above
+                } else {
+                    Place::Below
+                }
+            }
+            PosLevel::MouseDual => {
+                let threshold = ((0.75 - p) * 2.0 * line_h as f64).round() as i32;
+                if self.mouse_end.y < self.mouse_start.y - threshold {
+                    Place::Above
+                } else {
+                    Place::Below
+                }
+            }
+            PosLevel::MouseSingle | PosLevel::None => Place::Below,
         }
     }
 
     /// Best anchor for the action bar, or `None` when the caller should fall
     /// back to the live cursor position.
     ///
-    /// `extra_gap` is the user's own spacing preference, added to the built-in
-    /// gap rather than replacing it: the two cases genuinely need different
-    /// minimums — text can be hugged closely, the mouse needs room for the
-    /// cursor glyph — and a single absolute number would have to be wrong for
-    /// one of them.
+    /// `extra_gap` is the user's spacing preference in logical pixels (DIP),
+    /// added to the built-in logical gap.
     pub fn anchor(&self, extra_gap: i32) -> Option<Anchor> {
+        self.anchor_with(extra_gap, 1.0)
+    }
+
+    /// Compute the action bar anchor using DIP-scaled gaps and the internal
+    /// below-biased auto placement rule.
+    pub fn anchor_with(&self, extra_gap_dip: i32, scale: f64) -> Option<Anchor> {
+        let scale = scale.max(1.0);
+        let line_h = self.line_height_scaled(scale);
+        let text_gap = ((BAR_GAP_TEXT_DIP + extra_gap_dip as f64) * scale).round() as i32;
+        let mouse_gap = ((BAR_GAP_MOUSE_DIP + extra_gap_dip as f64) * scale).round() as i32;
+        let place = self
+            .prefer_place
+            .unwrap_or_else(|| self.auto_place(line_h));
+
         match self.pos_level {
             PosLevel::None => None,
 
-            // Anchored to the text itself. The drag direction decides only
-            // which side is *preferred* — the band to avoid is the whole
-            // selection either way, so a flip at the edge of the screen still
-            // clears the text.
+            // Anchored to the text itself. Drag direction chooses the end the
+            // cursor finished at; `avoid_top`/`avoid_bottom` cover the whole
+            // selection so a flip at the screen edge still clears the text.
             PosLevel::SelFull => {
-                let gap = BAR_GAP_TEXT + extra_gap;
-                let forward = self.dragged_forward();
+                let forward = self.dragged_forward_with(line_h);
+                let sel_top = self.start_top.y.min(self.end_top.y);
+                let sel_bottom = self.start_bottom.y.max(self.end_bottom.y);
                 Some(Anchor {
                     x: if forward {
                         self.end_bottom.x
                     } else {
                         self.start_top.x
                     },
-                    avoid_top: self.start_top.y.min(self.end_top.y) - gap,
-                    avoid_bottom: self.start_bottom.y.max(self.end_bottom.y) + gap,
-                    place: self.prefer_place.unwrap_or(if forward {
-                        Place::Below
-                    } else {
-                        Place::Above
-                    }),
+                    avoid_top: sel_top - text_gap,
+                    avoid_bottom: sel_bottom + text_gap,
+                    place,
                 })
             }
 
-            // Anchored near the release cursor: forward drags hang below the
-            // selection, upward/backward drags hang above `avoid_top` so the
-            // bar stays close to the cursor rather than jumping to the bottom
-            // of a tall selection.
-            PosLevel::MouseDual => {
-                let gap = BAR_GAP_MOUSE + extra_gap;
-                let forward = self.dragged_forward();
-                Some(Anchor {
-                    x: self.mouse_end.x,
-                    avoid_top: self.mouse_start.y.min(self.mouse_end.y) - gap,
-                    avoid_bottom: self.mouse_start.y.max(self.mouse_end.y) + gap,
-                    place: self.prefer_place.unwrap_or(if forward {
-                        Place::Below
-                    } else {
-                        Place::Above
-                    }),
-                })
-            }
-            PosLevel::MouseSingle => {
-                let gap = BAR_GAP_MOUSE + extra_gap;
-                Some(Anchor {
-                    x: self.mouse_end.x,
-                    avoid_top: self.mouse_end.y - gap,
-                    avoid_bottom: self.mouse_end.y + gap,
-                    place: self.prefer_place.unwrap_or(Place::Below),
-                })
-            }
+            // Anchored near the release cursor.
+            PosLevel::MouseDual => Some(Anchor {
+                x: self.mouse_end.x,
+                avoid_top: self.mouse_start.y.min(self.mouse_end.y) - mouse_gap,
+                avoid_bottom: self.mouse_start.y.max(self.mouse_end.y) + mouse_gap,
+                place,
+            }),
+            PosLevel::MouseSingle => Some(Anchor {
+                x: self.mouse_end.x,
+                avoid_top: self.mouse_end.y - mouse_gap,
+                avoid_bottom: self.mouse_end.y + mouse_gap,
+                place,
+            }),
         }
     }
 }
@@ -336,18 +371,63 @@ mod tests {
 
         let a = s.anchor(0).unwrap();
         assert_eq!(a.place, Place::Below);
-        assert_eq!((a.x, a.avoid_bottom), (300, 224));
+        assert_eq!((a.x, a.avoid_bottom), (300, 228));
     }
 
     #[test]
-    fn backward_drag_hangs_bar_above_selection_start() {
+    fn single_line_right_to_left_on_balance_line_stays_below_at_mouse_end() {
         let mut s = sel(PosLevel::SelFull);
         s.mouse_start = Point::new(300, 215);
         s.mouse_end = Point::new(100, 205);
 
         let a = s.anchor(0).unwrap();
+        assert_eq!(a.place, Place::Below);
+        assert_eq!((a.x, a.avoid_bottom), (100, 228));
+    }
+
+    #[test]
+    fn single_line_ending_above_top_edge_prefers_below_until_clear_rise() {
+        let mut s = sel(PosLevel::SelFull);
+        s.mouse_start = Point::new(300, 215);
+        // At 0.45 bias, cut_y = 200 - 2 = 198.
+        s.mouse_end = Point::new(100, 199);
+        let below = s.anchor(0).unwrap();
+        assert_eq!(below.place, Place::Below);
+        assert_eq!((below.x, below.avoid_bottom), (100, 228));
+
+        // Ending at 195 (< 198) flips to Above.
+        s.mouse_end = Point::new(100, 195);
+        let above = s.anchor(0).unwrap();
+        assert_eq!(above.place, Place::Above);
+        assert_eq!((above.x, above.avoid_top), (100, 192));
+    }
+
+    #[test]
+    fn multiline_bottom_right_to_top_left_places_above_and_lower_prefers_below() {
+        let mut s = sel(PosLevel::SelFull);
+        s.start_top = Point::new(100, 200);
+        s.start_bottom = Point::new(100, 220);
+        s.end_top = Point::new(300, 260);
+        s.end_bottom = Point::new(300, 280);
+        s.mouse_start = Point::new(300, 272);
+        // At 0.45 bias, cut_y = 200 + 80 * 0.45 = 236 (midline = 240).
+        s.mouse_end = Point::new(100, 212);
+
+        let a = s.anchor(0).unwrap();
         assert_eq!(a.place, Place::Above);
-        assert_eq!((a.x, a.avoid_top), (100, 196));
+        assert_eq!((a.x, a.avoid_top), (100, 192));
+
+        // Even dragging bottom-right to top-right inside upper 45% pops Above.
+        s.mouse_end = Point::new(300, 212);
+        assert_eq!(s.anchor(0).unwrap().place, Place::Above);
+
+        // Just above the midline (y=235 < 236) pops Above.
+        s.mouse_end = Point::new(100, 235);
+        assert_eq!(s.anchor(0).unwrap().place, Place::Above);
+
+        // At/below midline (y=240 >= 236) prefers Below.
+        s.mouse_end = Point::new(100, 240);
+        assert_eq!(s.anchor(0).unwrap().place, Place::Below);
     }
 
     #[test]
@@ -377,13 +457,13 @@ mod tests {
         assert_eq!(a.x, -905, "the end the cursor finished at");
     }
 
-    /// The tolerance is one line, so a genuine move onto another line still
-    /// reads as backwards.
+    /// A drag starting below the line and ending clearly above the top edge
+    /// anchors horizontally to `start_top.x` and flips Above.
     #[test]
-    fn a_drag_up_a_whole_line_still_reads_as_backward() {
+    fn a_drag_up_a_whole_line_anchors_at_start() {
         let mut s = sel(PosLevel::SelFull);
         s.mouse_start = Point::new(300, 240); // one line below start_top
-        s.mouse_end = Point::new(100, 205);
+        s.mouse_end = Point::new(100, 185); // clearly above top edge (200 - 10)
 
         let a = s.anchor(0).unwrap();
         assert_eq!(a.place, Place::Above);
@@ -398,23 +478,25 @@ mod tests {
 
         let a = s.anchor(0).unwrap();
         assert_eq!(a.place, Place::Below);
-        assert_eq!((a.x, a.avoid_bottom), (150, 516));
+        assert_eq!((a.x, a.avoid_bottom), (150, 514));
     }
 
-    /// Dragging upward/backward should hang the bar above the top of the
-    /// selection (near the release cursor) rather than hundreds of pixels below.
+    /// Dragging upward past 0.6 line height (12px at 100% DPI) hangs the bar
+    /// above the release cursor; a smaller upward drift prefers Below.
     #[test]
     fn an_upward_mouse_drag_hangs_above_the_release_cursor() {
         let mut s = sel(PosLevel::MouseDual);
-        s.mouse_start = Point::new(300, 500); // pressed at the bottom
-        s.mouse_end = Point::new(100, 480); // released at the top
+        s.mouse_start = Point::new(300, 500);
+        s.mouse_end = Point::new(100, 490); // -10px < 12px threshold
+        assert_eq!(s.anchor(0).unwrap().place, Place::Below);
 
+        s.mouse_end = Point::new(100, 475); // -25px > 12px threshold
         let a = s.anchor(0).unwrap();
         assert_eq!(a.place, Place::Above);
         assert_eq!(
             (a.x, a.avoid_top),
-            (100, 464),
-            "above y=480, near the release cursor, not below y=500"
+            (100, 461),
+            "above y=475, near the release cursor, not below y=500"
         );
 
         let mut tall = sel(PosLevel::MouseDual);
@@ -423,7 +505,7 @@ mod tests {
 
         let b = tall.anchor(0).unwrap();
         assert_eq!(b.place, Place::Above);
-        assert_eq!((b.x, b.avoid_top), (460, 449));
+        assert_eq!((b.x, b.avoid_top), (460, 451));
     }
 
     #[test]
@@ -434,7 +516,7 @@ mod tests {
 
         let a = s.anchor(0).unwrap();
         assert_eq!(a.place, Place::Below);
-        assert_eq!((a.x, a.avoid_bottom), (300, 516));
+        assert_eq!((a.x, a.avoid_bottom), (300, 514));
     }
 
     #[test]
@@ -442,12 +524,37 @@ mod tests {
         let mut s = sel(PosLevel::MouseDual);
         s.mouse_start = Point::new(100, 500);
         s.mouse_end = Point::new(100, 500);
-        assert_eq!(s.anchor(10).unwrap().avoid_bottom, 500 + 16 + 10);
+        assert_eq!(s.anchor(10).unwrap().avoid_bottom, 500 + 14 + 10);
 
         let mut t = sel(PosLevel::SelFull);
         t.mouse_start = Point::new(100, 205);
         t.mouse_end = Point::new(300, 215);
-        assert_eq!(t.anchor(10).unwrap().avoid_bottom, 220 + 4 + 10);
+        assert_eq!(t.anchor(10).unwrap().avoid_bottom, 220 + 8 + 10);
+    }
+
+    #[test]
+    fn hidpi_scale_applies_to_gaps_offset_and_typical_line_height() {
+        let mut s = sel(PosLevel::SelFull);
+        s.mouse_start = Point::new(100, 205);
+        s.mouse_end = Point::new(300, 215);
+        let a = s.anchor_with(10, 2.0).unwrap();
+        // (8 + 10) * 2.0 = 36 physical px = 18 logical DIP.
+        assert_eq!(a.avoid_top, 200 - 36);
+        assert_eq!(a.avoid_bottom, 220 + 36);
+
+        let mut m = Selection {
+            pos_level: PosLevel::MouseDual,
+            mouse_start: Point::new(100, 500),
+            mouse_end: Point::new(200, 480), // -20px at 200% DPI is < 0.6 * 40px (24px)
+            ..Default::default()
+        };
+        let ma = m.anchor_with(10, 2.0).unwrap();
+        assert_eq!(ma.place, Place::Below);
+        // (14 + 10) * 2.0 = 48 physical px = 24 logical DIP.
+        assert_eq!(ma.avoid_bottom, 500 + 48);
+
+        m.mouse_end = Point::new(200, 470); // -30px exceeds 24px threshold
+        assert_eq!(m.anchor_with(0, 2.0).unwrap().place, Place::Above);
     }
 
     /// The band covers the whole selection, not just the end it hangs off, so
@@ -459,8 +566,8 @@ mod tests {
         s.mouse_end = Point::new(300, 215);
 
         let a = s.anchor(0).unwrap();
-        assert_eq!(a.avoid_top, 200 - 4, "above the first line");
-        assert_eq!(a.avoid_bottom, 220 + 4, "below the last line");
+        assert_eq!(a.avoid_top, 200 - 8, "above the first line");
+        assert_eq!(a.avoid_bottom, 220 + 8, "below the last line");
     }
 
     #[test]
@@ -497,7 +604,7 @@ mod tests {
         s.mouse_end = Point::new(100, 500);
 
         let a = s.anchor(0).expect("the gesture is enough to place the bar");
-        assert_eq!((a.x, a.avoid_bottom), (100, 516));
+        assert_eq!((a.x, a.avoid_bottom), (100, 514));
     }
 
     #[test]
@@ -587,10 +694,10 @@ mod tests {
     }
 
     #[test]
-    fn prefer_place_overrides_backward_drag_above_placement() {
+    fn prefer_place_overrides_auto_placement() {
         let mut s = sel(PosLevel::SelFull);
         s.mouse_start = Point::new(300, 215);
-        s.mouse_end = Point::new(100, 205);
+        s.mouse_end = Point::new(100, 185);
         assert_eq!(s.anchor(0).unwrap().place, Place::Above);
 
         s.prefer_place = Some(Place::Below);

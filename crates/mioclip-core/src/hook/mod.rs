@@ -19,10 +19,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSORINFO, CallNextHookEx, GA_ROOT, GetAncestor, GetCursorInfo, GetForegroundWindow,
-    GetMessageW, GetWindowRect, HC_ACTION, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_USER,
-    WM_XBUTTONDOWN, WindowFromPoint,
+    GetMessageW, GetWindowRect, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
+    MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_USER, WM_XBUTTONDOWN,
+    WindowFromPoint,
 };
 
 use crate::types::{Point, Rect};
@@ -49,6 +50,9 @@ static DOWN_Y: AtomicI32 = AtomicI32::new(0);
 static DRAG_EXCEEDED: AtomicBool = AtomicBool::new(false);
 static DRAG_SAW_IBEAM: AtomicBool = AtomicBool::new(false);
 static LAST_CURSOR_SAMPLE_MS: AtomicU32 = AtomicU32::new(0);
+/// Whether the floating action bar (or its result/menu overlay) is currently visible.
+/// Keyboard hook callbacks skip immediately when false to keep idle typing zero-cost.
+static BAR_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub fn callback_hits() -> usize {
     CALLBACK_HITS.load(Ordering::Relaxed)
@@ -100,6 +104,34 @@ impl MouseHook {
             let _ = tx.try_send(RawMouseEvent::wake());
         }
     }
+
+    /// Update whether the floating action bar overlay is currently active on screen.
+    pub fn set_bar_active(active: bool) {
+        BAR_ACTIVE.store(active, Ordering::Release);
+    }
+}
+
+/// Returns whether pressing the given Windows virtual key should dismiss the
+/// floating action bar. Pure modifiers, lock keys, PrintScreen, and media keys
+/// are ignored so modifier chords (e.g. Alt+Click) keep working.
+pub fn is_dismiss_key(vk: u32) -> bool {
+    !matches!(
+        vk,
+        // Shift / Ctrl / Alt (generic, left, right)
+        0x10..=0x12
+            | 0xA0..=0xA5
+            // Left / Right Win keys
+            | 0x5B
+            | 0x5C
+            // Caps Lock, Num Lock, Scroll Lock
+            | 0x14
+            | 0x90
+            | 0x91
+            // Print Screen
+            | 0x2C
+            // Volume Mute/Down/Up and Media Next/Prev/Stop/Play-Pause
+            | 0xAD..=0xB3
+    )
 }
 
 impl Drop for MouseHook {
@@ -122,7 +154,19 @@ fn hook_thread(ready: std::sync::mpsc::Sender<anyhow::Result<u32>>) {
         }
     };
 
+    let kbd_hook: Option<HHOOK> =
+        match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0) } {
+            Ok(h) => Some(h),
+            Err(e) => {
+                tracing::warn!("SetWindowsHookEx(WH_KEYBOARD_LL) failed: {e}");
+                None
+            }
+        };
+
     if ready.send(Ok(unsafe { GetCurrentThreadId() })).is_err() {
+        if let Some(kh) = kbd_hook {
+            let _ = unsafe { UnhookWindowsHookEx(kh) };
+        }
         let _ = unsafe { UnhookWindowsHookEx(hook) };
         return;
     }
@@ -136,7 +180,32 @@ fn hook_thread(ready: std::sync::mpsc::Sender<anyhow::Result<u32>>) {
         }
     }
 
+    if let Some(kh) = kbd_hook {
+        let _ = unsafe { UnhookWindowsHookEx(kh) };
+    }
     let _ = unsafe { UnhookWindowsHookEx(hook) };
+}
+
+unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32
+        && BAR_ACTIVE.load(Ordering::Relaxed)
+        && matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN)
+    {
+        // SAFETY: for HC_ACTION the hook contract guarantees lparam points at a
+        // KBDLLHOOKSTRUCT that stays valid for the duration of this call.
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        // Ignore synthetic/injected events (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)
+        // so MioClip's own SendInput Ctrl+C/V/X never dismisses the bar.
+        let is_injected = (info.flags.0 & (LLKHF_INJECTED.0 | 0x02)) != 0;
+        if !is_injected
+            && is_dismiss_key(info.vkCode)
+            && let Some(tx) = SENDER.get()
+        {
+            let _ = tx.try_send(RawMouseEvent::key_down(info.time));
+        }
+    }
+
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -332,4 +401,42 @@ fn current_cursor() -> isize {
 
 fn key_down(vk: u16) -> bool {
     (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_dismiss_key;
+
+    #[test]
+    fn pure_modifiers_locks_snapshot_and_media_keys_do_not_dismiss() {
+        for vk in [
+            0x10, 0x11, 0x12, // VK_SHIFT, VK_CONTROL, VK_MENU
+            0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, // L/R modifiers
+            0x5B, 0x5C, // L/R Win
+            0x14, 0x90, 0x91, // Caps/Num/Scroll Lock
+            0x2C, // Print Screen
+            0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB2, 0xB3, // Volume & Media
+        ] {
+            assert!(!is_dismiss_key(vk), "vk 0x{vk:02X} should not dismiss");
+        }
+    }
+
+    #[test]
+    fn typing_and_editing_keys_dismiss() {
+        for vk in [
+            0x41, // 'A'
+            0x30, // '0'
+            0x20, // Space
+            0x08, // Backspace
+            0x2E, // Delete
+            0x0D, // Enter
+            0x1B, // Escape
+            0x09, // Tab
+            0x25, 0x26, 0x27, 0x28, // Arrows
+            0x24, 0x23, 0x21, 0x22, // Home, End, PgUp, PgDn
+            0xE5, // VK_PROCESSKEY (IME)
+        ] {
+            assert!(is_dismiss_key(vk), "vk 0x{vk:02X} should dismiss");
+        }
+    }
 }

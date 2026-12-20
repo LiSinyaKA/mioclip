@@ -34,7 +34,7 @@ use nsh_core::prelude::blocking;
 use serde_json::json;
 #[cfg(windows)]
 use windows::Win32::UI::{
-    HiDpi::GetDpiForWindow,
+    HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
     WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId},
 };
 
@@ -198,16 +198,6 @@ pub(crate) enum PreparedAction {
         modifiers: mioclip_ext::keycombo::Modifiers,
         stay: bool,
         needs_deferred_wait: bool,
-        anchor: Option<PopupAnchor>,
-        prev_view: BarFrame,
-        parent_index: usize,
-    },
-    RunMenuItem {
-        item: mioclip_exec::MenuItem,
-        can_paste: bool,
-        process: String,
-        policy: mioclip_core::manifest::ProcessActionPolicy,
-        modifiers: mioclip_ext::keycombo::Modifiers,
         anchor: Option<PopupAnchor>,
         prev_view: BarFrame,
         parent_index: usize,
@@ -434,6 +424,7 @@ impl Model {
         self.current_labels.clear();
         self.source = 0;
         self.shared.set_bar_hwnd(0);
+        mioclip_core::hook::MouseHook::set_bar_active(false);
         if was_active {
             self.event = "hide".into();
             EVENT_WAITER.notify();
@@ -476,6 +467,7 @@ impl Model {
             "tooltipSpeed": self.prefs.tooltip_speed.as_u8(),
             "cloudProvider": self.prefs.cloud_provider.as_u8(),
             "offset": self.prefs.bar_offset,
+            "offsetX": self.prefs.bar_offset_x,
             "hotkey": self.prefs.hotkey,
             "updatePriority": self.prefs.extra.get("update priority").and_then(|v| v.as_str()).filter(|s| *s == "official").unwrap_or("mirror"),
             "shortcutEnabled": self.prefs.extra.get("shortcut enabled").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -618,6 +610,13 @@ impl Model {
             }
             "offset" => {
                 next.bar_offset = value
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|i| (-200..=200).contains(i))
+                    .ok_or("Invalid offset")?;
+            }
+            "offsetX" => {
+                next.bar_offset_x = value
                     .parse::<i32>()
                     .ok()
                     .filter(|i| (-200..=200).contains(i))
@@ -925,6 +924,7 @@ impl Model {
                 self.current_labels.clear();
                 self.source = 0;
                 self.shared.set_bar_hwnd(0);
+                mioclip_core::hook::MouseHook::set_bar_active(false);
                 self.event = json!({
                     "kind": "installSnippet",
                     "snippet": raw_clone,
@@ -954,6 +954,7 @@ impl Model {
                     self.current_labels.clear();
                     self.source = 0;
                     self.shared.set_bar_hwnd(0);
+                    mioclip_core::hook::MouseHook::set_bar_active(false);
                     if self.event == "hide" {
                         self.event.clear();
                     }
@@ -969,35 +970,6 @@ impl Model {
                     policy,
                     modifiers,
                     stay,
-                    anchor,
-                    prev_view,
-                    parent_index,
-                });
-            }
-            mioclip_runtime::types::LiveAction::DynamicMenuItem { extension_id, item } => {
-                self.stats
-                    .record_extension(extension_id, stats::LocalNow::now());
-                self.buttons.clear();
-                self.button_roots.clear();
-                self.current_labels.clear();
-                self.source = 0;
-                self.shared.set_bar_hwnd(0);
-                if self.event == "hide" {
-                    self.event.clear();
-                }
-                #[cfg(windows)]
-                unsafe {
-                    use windows::Win32::UI::WindowsAndMessaging::{
-                        ASFW_ANY, AllowSetForegroundWindow,
-                    };
-                    let _ = AllowSetForegroundWindow(ASFW_ANY);
-                }
-                return Some(PreparedAction::RunMenuItem {
-                    item: item.clone(),
-                    can_paste: button.can_paste,
-                    process: button.process,
-                    policy,
-                    modifiers,
                     anchor,
                     prev_view,
                     parent_index,
@@ -1034,6 +1006,7 @@ impl Model {
             self.current_labels.clear();
             self.source = 0;
             self.shared.set_bar_hwnd(0);
+            mioclip_core::hook::MouseHook::set_bar_active(false);
             if self.event == "hide" {
                 self.event.clear();
             }
@@ -1052,8 +1025,8 @@ impl Model {
 
 fn deliver_feedback(
     anchor: Option<PopupAnchor>,
-    prev_view: Option<BarFrame>,
-    parent_index: usize,
+    _prev_view: Option<BarFrame>,
+    _parent_index: usize,
     feedback: action_runner::ActionFeedback,
 ) {
     let Some((x, y, place, source_hwnd, work_area)) = anchor else {
@@ -1064,78 +1037,6 @@ fn deliver_feedback(
         return;
     }
     match feedback {
-        action_runner::ActionFeedback::Menu {
-            extension_id,
-            items,
-        } => {
-            if items.is_empty() {
-                return;
-            }
-            let mut m = MODEL.lock().unwrap();
-            m.last_anchor = Some((x, y, place, source_hwnd, work_area));
-            m.source = source_hwnd;
-            let (mut buttons, labels) = prev_view.unwrap_or_else(|| (Vec::new(), Vec::new()));
-            let proc_name = buttons
-                .first()
-                .map(|b| b.process.clone())
-                .unwrap_or_default();
-            let can_paste = buttons.first().is_some_and(|b| b.can_paste);
-            let can_cut = buttons.first().is_some_and(|b| b.can_cut);
-            let base = buttons.len();
-            let mut button_roots = Vec::with_capacity(base + items.len());
-            for i in 0..base {
-                button_roots.push(i);
-            }
-            let mut menu_entries = Vec::with_capacity(items.len());
-            for (i, item) in items.into_iter().enumerate() {
-                let id = (base + i) as u32;
-                let sep = item.separator;
-                let title = item.title.clone();
-                let icon = item.icon.clone();
-                buttons.push(LiveButton {
-                    target: mioclip_runtime::types::LiveAction::DynamicMenuItem {
-                        extension_id: extension_id.clone(),
-                        item,
-                    },
-                    text: String::new(),
-                    full_text: String::new(),
-                    html: None,
-                    process: proc_name.clone(),
-                    deferred: None,
-                    can_paste,
-                    can_cut,
-                });
-                button_roots.push(parent_index);
-                menu_entries.push(json!({
-                    "id": id,
-                    "title": title,
-                    "icon": icon,
-                    "separator": sep,
-                    "deferredWait": false,
-                    "primaryAction": false,
-                    "children": [],
-                }));
-            }
-            let rev = m.revision.wrapping_add(1);
-            m.revision = rev;
-            m.buttons = buttons;
-            m.button_roots = button_roots;
-            m.current_labels = labels.clone();
-            m.event = json!({
-                "x": x,
-                "y": y,
-                "place": place,
-                "labels": labels,
-                "rev": rev,
-                "workArea": work_area,
-                "dynamicDropdown": {
-                    "parentIndex": parent_index,
-                    "items": menu_entries,
-                },
-            })
-            .to_string();
-            EVENT_WAITER.notify();
-        }
         action_runner::ActionFeedback::Result {
             text,
             pastable,
@@ -1150,6 +1051,7 @@ fn deliver_feedback(
             m.current_labels.clear();
             m.source = source_hwnd;
             m.shared.set_bar_hwnd(0);
+            mioclip_core::hook::MouseHook::set_bar_active(true);
             m.event = json!({
                 "kind": "result",
                 "x": x,
@@ -1175,6 +1077,7 @@ fn deliver_feedback(
             m.current_labels.clear();
             m.source = 0;
             m.shared.set_bar_hwnd(0);
+            mioclip_core::hook::MouseHook::set_bar_active(false);
             m.event = json!({
                 "kind": "open-settings",
                 "extensionId": extension_id,
@@ -1198,6 +1101,7 @@ fn deliver_feedback(
             m.current_labels.clear();
             m.source = source_hwnd;
             m.shared.set_bar_hwnd(0);
+            mioclip_core::hook::MouseHook::set_bar_active(true);
             m.event = json!({
                 "kind": "result",
                 "x": x,
@@ -1212,6 +1116,35 @@ fn deliver_feedback(
             EVENT_WAITER.notify();
         }
     }
+}
+
+#[cfg(windows)]
+fn monitor_scale(point_px: (i32, i32), hwnd: isize) -> f64 {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+    let pt = POINT {
+        x: point_px.0,
+        y: point_px.1,
+    };
+    // SAFETY: read-only monitor/window DPI query.
+    unsafe {
+        let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if !mon.is_invalid() {
+            let mut dpi_x = 0_u32;
+            let mut dpi_y = 0_u32;
+            if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+                && dpi_x > 0
+            {
+                return dpi_x.max(96) as f64 / 96.0;
+            }
+        }
+        GetDpiForWindow(win::to_hwnd(hwnd)).max(96) as f64 / 96.0
+    }
+}
+
+#[cfg(not(windows))]
+fn monitor_scale(_point_px: (i32, i32), _hwnd: isize) -> f64 {
+    1.0
 }
 
 #[cfg(windows)]
@@ -1639,25 +1572,45 @@ fn deliver(event: Message) {
     button_roots.extend(extra_roots);
     top_buttons.extend(extra_buttons);
 
+    let scale_pt = if s.pos_level == mioclip_core::PosLevel::SelFull {
+        (s.end_bottom.x, s.end_bottom.y)
+    } else {
+        (s.mouse_end.x, s.mouse_end.y)
+    };
+    let scale = monitor_scale(scale_pt, s.hwnd);
     let anchor = s
-        .anchor(m.prefs.bar_offset)
+        .anchor_with(m.prefs.bar_offset, scale)
         .unwrap_or_else(|| mioclip_core::Anchor::at(s.mouse_end, Place::Below));
-    #[cfg(windows)]
-    // SAFETY: no ownership of the source window, invalid handles return zero.
-    let scale = unsafe { GetDpiForWindow(win::to_hwnd(s.hwnd)) }.max(96) as f64 / 96.;
-    #[cfg(not(windows))]
-    let scale = 1.0_f64;
-    let placed_above = anchor.place == Place::Above && anchor.avoid_top as f64 > 42. * scale;
-    let y = if placed_above {
-        anchor.avoid_top as f64 / scale - 38.
+    let work_area = monitor_work_area((anchor.x, anchor.avoid_bottom), scale);
+    let above_y = anchor.avoid_top as f64 / scale - 38.0;
+    let below_y = anchor.avoid_bottom as f64 / scale;
+    let fits_above = match work_area {
+        Some([_, wt, _, _]) => above_y >= f64::from(wt) + 4.0,
+        None => above_y >= 4.0,
+    };
+    let fits_below = match work_area {
+        Some([_, _, _, wb]) => below_y + 38.0 <= f64::from(wb) - 4.0,
+        None => true,
+    };
+    let placed_above = match anchor.place {
+        Place::Above => fits_above || !fits_below,
+        Place::Below => !fits_below && fits_above,
+    };
+    let mut y = if placed_above {
+        above_y
     } else if anchor.place == Place::Above
         && s.pos_level != mioclip_core::PosLevel::SelFull
-        && (anchor.avoid_bottom - s.mouse_end.y) as f64 > 240. * scale
+        && (anchor.avoid_bottom - s.mouse_end.y) as f64 > 240.0 * scale
     {
-        (s.mouse_end.y as f64 + (16 + m.prefs.bar_offset) as f64) / scale
+        s.mouse_end.y as f64 / scale + (14 + m.prefs.bar_offset) as f64
     } else {
-        anchor.avoid_bottom as f64 / scale
+        below_y
     };
+    if let Some([_, wt, _, wb]) = work_area {
+        let min_y = f64::from(wt) + 4.0;
+        let max_y = (f64::from(wb) - 42.0).max(min_y);
+        y = y.clamp(min_y, max_y);
+    }
     let trigger = if hotkey {
         stats::PopupTrigger::Hotkey
     } else if s.is_hold() {
@@ -1666,9 +1619,8 @@ fn deliver(event: Message) {
         stats::PopupTrigger::Selection
     };
     let rev = m.revision.wrapping_add(1);
-    let anchor_x = anchor.x as f64 / scale;
+    let anchor_x = anchor.x as f64 / scale + m.prefs.bar_offset_x as f64;
     let place_str = if placed_above { "above" } else { "below" };
-    let work_area = monitor_work_area((anchor.x, anchor.avoid_bottom), scale);
     m.last_anchor = Some((anchor_x, y, place_str, s.hwnd, work_area));
     m.current_labels = labels.clone();
     m.event = json!({
@@ -1684,6 +1636,7 @@ fn deliver(event: Message) {
     m.buttons = top_buttons;
     m.button_roots = button_roots;
     m.source = s.hwnd;
+    mioclip_core::hook::MouseHook::set_bar_active(true);
     m.stats.record_popup(trigger, stats::LocalNow::now());
     tracing::debug!(
         process = %s.process,
@@ -1942,29 +1895,6 @@ impl AppBackend for LiveBackend {
                 });
                 if stay { "stay".into() } else { "done".into() }
             }
-            PreparedAction::RunMenuItem {
-                item,
-                can_paste,
-                process,
-                policy,
-                modifiers,
-                anchor,
-                prev_view,
-                parent_index,
-            } => {
-                std::thread::spawn(move || {
-                    let pv = Some(prev_view);
-                    action_runner::run_menu_item_with_callbacks(
-                        &item,
-                        can_paste,
-                        &process,
-                        policy,
-                        modifiers,
-                        move |fb| deliver_feedback(anchor, pv, parent_index, fb),
-                    );
-                });
-                "done".into()
-            }
         }
     }
 
@@ -2007,29 +1937,6 @@ impl AppBackend for LiveBackend {
                         );
                     });
                     if stay { "stay".into() } else { "done".into() }
-                }
-                PreparedAction::RunMenuItem {
-                    item,
-                    can_paste,
-                    process,
-                    policy,
-                    modifiers,
-                    anchor,
-                    prev_view,
-                    parent_index,
-                } => {
-                    std::thread::spawn(move || {
-                        let pv = Some(prev_view);
-                        action_runner::run_menu_item_with_callbacks(
-                            &item,
-                            can_paste,
-                            &process,
-                            policy,
-                            modifiers,
-                            move |fb| deliver_feedback(anchor, pv, parent_index, fb),
-                        );
-                    });
-                    "done".into()
                 }
                 PreparedAction::RunJob {
                     job,

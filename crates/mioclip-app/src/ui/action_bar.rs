@@ -7,7 +7,7 @@ use nsh_core::canvas::LineCap;
 use nsh_core::element::{AnimatedValue, Painter, Radians};
 use nsh_core::prelude::*;
 
-use crate::backend::{ActionOffer, DynamicDropdown, MenuEntry};
+use crate::backend::{ActionOffer, MenuEntry};
 use crate::i18n::{english, t_owned};
 use crate::ui::controls::{button_tooltip, button_tooltip_with_delay};
 use crate::ui::icons::{IconName, icon, resolve_icon_name, svg_icon, valid_inline_svg};
@@ -46,7 +46,6 @@ pub struct ActionBarState {
     pub place: BarPlace,
     pub labels: Vec<ActionOffer>,
     pub work_area: Option<[f32; 4]>,
-    pub dynamic_dropdown: Option<DynamicDropdown>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -72,7 +71,6 @@ impl Default for ActionBarState {
             place: BarPlace::Below,
             labels: Vec::new(),
             work_area: None,
-            dynamic_dropdown: None,
         }
     }
 }
@@ -237,12 +235,6 @@ pub struct OverlayLayout {
 }
 
 fn level1_items(state: &ActionBarState, top_idx: usize) -> Vec<MenuEntry> {
-    if let Some(dd) = &state.dynamic_dropdown
-        && dd.parent_index == top_idx
-        && !dd.items.is_empty()
-    {
-        return dd.items.clone();
-    }
     state
         .labels
         .get(top_idx)
@@ -422,11 +414,6 @@ fn find_in_entries(entries: &[MenuEntry], id: u32) -> Option<(String, Option<Str
 pub fn find_menu_action(state: &ActionBarState, id: u32) -> Option<(String, Option<String>, bool)> {
     if let Some(top) = state.labels.get(id as usize) {
         return Some((top.title.clone(), top.icon.clone(), top.deferred_wait));
-    }
-    if let Some(dd) = &state.dynamic_dropdown
-        && let Some(found) = find_in_entries(&dd.items, id)
-    {
-        return Some(found);
     }
     for top in &state.labels {
         if let Some(found) = find_in_entries(&top.submenu, id) {
@@ -989,6 +976,7 @@ pub fn action_button(
     let deferred_wait = action.deferred_wait;
     let has_submenu = action.has_submenu;
     let primary_action = action.primary_action;
+    let is_pure_submenu = has_submenu && !primary_action;
     let w = action_width(&action);
     let has_sep = action.separator;
     let inline_svg = valid_inline_svg(action.icon.as_deref());
@@ -1072,7 +1060,9 @@ pub fn action_button(
             }
         })
         .active(move |s| {
-            if confirmed.get() {
+            if is_pure_submenu {
+                s
+            } else if confirmed.get() {
                 s.bg(move || theme().primary)
             } else if is_any_pending() {
                 s
@@ -1095,7 +1085,7 @@ pub fn action_button(
         })
         .style_when(is_other_loading, |s| s.opacity(0.45))
         .on_press_down(move || {
-            if is_any_pending_untracked() {
+            if is_pure_submenu || is_any_pending_untracked() {
                 return;
             }
             pressing.with(|p| *p = true);
@@ -1107,6 +1097,9 @@ pub fn action_button(
             }
         })
         .on_press_up(move || {
+            if is_pure_submenu {
+                return;
+            }
             let was = pressing.with(|p| std::mem::replace(p, false));
             if !was || reduce_motion() {
                 return;
@@ -1118,10 +1111,10 @@ pub fn action_button(
         })
         .on_press(move || {
             pressing.with(|p| *p = false);
-            if is_any_pending_untracked() {
+            if is_pure_submenu || is_any_pending_untracked() {
                 return;
             }
-            if show_confirm() && !deferred_wait && (!has_submenu || primary_action) {
+            if show_confirm() && !deferred_wait {
                 confirmed.set(true);
                 let tok = confirm_token.with(|t| {
                     *t += 1;
@@ -1368,7 +1361,6 @@ pub fn action_toolbar_preview(
         place: BarPlace::Below,
         labels: actions.clone(),
         work_area: None,
-        dynamic_dropdown: None,
     };
 
     let cancel_close: Rc<dyn Fn()> = Rc::new(move || {
@@ -1550,15 +1542,7 @@ pub fn action_toolbar_preview(
             None,
             ctx_menu_cb,
             move || {
-                if has_sub && !is_primary_sub {
-                    let _ = hover_open_token.try_with(|t| *t += 1);
-                    let cur = untracked(|| open_path.try_get()).unwrap_or_default();
-                    if cur.first().copied() == Some(index) {
-                        let _ = open_path.try_set(Vec::new());
-                    } else {
-                        let _ = open_path.try_set(vec![index]);
-                    }
-                } else {
+                if !has_sub || is_primary_sub {
                     let _ = open_path.try_set(Vec::new());
                     trig_b(title_clone.clone(), index);
                 }
@@ -1814,6 +1798,7 @@ fn dropdown_menu_panel(
     for (item_idx, entry) in panel.items.iter().enumerate() {
         let has_children = !entry.children.is_empty();
         let is_primary = entry.primary_action && has_children;
+        let is_pure_submenu = has_children && !is_primary;
         let entry_id = entry.id;
         let w = menu_entry_width(entry);
         let title: SharedString = t_owned(&entry.title);
@@ -1858,11 +1843,15 @@ fn dropdown_menu_panel(
                     rgb(0xFFFFFF).opacity(0.12),
                 ))
             })
-            .active(|s| {
-                s.bg(AdaptiveColor::new(
-                    rgb(0x000000).opacity(0.13),
-                    rgb(0xFFFFFF).opacity(0.18),
-                ))
+            .active(move |s| {
+                if is_pure_submenu {
+                    s
+                } else {
+                    s.bg(AdaptiveColor::new(
+                        rgb(0x000000).opacity(0.13),
+                        rgb(0xFFFFFF).opacity(0.18),
+                    ))
+                }
             })
             .style_when(is_item_active, |s| {
                 s.bg(AdaptiveColor::new(
@@ -1885,22 +1874,11 @@ fn dropdown_menu_panel(
                 }
             })
             .on_press(move || {
-                if has_children && !is_primary {
-                    let prev = untracked(|| open_path.try_get()).unwrap_or_default();
-                    let mut path = prev.clone();
-                    if path.len() > level + 1 {
-                        path.truncate(level + 1);
-                    }
-                    if path.len() == level + 1 {
-                        path.push(item_idx);
-                    }
-                    if path != prev {
-                        let _ = open_path.try_set(path);
-                    }
-                } else {
-                    let _ = open_path.try_set(Vec::new());
-                    on_act_item(entry_id);
+                if is_pure_submenu {
+                    return;
                 }
+                let _ = open_path.try_set(Vec::new());
+                on_act_item(entry_id);
             })
             .on_context_menu(move |_: &ContextMenuEvent| {
                 if has_children {
@@ -2345,11 +2323,7 @@ pub fn selection_bar_overlay(
                             let cf_b = cf_inner.clone();
                             let cb_b = cb_inner.clone();
                             let cc_b = cc.clone();
-                            let has_sub = act.has_submenu
-                                || current
-                                    .dynamic_dropdown
-                                    .as_ref()
-                                    .is_some_and(|dd| dd.parent_index == index);
+                            let has_sub = act.has_submenu;
                             let is_primary_sub = act.primary_action && act.has_submenu;
                             let enter_cb: Rc<dyn Fn()> = Rc::new(move || {
                                 cc_b();
@@ -2413,16 +2387,7 @@ pub fn selection_bar_overlay(
                                 None,
                                 ctx_menu_cb,
                                 move || {
-                                    if has_sub && !is_primary_sub {
-                                        let _ = hover_open_token.try_with(|t| *t += 1);
-                                        let cur =
-                                            untracked(|| open_path.try_get()).unwrap_or_default();
-                                        if cur.first().copied() == Some(index) {
-                                            let _ = open_path.try_set(Vec::new());
-                                        } else {
-                                            let _ = open_path.try_set(vec![index]);
-                                        }
-                                    } else {
+                                    if !has_sub || is_primary_sub {
                                         let _ = open_path.try_set(Vec::new());
                                         cb_b(index as u32);
                                     }
@@ -2599,7 +2564,6 @@ mod tests {
                 ),
             ],
             work_area: Some([0.0, 0.0, 1280.0, 720.0]),
-            dynamic_dropdown: None,
         };
 
         let closed = compute_overlay_layout(&state, &[]);

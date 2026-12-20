@@ -593,6 +593,7 @@ mod tests {
             theme: 1,
             language: 2,
             bar_offset: 12,
+            bar_offset_x: -18,
             excluded_urls: vec!["figma.com".into()],
             ..Default::default()
         };
@@ -655,6 +656,7 @@ mod tests {
         assert_eq!(reloaded.hotkey, "Ctrl+Shift+M");
         assert_eq!(reloaded.language, 2);
         assert_eq!(reloaded.bar_offset, 12);
+        assert_eq!(reloaded.bar_offset_x, -18);
         assert_eq!(reloaded.excluded_urls, vec!["figma.com"]);
         assert_eq!(
             reloaded.extension_options["com.test.secret-demo"]["note"],

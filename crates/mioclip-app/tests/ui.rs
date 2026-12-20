@@ -91,6 +91,7 @@ fn sample_snapshot() -> AppSnapshot {
         tooltip_speed: 2,
         cloud_provider: 0,
         offset: 8,
+        offset_x: 0,
         hotkey: "Ctrl+Alt+Q".to_owned(),
         update_priority: "mirror".to_owned(),
         shortcut_enabled: true,
@@ -385,7 +386,7 @@ impl AppBackend for MockBackend {
             "fallback" => st.snapshot.fallback = enabled,
             "silentStart" => st.snapshot.silent_start = enabled,
             "clickFeedback" => st.snapshot.click_feedback = value.parse().unwrap_or(1),
-            "tooltipSpeed" => st.snapshot.tooltip_speed = value.parse().unwrap_or(2),
+            "tooltipSpeed" => st.snapshot.tooltip_speed = value.parse().unwrap_or(3),
             "cloudProvider" => st.snapshot.cloud_provider = value.parse().unwrap_or(0),
             "language" => st.snapshot.language = value.parse().unwrap_or(0),
             "appearance" => st.snapshot.appearance = value.parse().unwrap_or(0),
@@ -395,6 +396,11 @@ impl AppBackend for MockBackend {
             "offset" => {
                 if let Ok(v) = value.parse() {
                     st.snapshot.offset = v;
+                }
+            }
+            "offsetX" => {
+                if let Ok(v) = value.parse() {
+                    st.snapshot.offset_x = v;
                 }
             }
             "delay" => {
@@ -1544,10 +1550,11 @@ fn preferences_and_about_updater_full_flow() -> Result<(), String> {
     app.wait_for("关闭")?;
     app.press("关闭")?;
     app.press("label:按钮提示速度")?;
-    app.wait_for("慢速 (1.2s)")?;
-    app.press("慢速 (1.2s)")?;
+    app.wait_for("慢速")?;
+    app.press("慢速")?;
     app.press("id:accent-purple")?;
-    app.press("+ >> nth=0")?;
+    app.press("id:bar-offset-y-inc")?;
+    app.press("id:bar-offset-x-inc")?;
     app.wait(Duration::from_millis(20))?;
     {
         let st = state.lock().unwrap();
@@ -1567,6 +1574,7 @@ fn preferences_and_about_updater_full_flow() -> Result<(), String> {
                 .any(|(k, v, _)| k == "accent" && v == "purple")
         );
         assert!(st.changes.iter().any(|(k, v, _)| k == "offset" && v == "9"));
+        assert!(st.changes.iter().any(|(k, v, _)| k == "offsetX" && v == "1"));
     }
 
     // Shortcut recorder dialog flow (open -> clear -> confirm empty)
@@ -1862,8 +1870,11 @@ fn primary_action_left_click_and_right_click_submenu_work() -> Result<(), String
     app.press("GitHub")?;
     app.wait_for("text:last-action:11")?;
 
-    // Pure submenu opens on click; selecting Lower runs child id 21.
+    // Pure submenu ignores click (no action runs) and opens on hover; selecting Lower runs child id 21.
     app.press("label:Cases")?;
+    app.wait(Duration::from_millis(40))?;
+    assert!(app.screen().matches("text:last-action:11")?);
+    app.hover("label:Cases")?;
     app.wait_for("Upper")?;
     app.wait_for("Lower")?;
     app.press("Lower")?;
@@ -2073,9 +2084,9 @@ fn overview_preview_expands_nested_folder_and_right_click_submenu() -> Result<()
     );
 
     app.wait_for("id:overview-toolbar-preview")?;
-    app.press("label:Tools")?;
+    app.hover("label:Tools")?;
     app.wait_for("id:dropdown-panel-0")?;
-    app.press("label:Sub")?;
+    app.hover("label:Sub")?;
     app.wait_for("id:dropdown-panel-1")?;
     app.wait_for("Leaf")?;
 

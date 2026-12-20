@@ -6,7 +6,7 @@
 //!    and `submenu()` never stall the toolbar.
 //! 2. [`execute_module_action`]: click-time execution running inside the full
 //!    QuickJS host environment from [`crate::javascript`], with `async/await`,
-//!    `fetch`, `run`, `spawn`, `showText`, `showMenu`, and full options (incl. secrets).
+//!    `fetch`, `run`, `spawn`, `showText`, and full options (incl. secrets).
 
 use std::path::Path;
 use std::time::Instant;
@@ -217,7 +217,7 @@ globalThis.mioclip = {{
     process: __mioclip_context.process,
     copy: noop, copyText: noop, paste: noop, pasteText: noop,
     readClipboard: function() {{ return ""; }},
-    openUrl: noop, pressKey: noop, showText: noop, showMenu: noop,
+    openUrl: noop, pressKey: noop, showText: noop,
     showSuccess: noop, showFailure: noop, showSettings: noop,
     sleep: noop, wait: noop,
     clipboard: {{ read: function() {{ return ""; }}, write: noop, get text() {{ return ""; }}, set text(v) {{}} }},
@@ -350,7 +350,7 @@ fn build_typed_options_value(inv: &Invocation<'_>) -> serde_json::Value {
 }
 
 /// Executes the clicked action (at `action_path`) of a PopClip JS module using
-/// the full QuickJS host environment (network, run, spawn, showText, showMenu, secrets).
+/// the full QuickJS host environment (network, run, spawn, showText, secrets).
 pub fn execute_module_action(
     source: &ScriptSource,
     base: Option<&Path>,
@@ -420,11 +420,6 @@ if (typeof __target.keyCombo === "string" && __target.keyCombo.trim()) {{
     }
     if outcome.failure_status {
         return Ok(Effect::ShowStatus { ok: false });
-    }
-    if let Some(items) = outcome.menu_items
-        && !items.is_empty()
-    {
-        return Ok(Effect::ShowMenu { items });
     }
     match fallback_after {
         Some(step) => steps::after(step, outcome.text.as_deref(), inv, restore_pasteboard),

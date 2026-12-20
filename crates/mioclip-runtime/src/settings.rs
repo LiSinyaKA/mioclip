@@ -76,14 +76,14 @@ impl ClickFeedback {
 
 /// Hover delay speed preset for floating action bar button tooltips.
 /// Serialized as an integer in synced `settings.json`:
-/// `0` = Off, `1` = Fast (260ms), `2` = Normal (550ms, default), `3` = Slow (1200ms).
+/// `0` = Off, `1` = Fast (300ms), `2` = Normal (600ms), `3` = Slow (1200ms, default).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum TooltipSpeed {
     Off = 0,
     Fast = 1,
-    #[default]
     Normal = 2,
+    #[default]
     Slow = 3,
 }
 
@@ -105,8 +105,8 @@ impl TooltipSpeed {
     pub const fn delay_ms(self) -> Option<f64> {
         match self {
             Self::Off => None,
-            Self::Fast => Some(260.0),
-            Self::Normal => Some(550.0),
+            Self::Fast => Some(300.0),
+            Self::Normal => Some(600.0),
             Self::Slow => Some(1200.0),
         }
     }
@@ -168,12 +168,14 @@ pub struct Settings {
     pub start_with_windows: bool,
     /// Passive-mode capture hotkey, in `global-hotkey` syntax.
     pub hotkey: String,
-    /// Extra space between the selection and the bar, in physical pixels.
+    /// Extra vertical space between the selection and the bar, in logical pixels (DIP).
     ///
     /// Added to the built-in gap, and allowed to be negative for anyone who
     /// wants the bar tighter than the default. Bounded so a stray digit in the
     /// file cannot park the bar off the edge of the screen.
     pub bar_offset: i32,
+    /// Extra horizontal offset for the action bar, in logical pixels (DIP).
+    pub bar_offset_x: i32,
     /// Display-and-composition order of extensions, by identifier. Extensions
     /// missing from the list sort after it, alphabetically; unknown names are
     /// kept so the list survives installs and uninstalls.
@@ -212,7 +214,7 @@ pub struct Settings {
     pub language: u8,
     /// Toolbar click feedback mode: 0 = Off, 1 = Confirmation Capsule (default).
     pub click_feedback: ClickFeedback,
-    /// Toolbar button tooltip delay speed: 0 = Off, 1 = Fast (260ms), 2 = Normal (550ms), 3 = Slow (1200ms).
+    /// Toolbar button tooltip delay speed: 0 = Off, 1 = Fast (300ms), 2 = Normal (600ms), 3 = Slow (1200ms, default).
     pub tooltip_speed: TooltipSpeed,
     /// Selected cloud sync provider tab: 0 = WebDAV (default), 1 = S3 (stored in `local/locals.json`).
     pub cloud_provider: CloudProvider,
@@ -236,6 +238,7 @@ impl Default for Settings {
             // one does rather than failing quietly.
             hotkey: "Ctrl+Alt+Q".into(),
             bar_offset: 0,
+            bar_offset_x: 0,
             extension_order: vec![
                 "mioclip.open-link".into(),
                 "mioclip.search".into(),
@@ -272,6 +275,7 @@ const KNOWN: &[&str] = &[
     "start with windows",
     "hotkey",
     "bar offset",
+    "bar offset x",
     "hold trigger",
     "hold trigger ms",
     "extension order",
@@ -566,6 +570,25 @@ impl Settings {
             )),
         }
 
+        match map.get("bar offset x") {
+            None => {}
+            Some(Value::Number(n)) => match n.as_i64() {
+                Some(v) if v.abs() <= MAX_BAR_OFFSET => settings.bar_offset_x = v as i32,
+                Some(v) => warnings.push(format!(
+                    "\"bar offset x\" of {v} is beyond ±{MAX_BAR_OFFSET}; using {}",
+                    settings.bar_offset_x
+                )),
+                None => warnings.push(format!(
+                    "\"bar offset x\" should be a whole number, found {n}; using {}",
+                    settings.bar_offset_x
+                )),
+            },
+            Some(other) => warnings.push(format!(
+                "\"bar offset x\" should be a number, found {other}; using {}",
+                settings.bar_offset_x
+            )),
+        }
+
         match map.get("theme") {
             None => {}
             Some(Value::Number(n)) => match n.as_u64() {
@@ -725,6 +748,7 @@ impl Settings {
             "start with windows": self.start_with_windows,
             "hotkey": self.hotkey,
             "bar offset": self.bar_offset,
+            "bar offset x": self.bar_offset_x,
             "hold trigger": self.hold_trigger,
             "hold trigger ms": self.hold_trigger_ms,
             "extension order": self.extension_order,
@@ -767,6 +791,7 @@ impl Settings {
                 | "hold trigger"
                 | "hold trigger ms"
                 | "bar offset"
+                | "bar offset x"
                 | "extension order"
                 | "disabled extensions"
                 | "extension options"
@@ -1218,6 +1243,7 @@ mod tests {
             start_with_windows: true,
             hotkey: "Ctrl+Alt+X".into(),
             bar_offset: -4,
+            bar_offset_x: 16,
             extension_order: vec!["mioclip.paste".into(), "a.popclipext".into()],
             disabled_extensions: vec!["b.popclipext".into()],
             extension_folders: Vec::new(),
@@ -1251,7 +1277,7 @@ mod tests {
             theme: 1,
             language: 1,
             click_feedback: ClickFeedback::Off,
-            tooltip_speed: TooltipSpeed::Slow,
+            tooltip_speed: TooltipSpeed::Fast,
             cloud_provider: CloudProvider::S3,
             extra: Map::new(),
         };
@@ -1419,14 +1445,15 @@ mod tests {
     #[test]
     fn tooltip_speed_serializes_as_integer_enum_and_syncs() {
         let def = Settings::default();
-        assert_eq!(def.tooltip_speed, TooltipSpeed::Normal);
-        assert_eq!(def.tooltip_speed.as_u8(), 2);
-        assert_eq!(def.tooltip_speed.delay_ms(), Some(550.0));
-        assert_eq!(def.to_value()["tooltip speed"], json!(2));
-        assert_eq!(def.sync_value()["tooltip speed"], json!(2));
+        assert_eq!(def.tooltip_speed, TooltipSpeed::Slow);
+        assert_eq!(def.tooltip_speed.as_u8(), 3);
+        assert_eq!(def.tooltip_speed.delay_ms(), Some(1200.0));
+        assert_eq!(def.to_value()["tooltip speed"], json!(3));
+        assert_eq!(def.sync_value()["tooltip speed"], json!(3));
 
         assert_eq!(TooltipSpeed::Off.delay_ms(), None);
-        assert_eq!(TooltipSpeed::Fast.delay_ms(), Some(260.0));
+        assert_eq!(TooltipSpeed::Fast.delay_ms(), Some(300.0));
+        assert_eq!(TooltipSpeed::Normal.delay_ms(), Some(600.0));
         assert_eq!(TooltipSpeed::Slow.delay_ms(), Some(1200.0));
 
         for (raw, expected) in [
@@ -1442,11 +1469,26 @@ mod tests {
         }
 
         let (bad_num, w1) = Settings::from_value(&json!({ "tooltip speed": 9 }));
-        assert_eq!(bad_num.tooltip_speed, TooltipSpeed::Normal);
+        assert_eq!(bad_num.tooltip_speed, TooltipSpeed::Slow);
         assert_eq!(w1.len(), 1);
 
         let (bad_str, w2) = Settings::from_value(&json!({ "tooltip speed": "slow" }));
-        assert_eq!(bad_str.tooltip_speed, TooltipSpeed::Normal);
+        assert_eq!(bad_str.tooltip_speed, TooltipSpeed::Slow);
         assert_eq!(w2.len(), 1);
+    }
+
+    #[test]
+    fn bar_offset_x_serializes_as_synced_value() {
+        let def = Settings::default();
+        assert_eq!(def.bar_offset_x, 0);
+        assert_eq!(def.sync_value()["bar offset x"], json!(0));
+
+        let (ox, wox) = Settings::from_value(&json!({ "bar offset x": -24 }));
+        assert_eq!(ox.bar_offset_x, -24);
+        assert!(wox.is_empty());
+
+        let (bad_ox, wbox) = Settings::from_value(&json!({ "bar offset x": 999 }));
+        assert_eq!(bad_ox.bar_offset_x, 0);
+        assert_eq!(wbox.len(), 1);
     }
 }

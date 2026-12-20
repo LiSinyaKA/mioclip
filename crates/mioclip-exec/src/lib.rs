@@ -83,21 +83,6 @@ pub struct Invocation<'a> {
     pub paste_settle_ms: Option<u32>,
 }
 
-/// One clickable entry returned by JavaScript `mioclip.showMenu(items)`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MenuItem {
-    pub title: String,
-    #[serde(default)]
-    pub icon: Option<String>,
-    #[serde(default)]
-    pub value: String,
-    /// `"copy"` (default), `"paste"`, `"url"`, or `"show"`.
-    #[serde(default)]
-    pub action: String,
-    #[serde(default)]
-    pub separator: bool,
-}
-
 /// What the UI must do once the action has run.
 ///
 /// Everything needing a window ends up here, because [`run`] is on a worker
@@ -111,10 +96,6 @@ pub enum Effect {
         pastable: bool,
         large: bool,
         preview: bool,
-    },
-    /// Replace the toolbar with a dynamic submenu of clickable items.
-    ShowMenu {
-        items: Vec<MenuItem>,
     },
     /// A tick or a cross.
     ShowStatus {
@@ -134,7 +115,6 @@ struct PerformOutcome {
     show_preview: bool,
     show_settings: bool,
     failure_status: bool,
-    menu_items: Option<Vec<MenuItem>>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -188,11 +168,6 @@ pub fn run(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Effect, Exec
     if outcome.failure_status {
         return Ok(Effect::ShowStatus { ok: false });
     }
-    if let Some(items) = outcome.menu_items
-        && !items.is_empty()
-    {
-        return Ok(Effect::ShowMenu { items });
-    }
     match action.after {
         Some(step) => steps::after(step, outcome.text.as_deref(), inv, action.restore_pasteboard),
         None if outcome.explicit_show => {
@@ -204,24 +179,6 @@ pub fn run(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Effect, Exec
             }))
         }
         None => Ok(Effect::None),
-    }
-}
-
-/// Executes a single item selected from a dynamic `mioclip.showMenu(...)` submenu.
-pub fn run_menu_item(item: &MenuItem, inv: &Invocation<'_>) -> Result<Effect, ExecError> {
-    match item.action.trim().to_ascii_lowercase().as_str() {
-        "paste" => steps::after(Step::PasteResult, Some(&item.value), inv, true),
-        "url" => {
-            open::url(&item.value)?;
-            Ok(Effect::None)
-        }
-        "show" => Ok(Effect::ShowResult {
-            text: item.value.clone(),
-            pastable: inv.can_paste,
-            large: false,
-            preview: false,
-        }),
-        _ => steps::after(Step::CopyResult, Some(&item.value), inv, false),
     }
 }
 
@@ -292,7 +249,6 @@ fn perform(action: &CompiledAction, inv: &Invocation<'_>) -> Result<PerformOutco
                 show_preview: out.show_preview,
                 show_settings: out.show_settings,
                 failure_status: out.failure_status,
-                menu_items: out.menu_items,
             })
         }
         CompiledKind::Module { source } => {
@@ -315,10 +271,6 @@ fn perform(action: &CompiledAction, inv: &Invocation<'_>) -> Result<PerformOutco
                     explicit_show: true,
                     show_large: large,
                     show_preview: preview,
-                    ..Default::default()
-                }),
-                Effect::ShowMenu { items } => Ok(PerformOutcome {
-                    menu_items: Some(items),
                     ..Default::default()
                 }),
                 Effect::ShowSettings => Ok(PerformOutcome {

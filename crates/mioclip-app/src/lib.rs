@@ -194,7 +194,6 @@ pub fn SelectionBarOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> im
             submenu: Vec::new(),
         }],
         work_area: None,
-        dynamic_dropdown: None,
     });
     let ctrl = SelectionBarController::new();
     let done = signal(false);
@@ -301,7 +300,6 @@ pub fn PopClipParityOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> i
             },
         ],
         work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
-        dynamic_dropdown: None,
     });
     let result: Signal<Option<ResultBubbleState>> = signal(None);
     let open_path: Signal<Vec<usize>> = signal(Vec::new());

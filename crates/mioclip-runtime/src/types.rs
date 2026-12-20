@@ -69,11 +69,6 @@ pub enum LiveAction {
     Top(usize),
     /// Child action inside a static YAML `submenu:` or user extension folder.
     Inline(Arc<Offer>),
-    /// Dynamic item returned by QuickJS `mioclip.showMenu(items)`.
-    DynamicMenuItem {
-        extension_id: String,
-        item: mioclip_exec::MenuItem,
-    },
     /// Action dynamically populated from a PopClip JS module (`defineExtension` / `exports.actions`).
     ModuleAction(Box<ModuleLiveTarget>),
     /// On-screen `# popclip` / `// #popclip` snippet 1-click install button.
@@ -130,9 +125,7 @@ impl LiveButton {
         match &self.target {
             LiveAction::Top(idx) => actions.get(*idx),
             LiveAction::Inline(offer) => Some(offer.as_ref()),
-            LiveAction::DynamicMenuItem { .. }
-            | LiveAction::ModuleAction(_)
-            | LiveAction::InstallSnippet { .. } => None,
+            LiveAction::ModuleAction(_) | LiveAction::InstallSnippet { .. } => None,
         }
     }
 
@@ -172,9 +165,7 @@ impl LiveButton {
         let (index, inline_offer) = match &self.target {
             LiveAction::Top(idx) => (*idx, None),
             LiveAction::Inline(offer) => (0, Some(Arc::clone(offer))),
-            LiveAction::DynamicMenuItem { .. }
-            | LiveAction::ModuleAction(_)
-            | LiveAction::InstallSnippet { .. } => (usize::MAX, None),
+            LiveAction::ModuleAction(_) | LiveAction::InstallSnippet { .. } => (usize::MAX, None),
         };
         Job {
             actions: Arc::clone(actions),
