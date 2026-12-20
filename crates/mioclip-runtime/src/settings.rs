@@ -112,6 +112,41 @@ impl TooltipSpeed {
     }
 }
 
+/// Floating action bar display size preset.
+/// Serialized as an integer in synced `settings.json`:
+/// `0` = Compact (36px), `1` = Standard (40px, default), `2` = Large (44px).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum BarSize {
+    Compact = 0,
+    #[default]
+    Normal = 1,
+    Large = 2,
+}
+
+impl BarSize {
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Compact),
+            1 => Some(Self::Normal),
+            2 => Some(Self::Large),
+            _ => None,
+        }
+    }
+
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn height_px(self) -> f32 {
+        match self {
+            Self::Compact => 36.0,
+            Self::Normal => 40.0,
+            Self::Large => 44.0,
+        }
+    }
+}
+
 /// Selected cloud sync provider tab persisted in `local/locals.json` as an integer:
 /// `0` = WebDAV (default), `1` = S3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -216,6 +251,8 @@ pub struct Settings {
     pub click_feedback: ClickFeedback,
     /// Toolbar button tooltip delay speed: 0 = Off, 1 = Fast (300ms), 2 = Normal (600ms), 3 = Slow (1200ms, default).
     pub tooltip_speed: TooltipSpeed,
+    /// Toolbar display size preset: 0 = Compact (36px), 1 = Standard (40px, default), 2 = Large (44px).
+    pub bar_size: BarSize,
     /// Selected cloud sync provider tab: 0 = WebDAV (default), 1 = S3 (stored in `local/locals.json`).
     pub cloud_provider: CloudProvider,
     /// Every key we did not recognise, preserved as-is.
@@ -261,6 +298,7 @@ impl Default for Settings {
             language: 0,
             click_feedback: ClickFeedback::default(),
             tooltip_speed: TooltipSpeed::default(),
+            bar_size: BarSize::default(),
             cloud_provider: CloudProvider::default(),
             extra: Map::new(),
         }
@@ -292,6 +330,7 @@ const KNOWN: &[&str] = &[
     "language",
     "click feedback",
     "tooltip speed",
+    "bar size",
     "cloud provider",
 ];
 
@@ -657,6 +696,25 @@ impl Settings {
             )),
         }
 
+        match map.get("bar size") {
+            None => {}
+            Some(Value::Number(n)) => match n
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .and_then(BarSize::from_u8)
+            {
+                Some(size) => settings.bar_size = size,
+                None => warnings.push(format!(
+                    "\"bar size\" should be 0 (Compact), 1 (Normal) or 2 (Large), found {n}; using {}",
+                    settings.bar_size.as_u8()
+                )),
+            },
+            Some(other) => warnings.push(format!(
+                "\"bar size\" should be an integer, found {other}; using {}",
+                settings.bar_size.as_u8()
+            )),
+        }
+
         match map.get("cloud provider") {
             None => {}
             Some(Value::Number(n)) => match n
@@ -764,6 +822,7 @@ impl Settings {
             "language": self.language,
             "click feedback": self.click_feedback.as_u8(),
             "tooltip speed": self.tooltip_speed.as_u8(),
+            "bar size": self.bar_size.as_u8(),
             "cloud provider": self.cloud_provider.as_u8(),
         }) {
             Value::Object(map) => map,
@@ -803,6 +862,7 @@ impl Settings {
                 | "language"
                 | "click feedback"
                 | "tooltip speed"
+                | "bar size"
         )
     }
 
@@ -1278,6 +1338,7 @@ mod tests {
             language: 1,
             click_feedback: ClickFeedback::Off,
             tooltip_speed: TooltipSpeed::Fast,
+            bar_size: BarSize::Large,
             cloud_provider: CloudProvider::S3,
             extra: Map::new(),
         };
@@ -1474,6 +1535,36 @@ mod tests {
 
         let (bad_str, w2) = Settings::from_value(&json!({ "tooltip speed": "slow" }));
         assert_eq!(bad_str.tooltip_speed, TooltipSpeed::Slow);
+        assert_eq!(w2.len(), 1);
+    }
+
+    #[test]
+    fn bar_size_serializes_as_integer_enum_and_syncs() {
+        let def = Settings::default();
+        assert_eq!(def.bar_size, BarSize::Normal);
+        assert_eq!(def.bar_size.as_u8(), 1);
+        assert_eq!(def.bar_size.height_px(), 40.0);
+        assert_eq!(def.to_value()["bar size"], json!(1));
+        assert_eq!(def.sync_value()["bar size"], json!(1));
+
+        for (raw, expected, h) in [
+            (0, BarSize::Compact, 36.0),
+            (1, BarSize::Normal, 40.0),
+            (2, BarSize::Large, 44.0),
+        ] {
+            assert_eq!(expected.height_px(), h);
+            let (s, w) = Settings::from_value(&json!({ "bar size": raw }));
+            assert_eq!(s.bar_size, expected);
+            assert!(w.is_empty());
+            assert_eq!(s.to_value()["bar size"], json!(raw));
+        }
+
+        let (bad_num, w1) = Settings::from_value(&json!({ "bar size": 9 }));
+        assert_eq!(bad_num.bar_size, BarSize::Normal);
+        assert_eq!(w1.len(), 1);
+
+        let (bad_str, w2) = Settings::from_value(&json!({ "bar size": "large" }));
+        assert_eq!(bad_str.bar_size, BarSize::Normal);
         assert_eq!(w2.len(), 1);
     }
 

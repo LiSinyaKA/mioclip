@@ -47,6 +47,7 @@ pub enum IconName {
     Zap,
     WifiOff,
     RotateCcw,
+    RotateCw,
     Folder,
     FolderPlus,
     File,
@@ -180,6 +181,7 @@ impl IconName {
             Self::Zap => "zap",
             Self::WifiOff => "wifiOff",
             Self::RotateCcw => "rotateCcw",
+            Self::RotateCw => "rotateCw",
             Self::Folder => "folder",
             Self::FolderPlus => "folderPlus",
             Self::File => "file",
@@ -303,6 +305,7 @@ impl IconName {
             Self::Download => "下载 保存",
             Self::Upload => "上传 导入",
             Self::RotateCcw => "刷新 重置 更新 undo",
+            Self::RotateCw => "重做 redo",
             Self::Check => "完成 勾选 确认",
             Self::CheckSquare => "待办 任务 清单 todo",
             Self::Plus => "添加 新增",
@@ -614,6 +617,7 @@ fn icon_body(name: IconName) -> &'static str {
             r##"<path d="M2 2l20 20"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><circle cx="12" cy="20" r="1" fill="currentColor" stroke="none"/>"##
         }
         IconName::RotateCcw => r##"<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>"##,
+        IconName::RotateCw => r##"<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>"##,
         IconName::Folder => {
             r##"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"##
         }
@@ -956,7 +960,8 @@ pub fn lookup_exact_icon(lower: &str) -> Option<IconName> {
         "morehorizontal" | "more-horizontal" => IconName::MoreHorizontal,
         "zap" => IconName::Zap,
         "wifioff" | "wifi-off" => IconName::WifiOff,
-        "rotateccw" | "rotate-ccw" => IconName::RotateCcw,
+        "rotateccw" | "rotate-ccw" | "undo" => IconName::RotateCcw,
+        "rotatecw" | "rotate-cw" | "redo" => IconName::RotateCw,
         "folder" => IconName::Folder,
         "folderplus" | "folder-plus" => IconName::FolderPlus,
         "file" => IconName::File,

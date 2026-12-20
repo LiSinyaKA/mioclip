@@ -43,7 +43,13 @@ fn normalize_svg_root(trimmed: &str) -> String {
     if !head_low.contains("viewbox=") {
         extras.push_str(" viewBox=\"0 0 24 24\"");
     }
-    if !head_low.contains("fill=") && !head_low.contains("stroke=") {
+    let body_has_explicit_color = trimmed[gt..].contains("fill=\"#")
+        || trimmed[gt..].contains("fill='#")
+        || trimmed[gt..].contains("fill=\"rgb")
+        || trimmed[gt..].contains("stroke=\"#")
+        || trimmed[gt..].contains("stroke='#")
+        || trimmed[gt..].contains("stroke=\"rgb");
+    if !head_low.contains("fill=") && !head_low.contains("stroke=") && !body_has_explicit_color {
         extras.push_str(" fill=\"currentColor\"");
     }
     if head_low.contains("stroke=") {
@@ -235,8 +241,96 @@ pub fn count_svg_primitives(raw: &str) -> Option<usize> {
 }
 
 pub fn valid_inline_svg(raw: Option<&str>) -> Option<String> {
-    let raw = raw?.trim();
-    count_svg_primitives(raw).map(|_| raw.to_owned())
+    let mut s = raw?.trim();
+    // Strip PopClip `preserve-color` and `svg:` modifiers.
+    loop {
+        let low = s.to_ascii_lowercase();
+        if low.starts_with("preserve-color ") || low.starts_with("preserve-color=1 ") {
+            s = s.split_once(' ')?.1.trim();
+        } else if low.starts_with("preserve-color=0 ") {
+            s = s.split_once(' ')?.1.trim();
+        } else if low.starts_with("svg:") {
+            s = s[4..].trim();
+        } else {
+            break;
+        }
+    }
+    if count_svg_primitives(s).is_some() {
+        return Some(s.to_owned());
+    }
+    synthesize_popclip_shape_icon(s)
+}
+
+fn escape_xml_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Synthesizes PopClip geometric text icons (`square filled AB`, `circle 3`,
+/// `monospaced x`) into safe inline SVG markup.
+fn synthesize_popclip_shape_icon(raw: &str) -> Option<String> {
+    let low = raw.to_ascii_lowercase();
+    let (shape, filled, mono, label) = if let Some(rest) = low.strip_prefix("square filled ") {
+        let text = raw[raw.len() - rest.len()..].trim();
+        ("square", true, false, text)
+    } else if let Some(rest) = low.strip_prefix("square ") {
+        let text = raw[raw.len() - rest.len()..].trim();
+        ("square", false, false, text)
+    } else if let Some(rest) = low.strip_prefix("circle filled ") {
+        let text = raw[raw.len() - rest.len()..].trim();
+        ("circle", true, false, text)
+    } else if let Some(rest) = low.strip_prefix("circle ") {
+        let text = raw[raw.len() - rest.len()..].trim();
+        ("circle", false, false, text)
+    } else if let Some(rest) = low.strip_prefix("monospaced ") {
+        let text = raw[raw.len() - rest.len()..].trim();
+        ("none", false, true, text)
+    } else {
+        return None;
+    };
+    if label.is_empty() || label.chars().count() > 6 || label.starts_with('<') {
+        return None;
+    }
+    let esc = escape_xml_text(label);
+    let len = label.chars().count();
+    let font_size = match len {
+        1 => "12",
+        2 => "10",
+        3 => "8",
+        _ => "6.5",
+    };
+    let family = if mono { " font-family=\"monospace\"" } else { "" };
+    let text_el = |fill_attr: &str| {
+        format!(
+            r#"<text x="12" y="12.5" text-anchor="middle" dominant-baseline="central" font-size="{font_size}" font-weight="700"{family} fill="{fill_attr}">{esc}</text>"#
+        )
+    };
+    let svg = match (shape, filled) {
+        ("square", true) => format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2.5" y="2.5" width="19" height="19" rx="5" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.6"/>{}</svg>"#,
+            text_el("currentColor")
+        ),
+        ("square", false) => format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2.5" y="2.5" width="19" height="19" rx="5" fill="none" stroke="currentColor" stroke-width="1.9"/>{}</svg>"#,
+            text_el("currentColor")
+        ),
+        ("circle", true) => format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.6"/>{}</svg>"#,
+            text_el("currentColor")
+        ),
+        ("circle", false) => format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.9"/>{}</svg>"#,
+            text_el("currentColor")
+        ),
+        _ => format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{}</svg>"#,
+            text_el("currentColor")
+        ),
+    };
+    Some(svg)
 }
 
 #[cfg(test)]
@@ -301,5 +395,24 @@ mod tests {
         assert!(bare_stroke.contains(r#"stroke-width="1.8""#));
         assert!(bare_stroke.contains(r#"stroke-linecap="round""#));
         assert!(bare_stroke.contains(r#"stroke-linejoin="round""#));
+    }
+
+    #[test]
+    fn parses_popclip_svg_preserve_color_and_shape_modifiers() {
+        let prefixed = valid_inline_svg(Some(
+            r##"preserve-color svg:<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="#3B82F6"/></svg>"##,
+        ))
+        .expect("should parse preserve-color svg:");
+        assert!(prefixed.starts_with("<svg"));
+        let norm = normalize_svg_root(&prefixed);
+        assert!(norm.contains("#3B82F6"));
+        assert!(!norm.contains("fill=\"currentColor\""));
+
+        let sq = valid_inline_svg(Some("square filled AB")).expect("square filled");
+        assert!(sq.contains("<rect") && sq.contains("AB"));
+        let cir = valid_inline_svg(Some("circle 3")).expect("circle outline");
+        assert!(cir.contains("<circle") && cir.contains(">3<"));
+        let mono = valid_inline_svg(Some("monospaced px")).expect("monospaced");
+        assert!(mono.contains("monospace") && mono.contains(">px<"));
     }
 }

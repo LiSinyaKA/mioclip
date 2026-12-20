@@ -157,6 +157,114 @@ pub(super) fn render_options_panel(
     box_view
 }
 
+fn render_description_with_links(raw: &str) -> View {
+    let localized = t_owned(raw);
+    let segments = parse_description_segments(&localized);
+    if !segments
+        .iter()
+        .any(|s| matches!(s, DescSegment::Link { .. }))
+    {
+        return view().child(
+            text(localized)
+                .text_size(px(12.0))
+                .text_color(text_muted),
+        );
+    }
+    let mut row = view().flex_row().flex_wrap().items_center().gap_x(px(3.0));
+    for seg in segments {
+        match seg {
+            DescSegment::Text(t) => {
+                if !t.is_empty() {
+                    row = row.child(text(t).text_size(px(12.0)).text_color(text_muted));
+                }
+            }
+            DescSegment::Link { label, url } => {
+                let open_target = url.clone();
+                row = row.child(
+                    nsh_base::button()
+                        .cursor_pointer()
+                        .on_press(move || {
+                            let _ = open_url(&open_target);
+                        })
+                        .child(
+                            text(label)
+                                .text_size(px(12.0))
+                                .text_color(move || theme().primary)
+                                .underline(),
+                        ),
+                );
+            }
+        }
+    }
+    row
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DescSegment {
+    Text(String),
+    Link { label: String, url: String },
+}
+
+fn parse_description_segments(raw: &str) -> Vec<DescSegment> {
+    let mut out = Vec::new();
+    let mut rest = raw;
+    while !rest.is_empty() {
+        let md_pos = rest.find('[');
+        let http_pos = rest.find("https://").or_else(|| rest.find("http://"));
+        let pick_md = match (md_pos, http_pos) {
+            (Some(mp), Some(hp)) => mp < hp,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if pick_md {
+            let mp = md_pos.unwrap();
+            if let Some(close_br) = rest[mp + 1..].find("](") {
+                let label = &rest[mp + 1..mp + 1 + close_br];
+                let after_paren = &rest[mp + 1 + close_br + 2..];
+                if let Some(close_p) = after_paren.find(')') {
+                    let url = after_paren[..close_p].trim();
+                    if url.starts_with("https://") || url.starts_with("http://") {
+                        if mp > 0 {
+                            out.push(DescSegment::Text(rest[..mp].to_owned()));
+                        }
+                        out.push(DescSegment::Link {
+                            label: label.to_owned(),
+                            url: url.to_owned(),
+                        });
+                        rest = &after_paren[close_p + 1..];
+                        continue;
+                    }
+                }
+            }
+            out.push(DescSegment::Text(rest[..mp + 1].to_owned()));
+            rest = &rest[mp + 1..];
+        } else if let Some(hp) = http_pos {
+            if hp > 0 {
+                out.push(DescSegment::Text(rest[..hp].to_owned()));
+            }
+            let after = &rest[hp..];
+            let end = after
+                .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '，' | '。' | '；'))
+                .unwrap_or(after.len());
+            let raw_url = &after[..end];
+            let trimmed_url = raw_url.trim_end_matches(['.', ',', ';', ':']);
+            out.push(DescSegment::Link {
+                label: trimmed_url.to_owned(),
+                url: trimmed_url.to_owned(),
+            });
+            let trail = &raw_url[trimmed_url.len()..];
+            if !trail.is_empty() {
+                out.push(DescSegment::Text(trail.to_owned()));
+            }
+            rest = &after[end..];
+        } else {
+            out.push(DescSegment::Text(rest.to_owned()));
+            break;
+        }
+    }
+    out
+}
+
 fn render_option_field(
     field: ExtensionField,
     backend: Rc<dyn AppBackend>,
@@ -243,11 +351,7 @@ fn render_option_field(
     let mut col = view().gap_2().child(header_row);
 
     if let Some(hint) = &hint_text {
-        col = col.child(
-            text(t_owned(hint))
-                .text_size(px(12.0))
-                .text_color(text_muted),
-        );
+        col = col.child(render_description_with_links(hint));
     }
 
     match field.kind.as_str() {
@@ -576,5 +680,31 @@ fn render_option_field(
                     }),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_markdown_and_bare_links_in_option_descriptions() {
+        let segs = parse_description_segments("Get a key at [OpenAI](https://platform.openai.com) or https://example.com.");
+        assert_eq!(
+            segs,
+            vec![
+                DescSegment::Text("Get a key at ".into()),
+                DescSegment::Link {
+                    label: "OpenAI".into(),
+                    url: "https://platform.openai.com".into()
+                },
+                DescSegment::Text(" or ".into()),
+                DescSegment::Link {
+                    label: "https://example.com".into(),
+                    url: "https://example.com".into()
+                },
+                DescSegment::Text(".".into()),
+            ]
+        );
     }
 }

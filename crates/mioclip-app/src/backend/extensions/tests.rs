@@ -566,3 +566,49 @@ fn nested_folders_tree_move_cycle_guard_and_promote_on_delete() {
     .unwrap();
     assert_eq!(prefs.extension_order[0], "ext.a");
 }
+
+#[test]
+fn source_viewer_and_duplicate_extension_bundle_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let ext_dir = dir.path().join("Demo.mioclipext");
+    std::fs::create_dir_all(&ext_dir).unwrap();
+    let yaml = "name:\n  en: Demo\n  zh-CN: 示例\nidentifier: com.test.demo\nactions:\n  - title: Run\n    module: main.js\n";
+    std::fs::write(ext_dir.join("Config.yaml"), yaml).unwrap();
+    std::fs::write(ext_dir.join("main.js"), "exports.actions = () => [];").unwrap();
+
+    let entry = ExtensionEntry {
+        path: ext_dir.clone(),
+        identifier: Some("com.test.demo".into()),
+        state: mioclip_ext::registry::ExtensionState::Enabled,
+        warnings: Vec::new(),
+        error: None,
+        name: "Demo".into(),
+        action_count: 1,
+        extension: None,
+    };
+
+    let src = read_extension_source(&entry).expect("read source");
+    assert_eq!(src.files.len(), 2);
+    assert_eq!(src.files[0].name, "Config.yaml");
+    assert!(src.snippet.as_deref().unwrap().starts_with("# mioclip\n"));
+
+    let mut prefs = Settings::default();
+    prefs.extension_options.insert(
+        "com.test.demo".into(),
+        [("mode".into(), "paste".into())].into(),
+    );
+    let new_id = duplicate_extension_bundle(&entry, &[entry.clone()], &mut prefs, false)
+        .expect("duplicate");
+    assert!(new_id.starts_with("com.test.demo.copy."));
+    assert_eq!(prefs.extension_options[&new_id]["mode"], "paste");
+    let copied_dirs: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("Demo-copy-"))
+        .collect();
+    assert_eq!(copied_dirs.len(), 1);
+    let copied_cfg = std::fs::read_to_string(copied_dirs[0].path().join("Config.yaml")).unwrap();
+    assert!(copied_cfg.contains(&new_id));
+    assert!(copied_cfg.contains("示例 (副本)"));
+    assert!(copied_cfg.contains("Demo (Copy)"));
+}

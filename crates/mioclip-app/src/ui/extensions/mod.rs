@@ -614,6 +614,7 @@ where
         get_exts_modal,
         backend_modal,
         inst_modal,
+        params.on_refresh_snapshot.clone(),
         picker_state,
         settings_modal_id,
         collapsed_folders,

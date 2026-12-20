@@ -493,6 +493,9 @@ pub(super) fn run_outcome(
         }
     };
 
+    if crate::is_cancelled() {
+        return Err(ExecError::Cancelled);
+    }
     let runtime = Runtime::new().map_err(|e| ExecError::JavaScript(e.to_string()))?;
     runtime.set_memory_limit(MEMORY_LIMIT);
 
@@ -500,7 +503,8 @@ pub(super) fn run_outcome(
     let deadline_ms = Arc::new(AtomicU64::new(SCRIPT_TIMEOUT.as_millis() as u64));
     let interrupt_deadline = Arc::clone(&deadline_ms);
     runtime.set_interrupt_handler(Some(Box::new(move || {
-        started.elapsed().as_millis() as u64 > interrupt_deadline.load(Ordering::Relaxed)
+        crate::is_cancelled()
+            || started.elapsed().as_millis() as u64 > interrupt_deadline.load(Ordering::Relaxed)
     })));
 
     let context = Context::full(&runtime).map_err(|e| ExecError::JavaScript(e.to_string()))?;
@@ -540,16 +544,20 @@ pub(super) fn run_outcome(
             .set("__mioclip_native_press_key", press_key_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
-        // 3. Native sleep (clamped to remaining deadline)
+        // 3. Native sleep (clamped to remaining deadline, abortable via cancel flag)
         let sleep_deadline = Arc::clone(&deadline_ms);
         let sleep_fn = Function::new(ctx.clone(), move |ms: u64| {
             let elapsed_ms = started.elapsed().as_millis() as u64;
             let limit_ms = sleep_deadline.load(Ordering::Relaxed);
             if elapsed_ms < limit_ms {
-                let remaining = Duration::from_millis(limit_ms - elapsed_ms);
-                let to_sleep = Duration::from_millis(ms).min(remaining);
-                if !to_sleep.is_zero() {
-                    std::thread::sleep(to_sleep);
+                let target_end = started
+                    + Duration::from_millis(ms).min(Duration::from_millis(limit_ms - elapsed_ms));
+                while !crate::is_cancelled() {
+                    let now = Instant::now();
+                    if now >= target_end {
+                        break;
+                    }
+                    std::thread::sleep((target_end - now).min(Duration::from_millis(25)));
                 }
             }
         })
@@ -927,6 +935,15 @@ pub(super) fn run_outcome(
             .set("__mioclip_native_show_settings", show_settings_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
+        // 8b. Native openHtml: write a self-contained HTML preview file and open in browser
+        let open_html_fn = Function::new(ctx.clone(), |html: String| -> bool {
+            open_temp_html(&html)
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_open_html", open_html_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
         // 9. Native logger: routes console.log/warn/error to tracing
         let log_fn = Function::new(ctx.clone(), |level: String, msg: String| {
             match level.as_str() {
@@ -1071,6 +1088,9 @@ globalThis.mioclip = {{
     openUrl: function(url) {{
         return __mioclip_native_open_url(String(url));
     }},
+    openHtml: function(html) {{
+        return __mioclip_native_open_html(String(html));
+    }},
     pressKey: function(combo) {{
         return __mioclip_native_press_key(String(combo));
     }},
@@ -1164,6 +1184,7 @@ globalThis.popclip = {{
     copyText: globalThis.mioclip.copyText,
     pasteText: globalThis.mioclip.pasteText,
     openUrl: globalThis.mioclip.openUrl,
+    openHtml: globalThis.mioclip.openHtml,
     showText: globalThis.mioclip.showText,
     showSuccess: globalThis.mioclip.showSuccess,
     showFailure: globalThis.mioclip.showFailure,
@@ -1172,6 +1193,115 @@ globalThis.popclip = {{
 
 // PopClip global pasteboard object
 globalThis.pasteboard = globalThis.mioclip.clipboard;
+
+// PopClip-compatible XMLHttpRequest shim (supports axios and legacy XHR extensions)
+globalThis.XMLHttpRequest = globalThis.XMLHttpRequest || (function() {{
+    function XHR() {{
+        this.readyState = 0;
+        this.status = 0;
+        this.statusText = "";
+        this.responseText = "";
+        this.response = "";
+        this.responseType = "";
+        this.timeout = 0;
+        this.onreadystatechange = null;
+        this.onload = null;
+        this.onerror = null;
+        this.ontimeout = null;
+        this._method = "GET";
+        this._url = "";
+        this._headers = {{}};
+        this._respHeaders = {{}};
+        this._listeners = {{}};
+        this._aborted = false;
+    }}
+    XHR.UNSENT = 0; XHR.OPENED = 1; XHR.HEADERS_RECEIVED = 2; XHR.LOADING = 3; XHR.DONE = 4;
+    XHR.prototype._emit = function(type, evt) {{
+        var fn = this["on" + type];
+        if (typeof fn === "function") fn.call(this, evt || {{ target: this }});
+        var list = this._listeners[type] || [];
+        for (var i = 0; i < list.length; i++) list[i].call(this, evt || {{ target: this }});
+    }};
+    XHR.prototype.addEventListener = function(type, fn) {{
+        if (typeof fn !== "function") return;
+        (this._listeners[type] = this._listeners[type] || []).push(fn);
+    }};
+    XHR.prototype.removeEventListener = function(type, fn) {{
+        var list = this._listeners[type];
+        if (!list) return;
+        this._listeners[type] = list.filter(function(x) {{ return x !== fn; }});
+    }};
+    XHR.prototype.open = function(method, url) {{
+        this._method = String(method || "GET").toUpperCase();
+        this._url = String(url || "");
+        this._headers = {{}};
+        this._respHeaders = {{}};
+        this._aborted = false;
+        this.readyState = 1;
+        this._emit("readystatechange");
+    }};
+    XHR.prototype.setRequestHeader = function(name, value) {{
+        this._headers[String(name)] = String(value);
+    }};
+    XHR.prototype.getResponseHeader = function(name) {{
+        var key = String(name || "").toLowerCase();
+        return Object.prototype.hasOwnProperty.call(this._respHeaders, key) ? this._respHeaders[key] : null;
+    }};
+    XHR.prototype.getAllResponseHeaders = function() {{
+        var keys = Object.keys(this._respHeaders);
+        return keys.map(function(k) {{ return k + ": " + this._respHeaders[k]; }}, this).join("\r\n");
+    }};
+    XHR.prototype.abort = function() {{
+        this._aborted = true;
+        this.readyState = 4;
+        this._emit("abort");
+    }};
+    XHR.prototype.send = function(body) {{
+        if (this._aborted) return;
+        var opts = {{ method: this._method, headers: this._headers }};
+        if (body !== undefined && body !== null && this._method !== "GET" && this._method !== "HEAD") {{
+            opts.body = String(body);
+        }}
+        if (this.timeout > 0) opts.timeout = this.timeout;
+        try {{
+            var raw = __mioclip_native_fetch(this._url, JSON.stringify(opts));
+            if (this._aborted) return;
+            var res = JSON.parse(raw);
+            if (res.error) {{
+                this.readyState = 4;
+                this.status = 0;
+                this._emit("readystatechange");
+                var errMsg = String(res.error).toLowerCase();
+                if (errMsg.indexOf("timed out") >= 0 || errMsg.indexOf("timeout") >= 0) {{
+                    this._emit("timeout");
+                }} else {{
+                    this._emit("error", {{ message: res.error, target: this }});
+                }}
+                return;
+            }}
+            this.status = res.status || 0;
+            this.statusText = res.statusText || "";
+            this.responseText = res.body || "";
+            this.response = this.responseType === "json" ? JSON.parse(this.responseText || "null") : this.responseText;
+            this._respHeaders = {{}};
+            if (res.headers && typeof res.headers === "object") {{
+                Object.keys(res.headers).forEach(function(k) {{
+                    this._respHeaders[k.toLowerCase()] = String(res.headers[k]);
+                }}, this);
+            }}
+            this.readyState = 2;
+            this._emit("readystatechange");
+            this.readyState = 4;
+            this._emit("readystatechange");
+            this._emit("load");
+        }} catch (e) {{
+            this.readyState = 4;
+            this._emit("readystatechange");
+            this._emit("error", {{ message: String(e), target: this }});
+        }}
+    }};
+    return XHR;
+}})();
 
 globalThis.sleep = function(ms) {{
     return new Promise(function(resolve) {{
@@ -1182,11 +1312,21 @@ globalThis.sleep = function(ms) {{
 "#
         );
 
-        ctx.eval::<(), _>(WEB_POLYFILLS)
-            .map_err(|e| ExecError::JavaScript(format!("Polyfill error: {e}")))?;
+        ctx.eval::<(), _>(WEB_POLYFILLS).map_err(|e| {
+            if crate::is_cancelled() {
+                ExecError::Cancelled
+            } else {
+                ExecError::JavaScript(format!("Polyfill error: {e}"))
+            }
+        })?;
 
-        ctx.eval::<(), _>(bootstrap_code)
-            .map_err(|e| ExecError::JavaScript(format!("Bootstrap error: {e}")))?;
+        ctx.eval::<(), _>(bootstrap_code).map_err(|e| {
+            if crate::is_cancelled() {
+                ExecError::Cancelled
+            } else {
+                ExecError::JavaScript(format!("Bootstrap error: {e}"))
+            }
+        })?;
 
         // 12. Execute user script inside async IIFE
         let wrapped_code = format!("(async function() {{\n{}\n}})()", script_code);
@@ -1195,6 +1335,9 @@ globalThis.sleep = function(ms) {{
         let val = match eval_res {
             Ok(v) => v,
             Err(e) => {
+                if crate::is_cancelled() {
+                    return Err(ExecError::Cancelled);
+                }
                 let err_msg = ctx
                     .catch()
                     .as_exception()
@@ -1217,12 +1360,18 @@ globalThis.sleep = function(ms) {{
             match promise.finish::<Value>() {
                 Ok(v) => v,
                 Err(rquickjs::Error::WouldBlock) => {
+                    if crate::is_cancelled() {
+                        return Err(ExecError::Cancelled);
+                    }
                     return Err(ExecError::JavaScript(
                         "JavaScript asynchronous operation did not resolve (unresolved Promise or unsupported timer)"
                             .into(),
                     ));
                 }
                 Err(e) => {
+                    if crate::is_cancelled() {
+                        return Err(ExecError::Cancelled);
+                    }
                     let err_msg = ctx
                         .catch()
                         .as_exception()
@@ -1278,6 +1427,44 @@ globalThis.sleep = function(ms) {{
             failure_status,
         })
     })
+}
+
+fn open_temp_html(html: &str) -> bool {
+    const MAX_PREVIEW_HTML_BYTES: usize = 512 * 1024;
+    const MAX_PREVIEW_FILES: usize = 20;
+    if html.trim().is_empty() || html.len() > MAX_PREVIEW_HTML_BYTES {
+        return false;
+    }
+    let dir = std::env::temp_dir().join("mioclip-preview");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    if let Ok(read) = std::fs::read_dir(&dir) {
+        let mut entries: Vec<_> = read
+            .flatten()
+            .filter_map(|e| {
+                let meta = e.metadata().ok()?;
+                let mtime = meta.modified().ok()?;
+                Some((mtime, e.path()))
+            })
+            .collect();
+        if entries.len() >= MAX_PREVIEW_FILES {
+            entries.sort_by_key(|(t, _)| *t);
+            let remove_n = entries.len().saturating_sub(MAX_PREVIEW_FILES - 1);
+            for (_, p) in entries.into_iter().take(remove_n) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = dir.join(format!("preview-{stamp}.html"));
+    if std::fs::write(&path, html.as_bytes()).is_err() {
+        return false;
+    }
+    crate::open::url(&path.to_string_lossy()).is_ok()
 }
 
 fn allow_foreground_process() {
@@ -1854,6 +2041,47 @@ popclip.showText(JSON.stringify(info), { style: "large", preview: true });
         assert_eq!(parsed["alt"], true);
         assert_eq!(parsed["app"], "Chrome");
         assert_eq!(parsed["fmt"], true);
+    }
+
+    #[test]
+    fn javascript_cooperative_cancel_and_xhr_shim_work() {
+        let options = HashMap::new();
+        let inv = test_inv("hi", "hi", &options);
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let res = crate::with_cancel(flag, || {
+            run_outcome(
+                &ScriptSource::Inline("while (true) {}".into()),
+                None,
+                None,
+                &inv,
+            )
+        });
+        assert!(matches!(res, Err(ExecError::Cancelled)));
+
+        let out = run_outcome(
+            &ScriptSource::Inline(
+                r#"
+const xhr = new XMLHttpRequest();
+const states = [];
+xhr.onreadystatechange = () => states.push(xhr.readyState);
+xhr.open("POST", "https://example.invalid");
+xhr.setRequestHeader("X-Test", "1");
+xhr.abort();
+xhr.send("body");
+return JSON.stringify({ states, readyState: xhr.readyState, hasGlobal: typeof XMLHttpRequest === "function", hasOpenHtml: typeof mioclip.openHtml === "function" });
+"#
+                .into(),
+            ),
+            None,
+            None,
+            &inv,
+        )
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(out.text.as_deref().unwrap()).unwrap();
+        assert_eq!(parsed["states"], serde_json::json!([1]));
+        assert_eq!(parsed["readyState"], 4);
+        assert_eq!(parsed["hasGlobal"], true);
+        assert_eq!(parsed["hasOpenHtml"], true);
     }
 
     #[test]

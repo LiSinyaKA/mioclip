@@ -288,6 +288,8 @@ pub struct AppSnapshot {
     pub click_feedback: u8,
     #[serde(default = "default_tooltip_speed")]
     pub tooltip_speed: u8,
+    #[serde(default = "default_bar_size")]
+    pub bar_size: u8,
     #[serde(default)]
     pub cloud_provider: u8,
     #[serde(default)]
@@ -328,6 +330,28 @@ pub struct AppSnapshot {
     pub active_rule_count: Option<usize>,
     #[serde(default)]
     pub today_stats: Option<TodayStats>,
+    #[serde(default)]
+    pub can_undo_layout: bool,
+    #[serde(default)]
+    pub can_redo_layout: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionSourceFile {
+    pub name: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionSourceView {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub snippet: Option<String>,
+    #[serde(default)]
+    pub files: Vec<ExtensionSourceFile>,
 }
 
 fn default_click_feedback() -> u8 {
@@ -335,6 +359,9 @@ fn default_click_feedback() -> u8 {
 }
 fn default_tooltip_speed() -> u8 {
     3
+}
+fn default_bar_size() -> u8 {
+    1
 }
 fn default_hotkey() -> String {
     "Ctrl+Alt+Q".to_owned()
@@ -359,6 +386,7 @@ impl Default for AppSnapshot {
             appearance: 0,
             click_feedback: 1,
             tooltip_speed: 3,
+            bar_size: 1,
             cloud_provider: 0,
             offset: 0,
             offset_x: 0,
@@ -379,6 +407,8 @@ impl Default for AppSnapshot {
             subscriptions: Vec::new(),
             active_rule_count: Some(0),
             today_stats: Some(TodayStats::default()),
+            can_undo_layout: false,
+            can_redo_layout: false,
         }
     }
 }

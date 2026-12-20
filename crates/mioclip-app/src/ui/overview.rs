@@ -171,6 +171,7 @@ where
                             let actions = preview_actions_from(&snap);
                             let cf = snap.click_feedback;
                             let ts = snap.tooltip_speed;
+                            let bs = snap.bar_size;
                             if actions.is_empty() {
                                 return view()
                                     .items_center()
@@ -197,6 +198,7 @@ where
                                     actions,
                                     move || cf,
                                     move || ts,
+                                    move || bs,
                                     move |idx| on_act(idx),
                                 ))
                                 .into_element()

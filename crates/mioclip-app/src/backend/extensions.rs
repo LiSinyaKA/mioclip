@@ -854,3 +854,264 @@ pub fn tree_move(
     }
     Ok(())
 }
+
+/// Reads the manifest and text script files of an extension bundle for the source viewer.
+pub fn read_extension_source(
+    entry: &ExtensionEntry,
+) -> Result<crate::backend::ExtensionSourceView, String> {
+    let id = entry_id(entry);
+    let name = entry.name.clone();
+    if is_builtin(entry) || is_folder(entry) || is_separator(entry) {
+        return Err("内置项或虚拟项不支持查看源码".into());
+    }
+    let dir = &entry.path;
+    if !dir.exists() {
+        return Err("扩展目录不存在".into());
+    }
+    let mut files = Vec::new();
+    let mut yaml_content: Option<String> = None;
+    let mut candidates = Vec::new();
+    if dir.is_file() {
+        candidates.push(dir.clone());
+    } else if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_file() {
+                candidates.push(p);
+            }
+        }
+    }
+    candidates.sort_by(|a, b| {
+        let a_cfg = a
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.to_ascii_lowercase().starts_with("config."));
+        let b_cfg = b
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.to_ascii_lowercase().starts_with("config."));
+        b_cfg.cmp(&a_cfg).then_with(|| a.file_name().cmp(&b.file_name()))
+    });
+    const MAX_FILE_BYTES: u64 = 64 * 1024;
+    for path in candidates.into_iter().take(12) {
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let low = fname.to_ascii_lowercase();
+        let is_text = low.ends_with(".yaml")
+            || low.ends_with(".yml")
+            || low.ends_with(".json")
+            || low.ends_with(".js")
+            || low.ends_with(".ts")
+            || low.ends_with(".ps1")
+            || low.ends_with(".sh")
+            || low.ends_with(".py")
+            || low.ends_with(".md");
+        if !is_text {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if meta.len() > MAX_FILE_BYTES {
+            continue;
+        }
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            if low.starts_with("config.") && (low.ends_with(".yaml") || low.ends_with(".yml")) {
+                yaml_content = Some(content.clone());
+            }
+            files.push(crate::backend::ExtensionSourceFile {
+                name: fname.to_owned(),
+                content,
+            });
+        }
+    }
+    let snippet = yaml_content.map(|y| {
+        let trimmed = y.trim_start();
+        if trimmed.starts_with("# mioclip") || trimmed.starts_with("# popclip") {
+            trimmed.to_owned()
+        } else {
+            format!("# mioclip\n{trimmed}")
+        }
+    });
+    Ok(crate::backend::ExtensionSourceView {
+        id,
+        name,
+        snippet,
+        files,
+    })
+}
+
+/// Duplicates a non-builtin extension bundle on disk with a fresh identifier and copies its options.
+pub fn duplicate_extension_bundle(
+    entry: &ExtensionEntry,
+    entries: &[ExtensionEntry],
+    prefs: &mut Settings,
+    english: bool,
+) -> Result<String, String> {
+    if is_builtin(entry) || is_folder(entry) || is_separator(entry) {
+        return Err("内置扩展或虚拟项无法创建副本".into());
+    }
+    let src = &entry.path;
+    if !src.is_dir() {
+        return Err("仅支持复制目录格式扩展".into());
+    }
+    let parent = src.parent().ok_or("找不到扩展目录")?;
+    let stem = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|n| n.strip_suffix(".mioclipext").or_else(|| n.strip_suffix(".popclipext")))
+        .unwrap_or("extension");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1);
+    let mut seq = 0u32;
+    let dst = loop {
+        let suffix = if seq == 0 {
+            format!("copy-{stamp}")
+        } else {
+            format!("copy-{stamp}-{seq}")
+        };
+        let cand = parent.join(format!("{stem}-{suffix}.mioclipext"));
+        if !cand.exists() {
+            break cand;
+        }
+        seq += 1;
+    };
+    copy_dir_recursive(src, &dst).map_err(|e| e.to_string())?;
+
+    let old_id = entry_id(entry);
+    let new_id = format!("{old_id}.copy.{stamp}{}", if seq == 0 { String::new() } else { format!(".{seq}") });
+    let copy_label = if english { " (Copy)" } else { " (副本)" };
+
+    for cfg_name in ["Config.yaml", "Config.yml", "Config.json"] {
+        let cfg_path = dst.join(cfg_name);
+        if !cfg_path.is_file() {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&cfg_path).map_err(|e| e.to_string())?;
+        let updated = if cfg_name.ends_with(".json") {
+            let mut val: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("identifier".into(), json!(new_id));
+                match obj.get_mut("name") {
+                    Some(Value::String(s)) => s.push_str(copy_label),
+                    Some(Value::Object(m)) => {
+                        for (lang, v) in m.iter_mut() {
+                            if let Some(s) = v.as_str() {
+                                let lbl = if lang.to_ascii_lowercase().starts_with("zh") {
+                                    " (副本)"
+                                } else {
+                                    " (Copy)"
+                                };
+                                *v = json!(format!("{s}{lbl}"));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            serde_json::to_string_pretty(&val).map_err(|e| e.to_string())?
+        } else {
+            rewrite_yaml_id_and_name(&raw, &new_id, copy_label)
+        };
+        std::fs::write(&cfg_path, updated).map_err(|e| e.to_string())?;
+        break;
+    }
+
+    if let Some(opts) = prefs.extension_options.get(&old_id).cloned() {
+        prefs.extension_options.insert(new_id.clone(), opts);
+    }
+    if let Some(sec) = prefs.secret_extension_options.get(&old_id).cloned() {
+        prefs.secret_extension_options.insert(new_id.clone(), sec);
+    }
+    if let Some(loc) = prefs.local_extension_options.get(&old_id).cloned() {
+        prefs.local_extension_options.insert(new_id.clone(), loc);
+    }
+    if let Some(ic) = prefs.extension_icons.get(&old_id).cloned() {
+        prefs.extension_icons.insert(new_id.clone(), ic);
+    }
+
+    // Ensure order contains existing entries and place the copy right after the original.
+    for e in entries {
+        let eid = entry_id(e);
+        if !prefs.extension_order.contains(&eid) {
+            prefs.extension_order.push(eid);
+        }
+    }
+    if let Some(pos) = prefs.extension_order.iter().position(|id| id == &old_id) {
+        prefs.extension_order.insert(pos + 1, new_id.clone());
+    } else {
+        prefs.extension_order.push(new_id.clone());
+    }
+    Ok(new_id)
+}
+
+fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dst_path = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &dst_path)?;
+        } else if ty.is_file() {
+            std::fs::copy(entry.path(), dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn rewrite_yaml_id_and_name(raw: &str, new_id: &str, copy_suffix: &str) -> String {
+    let mut out = Vec::new();
+    let mut saw_id = false;
+    let mut in_name_map = false;
+    for line in raw.lines() {
+        let trimmed = line.trim_start();
+        let is_top_level = !line.is_empty() && !line.starts_with([' ', '\t']);
+        if is_top_level {
+            in_name_map = false;
+        }
+        if is_top_level && let Some(rest) = trimmed.strip_prefix("identifier:") {
+            let _ = rest;
+            out.push(format!("identifier: {new_id}"));
+            saw_id = true;
+            continue;
+        }
+        if is_top_level && let Some(rest) = trimmed.strip_prefix("name:") {
+            let val = rest.trim();
+            if val.is_empty() {
+                in_name_map = true;
+                out.push(line.to_owned());
+            } else {
+                let unquoted = val.trim_matches(['"', '\'']);
+                out.push(format!("name: \"{unquoted}{copy_suffix}\""));
+            }
+            continue;
+        }
+        if in_name_map && let Some((k, v)) = trimmed.split_once(':') {
+            let indent_len = line.len() - trimmed.len();
+            let indent = &line[..indent_len];
+            let sfx = if k.trim().to_ascii_lowercase().starts_with("zh") {
+                " (副本)"
+            } else {
+                " (Copy)"
+            };
+            let unquoted = v.trim().trim_matches(['"', '\'']);
+            if !unquoted.is_empty() {
+                out.push(format!("{indent}{k}: \"{unquoted}{sfx}\""));
+                continue;
+            }
+        }
+        out.push(line.to_owned());
+    }
+    if !saw_id {
+        out.insert(0, format!("identifier: {new_id}"));
+    }
+    let mut joined = out.join("\n");
+    if raw.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}

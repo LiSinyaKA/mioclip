@@ -146,10 +146,44 @@ pub enum ExecError {
     ScriptStatus { code: i32, detail: Option<String> },
     #[error("the script did not finish within its timeout")]
     ScriptTimeout,
+    #[error("the action was cancelled")]
+    Cancelled,
     #[error("JavaScript error: {0}")]
     JavaScript(String),
     #[error("{0}")]
     Io(String),
+}
+
+std::thread_local! {
+    static ACTIVE_CANCEL: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with a cooperative cancellation flag active on the current worker thread.
+pub fn with_cancel<R>(
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct Guard(Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ACTIVE_CANCEL.with(|slot| {
+                *slot.borrow_mut() = self.0.take();
+            });
+        }
+    }
+    let prev = ACTIVE_CANCEL.with(|slot| slot.replace(Some(flag)));
+    let _guard = Guard(prev);
+    f()
+}
+
+/// Returns whether the currently executing action on this thread has been cancelled.
+pub(crate) fn is_cancelled() -> bool {
+    ACTIVE_CANCEL.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+    })
 }
 
 /// Run an action: `before` step, the action itself, `after` step.

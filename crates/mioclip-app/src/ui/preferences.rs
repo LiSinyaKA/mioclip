@@ -296,246 +296,6 @@ where
                         .child(swatches)
                 }),
         ))
-        // 2. Standalone section heading: `触发与位置`
-        .child(
-            text(|| t_owned("触发与位置"))
-                .text_size(px(15.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(move || theme().foreground),
-        )
-        // 3. Triggers panel (`选中文字后显示工具条` + `长按输入区`)
-        .child(
-            style_card_surface(view())
-                .child(setting_row(
-                    move || t_owned("选中文字后显示工具条"),
-                    move || {
-                        SharedString::from(tr(
-                            "在选区旁显示适用的扩展动作。",
-                            "Show matching actions next to selected text.",
-                        ))
-                    },
-                    move || gs_auto().auto,
-                    move |next| ch_auto("auto", "", next),
-                ))
-                .child(view().mx_4().h(px(1.0)).bg(move || theme().border))
-                .child(setting_row(
-                    move || t_owned("长按输入区"),
-                    move || {
-                        SharedString::from(format!(
-                            "{} {} {}",
-                            t_owned("按住鼠标"),
-                            gs_hold_det().delay,
-                            t_owned("毫秒后显示粘贴动作。")
-                        ))
-                    },
-                    move || gs_hold().hold,
-                    move |next| ch_hold("hold", "", next),
-                )),
-        )
-        // 4. Clipboard fallback panel
-        .child(style_card_surface(view()).child(setting_row(
-            move || t_owned("剪贴板取词回退"),
-            move || t_owned("当 UI 自动化读取失败时，临时借用剪贴板取词。"),
-            move || gs_fb().fallback,
-            move |next| ch_fb("fallback", "", next),
-        )))
-        // 5. Long-press duration, Toolbar offset, Click feedback panel
-        .child(
-            style_card_surface(view())
-                .px_4()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .py_3()
-                        .child(
-                            text(|| t_owned("长按时长"))
-                                .text_size(px(13.0))
-                                .text_color(move || theme().foreground),
-                        )
-                        .child(dynamic(move || {
-                            let _ = crate::i18n::language();
-                            let gs_d_items = gs_delay_items.clone();
-                            let gs_d = gs_delay.clone();
-                            let ch_d = ch_delay.clone();
-                            untracked(move || {
-                                let cur = gs_d_items().delay;
-                                let mut opts = vec![400_u32, 500, 600, 800, 1000];
-                                if !opts.contains(&cur) {
-                                    opts.push(cur);
-                                    opts.sort_unstable();
-                                }
-                                let items: Vec<SelectItem> = opts
-                                    .into_iter()
-                                    .map(|ms| SelectItem::new(ms.to_string(), format!("{ms} ms")))
-                                    .collect();
-                                apple_select(
-                                    items,
-                                    move || SharedString::from(gs_d().delay.to_string()),
-                                    move || t_owned("长按时长"),
-                                    false,
-                                    Some(120.0),
-                                    move |next| ch_d("delay", next, true),
-                                )
-                            })
-                        })),
-                )
-                .child(pref_divider())
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .py_3()
-                        .child(
-                            text(|| t_owned("垂直偏移"))
-                                .flex_1()
-                                .text_size(px(13.0))
-                                .text_color(move || theme().foreground),
-                        )
-                        .child(apple_number_input(
-                            t_owned("垂直偏移"),
-                            "0",
-                            true,
-                            Some(-200.0),
-                            Some(200.0),
-                            Some(1.0),
-                            Some("px".into()),
-                            move || gs_off_y().offset.to_string(),
-                            move |next| {
-                                if let Ok(v) = next.trim().parse::<f64>()
-                                    && v.is_finite()
-                                {
-                                    let clamped = (v.round() as i32).clamp(-200, 200);
-                                    ch_off_y_val("offset", &clamped.to_string(), true);
-                                }
-                            },
-                            Some("bar-offset-y".into()),
-                        ))
-                        .child(choice(
-                            None,
-                            move || t_owned("重置"),
-                            false,
-                            false,
-                            move || {
-                                ch_off_y_rst("offset", "0", true);
-                            },
-                        )),
-                )
-                .child(pref_divider())
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .py_3()
-                        .child(
-                            text(|| t_owned("水平偏移"))
-                                .flex_1()
-                                .text_size(px(13.0))
-                                .text_color(move || theme().foreground),
-                        )
-                        .child(apple_number_input(
-                            t_owned("水平偏移"),
-                            "0",
-                            true,
-                            Some(-200.0),
-                            Some(200.0),
-                            Some(1.0),
-                            Some("px".into()),
-                            move || gs_off_x().offset_x.to_string(),
-                            move |next| {
-                                if let Ok(v) = next.trim().parse::<f64>()
-                                    && v.is_finite()
-                                {
-                                    let clamped = (v.round() as i32).clamp(-200, 200);
-                                    ch_off_x_val("offsetX", &clamped.to_string(), true);
-                                }
-                            },
-                            Some("bar-offset-x".into()),
-                        ))
-                        .child(choice(
-                            None,
-                            move || t_owned("重置"),
-                            false,
-                            false,
-                            move || {
-                                ch_off_x_rst("offsetX", "0", true);
-                            },
-                        )),
-                )
-                .child(pref_divider())
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .py_3()
-                        .child(
-                            text(|| t_owned("点击反馈"))
-                                .text_size(px(13.0))
-                                .text_color(move || theme().foreground),
-                        )
-                        .child(dynamic({
-                            let gs_cfb = gs_cfb.clone();
-                            let ch_cfb = ch_cfb.clone();
-                            move || {
-                                let _ = crate::i18n::language();
-                                let gs_c = gs_cfb.clone();
-                                let ch_c = ch_cfb.clone();
-                                untracked(move || {
-                                    apple_select(
-                                        vec![
-                                            SelectItem::new("1", t_owned("确认胶囊")),
-                                            SelectItem::new("0", t_owned("关闭")),
-                                        ],
-                                        move || {
-                                            SharedString::from(gs_c().click_feedback.to_string())
-                                        },
-                                        move || t_owned("点击反馈"),
-                                        false,
-                                        Some(140.0),
-                                        move |next| ch_c("clickFeedback", next, true),
-                                    )
-                                })
-                            }
-                        })),
-                )
-                .child(pref_divider())
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .py_3()
-                        .child(
-                            text(|| t_owned("按钮提示速度"))
-                                .text_size(px(13.0))
-                                .text_color(move || theme().foreground),
-                        )
-                        .child(dynamic(move || {
-                            let _ = crate::i18n::language();
-                            let gs_t = gs_cfb.clone();
-                            let ch_t = ch_cfb.clone();
-                            untracked(move || {
-                                apple_select(
-                                    vec![
-                                        SelectItem::new("1", t_owned("快速")),
-                                        SelectItem::new("2", t_owned("普通")),
-                                        SelectItem::new("3", t_owned("慢速")),
-                                        SelectItem::new("0", t_owned("关闭")),
-                                    ],
-                                    move || SharedString::from(gs_t().tooltip_speed.to_string()),
-                                    move || t_owned("按钮提示速度"),
-                                    false,
-                                    Some(140.0),
-                                    move |next| ch_t("tooltipSpeed", next, true),
-                                )
-                            })
-                        })),
-                ),
-        )
         // 6. System & Shortcuts card
         .child({
             let gs_hk_sw = gs_hk.clone();
@@ -744,6 +504,278 @@ where
             )
         });
 
+    let trigger_section = view()
+        .gap(px(12.0))
+        // 1. Triggers panel (`选中文字后显示工具条` + `长按输入区`)
+        .child(
+            style_card_surface(view())
+                .child(setting_row(
+                    move || t_owned("选中文字后显示工具条"),
+                    move || {
+                        SharedString::from(tr(
+                            "在选区旁显示适用的扩展动作。",
+                            "Show matching actions next to selected text.",
+                        ))
+                    },
+                    move || gs_auto().auto,
+                    move |next| ch_auto("auto", "", next),
+                ))
+                .child(view().mx_4().h(px(1.0)).bg(move || theme().border))
+                .child(setting_row(
+                    move || t_owned("长按输入区"),
+                    move || {
+                        SharedString::from(format!(
+                            "{} {} {}",
+                            t_owned("按住鼠标"),
+                            gs_hold_det().delay,
+                            t_owned("毫秒后显示粘贴动作。")
+                        ))
+                    },
+                    move || gs_hold().hold,
+                    move |next| ch_hold("hold", "", next),
+                )),
+        )
+        // 2. Clipboard fallback panel
+        .child(style_card_surface(view()).child(setting_row(
+            move || t_owned("剪贴板取词回退"),
+            move || t_owned("当 UI 自动化读取失败时，临时借用剪贴板取词。"),
+            move || gs_fb().fallback,
+            move |next| ch_fb("fallback", "", next),
+        )))
+        // 3. Long-press duration, Toolbar offset, Size, Click feedback, Tooltip speed panel
+        .child(
+            style_card_surface(view())
+                .px_4()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .py_3()
+                        .child(
+                            text(|| t_owned("长按时长"))
+                                .text_size(px(13.0))
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(dynamic(move || {
+                            let _ = crate::i18n::language();
+                            let gs_d_items = gs_delay_items.clone();
+                            let gs_d = gs_delay.clone();
+                            let ch_d = ch_delay.clone();
+                            untracked(move || {
+                                let cur = gs_d_items().delay;
+                                let mut opts = vec![400_u32, 500, 600, 800, 1000];
+                                if !opts.contains(&cur) {
+                                    opts.push(cur);
+                                    opts.sort_unstable();
+                                }
+                                let items: Vec<SelectItem> = opts
+                                    .into_iter()
+                                    .map(|ms| SelectItem::new(ms.to_string(), format!("{ms} ms")))
+                                    .collect();
+                                apple_select(
+                                    items,
+                                    move || SharedString::from(gs_d().delay.to_string()),
+                                    move || t_owned("长按时长"),
+                                    false,
+                                    Some(120.0),
+                                    move |next| ch_d("delay", next, true),
+                                )
+                            })
+                        })),
+                )
+                .child(pref_divider())
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .py_3()
+                        .child(
+                            text(|| t_owned("垂直偏移"))
+                                .flex_1()
+                                .text_size(px(13.0))
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(apple_number_input(
+                            t_owned("垂直偏移"),
+                            "0",
+                            true,
+                            Some(-200.0),
+                            Some(200.0),
+                            Some(1.0),
+                            Some("px".into()),
+                            move || gs_off_y().offset.to_string(),
+                            move |next| {
+                                if let Ok(v) = next.trim().parse::<f64>()
+                                    && v.is_finite()
+                                {
+                                    let clamped = (v.round() as i32).clamp(-200, 200);
+                                    ch_off_y_val("offset", &clamped.to_string(), true);
+                                }
+                            },
+                            Some("bar-offset-y".into()),
+                        ))
+                        .child(choice(
+                            None,
+                            move || t_owned("重置"),
+                            false,
+                            false,
+                            move || {
+                                ch_off_y_rst("offset", "0", true);
+                            },
+                        )),
+                )
+                .child(pref_divider())
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .py_3()
+                        .child(
+                            text(|| t_owned("水平偏移"))
+                                .flex_1()
+                                .text_size(px(13.0))
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(apple_number_input(
+                            t_owned("水平偏移"),
+                            "0",
+                            true,
+                            Some(-200.0),
+                            Some(200.0),
+                            Some(1.0),
+                            Some("px".into()),
+                            move || gs_off_x().offset_x.to_string(),
+                            move |next| {
+                                if let Ok(v) = next.trim().parse::<f64>()
+                                    && v.is_finite()
+                                {
+                                    let clamped = (v.round() as i32).clamp(-200, 200);
+                                    ch_off_x_val("offsetX", &clamped.to_string(), true);
+                                }
+                            },
+                            Some("bar-offset-x".into()),
+                        ))
+                        .child(choice(
+                            None,
+                            move || t_owned("重置"),
+                            false,
+                            false,
+                            move || {
+                                ch_off_x_rst("offsetX", "0", true);
+                            },
+                        )),
+                )
+                .child(pref_divider())
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .py_3()
+                        .child(
+                            text(|| t_owned("工具条大小"))
+                                .text_size(px(13.0))
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(dynamic({
+                            let gs_sz = gs_cfb.clone();
+                            let ch_sz = ch_cfb.clone();
+                            move || {
+                                let _ = crate::i18n::language();
+                                let gs_s = gs_sz.clone();
+                                let ch_s = ch_sz.clone();
+                                untracked(move || {
+                                    apple_select(
+                                        vec![
+                                            SelectItem::new("0", t_owned("紧凑")),
+                                            SelectItem::new("1", t_owned("标准")),
+                                            SelectItem::new("2", t_owned("舒适")),
+                                        ],
+                                        move || SharedString::from(gs_s().bar_size.to_string()),
+                                        move || t_owned("工具条大小"),
+                                        false,
+                                        Some(140.0),
+                                        move |next| ch_s("barSize", next, true),
+                                    )
+                                })
+                            }
+                        })),
+                )
+                .child(pref_divider())
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .py_3()
+                        .child(
+                            text(|| t_owned("点击反馈"))
+                                .text_size(px(13.0))
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(dynamic({
+                            let gs_cfb = gs_cfb.clone();
+                            let ch_cfb = ch_cfb.clone();
+                            move || {
+                                let _ = crate::i18n::language();
+                                let gs_c = gs_cfb.clone();
+                                let ch_c = ch_cfb.clone();
+                                untracked(move || {
+                                    apple_select(
+                                        vec![
+                                            SelectItem::new("1", t_owned("确认胶囊")),
+                                            SelectItem::new("0", t_owned("关闭")),
+                                        ],
+                                        move || {
+                                            SharedString::from(gs_c().click_feedback.to_string())
+                                        },
+                                        move || t_owned("点击反馈"),
+                                        false,
+                                        Some(140.0),
+                                        move |next| ch_c("clickFeedback", next, true),
+                                    )
+                                })
+                            }
+                        })),
+                )
+                .child(pref_divider())
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .py_3()
+                        .child(
+                            text(|| t_owned("按钮提示速度"))
+                                .text_size(px(13.0))
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(dynamic(move || {
+                            let _ = crate::i18n::language();
+                            let gs_t = gs_cfb.clone();
+                            let ch_t = ch_cfb.clone();
+                            untracked(move || {
+                                apple_select(
+                                    vec![
+                                        SelectItem::new("1", t_owned("快速")),
+                                        SelectItem::new("2", t_owned("普通")),
+                                        SelectItem::new("3", t_owned("慢速")),
+                                        SelectItem::new("0", t_owned("关闭")),
+                                    ],
+                                    move || SharedString::from(gs_t().tooltip_speed.to_string()),
+                                    move || t_owned("按钮提示速度"),
+                                    false,
+                                    Some(140.0),
+                                    move |next| ch_t("tooltipSpeed", next, true),
+                                )
+                            })
+                        })),
+                ),
+        );
+
     view()
         .gap(px(12.0))
         .child(
@@ -757,9 +789,10 @@ where
                     untracked(move || {
                         apple_segmented(
                             false,
-                            Some(348.0),
+                            Some(460.0),
                             vec![
                                 SegmentedOption::new("general", t_owned("常规")),
+                                SegmentedOption::new("trigger", t_owned("触发与位置")),
                                 SegmentedOption::new("backup", t_owned("备份与同步")),
                                 SegmentedOption::new("about", t_owned("关于")).with_dot(
                                     "about-tab-update-dot",
@@ -779,6 +812,10 @@ where
         .child(when(
             move || active_tab.get() == "general",
             move || general_section.clone(),
+        ))
+        .child(when(
+            move || active_tab.get() == "trigger",
+            move || trigger_section.clone(),
         ))
         .child(when(
             move || active_tab.get() == "backup",

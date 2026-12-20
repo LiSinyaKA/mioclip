@@ -212,6 +212,7 @@ pub fn SelectionBarOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> im
                     ctrl_inner,
                     || 1,
                     || 2,
+                    || 1,
                     move |_| {
                         ctrl_click.play_exit(ExitRequest {
                             delay_ms: Some(600),
@@ -223,6 +224,7 @@ pub fn SelectionBarOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> im
                             }),
                         });
                     },
+                    || {},
                     |_| {},
                     |_| {},
                     || {},
@@ -391,7 +393,9 @@ pub fn PopClipParityOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> i
             ctrl,
             || 0,
             || 2,
+            || 1,
             move |id| last_action.set(Some(id)),
+            || {},
             move |txt| last_copied.set(txt),
             move |txt| last_pasted.set(txt),
             move || result.set(None),

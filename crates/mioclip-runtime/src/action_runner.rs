@@ -264,6 +264,9 @@ where
             on_feedback(ActionFeedback::Reappear);
         }
         Ok(effect) => tracing::info!(action = %action.title, ?effect, "action returned effect"),
+        Err(mioclip_exec::ExecError::Cancelled) => {
+            tracing::info!(action = %action.title, "action cancelled by user");
+        }
         Err(e) => {
             tracing::error!(action = %action.title, error = %e, "action execution failed");
             on_feedback(ActionFeedback::Error {
@@ -350,6 +353,9 @@ pub fn run_module_action_with_callbacks<E>(
             on_feedback(ActionFeedback::Reappear);
         }
         Ok(_) => {}
+        Err(mioclip_exec::ExecError::Cancelled) => {
+            tracing::info!(title = %target.title, "module action cancelled by user");
+        }
         Err(e) => {
             tracing::error!(title = %target.title, error = %e, "module action failed");
             on_feedback(ActionFeedback::Error {

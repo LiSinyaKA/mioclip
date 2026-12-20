@@ -47,10 +47,20 @@ pub trait AppBackend: Send + Sync + 'static {
     fn trigger(&self) -> bool;
     fn poll(&self) -> String;
     fn dismiss(&self);
+    /// Abort the currently running async action, if any.
+    fn cancel_running(&self) {}
     /// Current mouse cursor position in the active toolbar's logical DIP space.
     /// Returns `None` in headless tests or unsupported platforms.
     fn cursor_pos_dip(&self) -> Option<(f32, f32)> {
         None
+    }
+    /// Read manifest and text script files for an extension bundle.
+    fn extension_source(&self, _id: &str) -> Result<ExtensionSourceView, String> {
+        Err("不支持查看源码".into())
+    }
+    /// Duplicate a non-builtin extension bundle with a new identifier.
+    fn duplicate_extension(&self, _id: &str) -> Result<String, String> {
+        Err("不支持复制扩展".into())
     }
     fn copy_text(&self, text: &str) -> bool {
         let _ = text;
@@ -225,6 +235,29 @@ pub(crate) enum PreparedAction {
     InstallSnippet,
 }
 
+#[derive(Clone)]
+pub(crate) struct LayoutSnapshot {
+    order: Vec<String>,
+    folders: Vec<settings::ExtensionFolder>,
+    disabled: Vec<String>,
+}
+
+impl LayoutSnapshot {
+    fn from_prefs(prefs: &Settings) -> Self {
+        Self {
+            order: prefs.extension_order.clone(),
+            folders: prefs.extension_folders.clone(),
+            disabled: prefs.disabled_extensions.clone(),
+        }
+    }
+
+    fn apply_to(&self, prefs: &mut Settings) {
+        prefs.extension_order = self.order.clone();
+        prefs.extension_folders = self.folders.clone();
+        prefs.disabled_extensions = self.disabled.clone();
+    }
+}
+
 pub(crate) struct Model {
     pub(crate) prefs: Settings,
     pub(crate) subs: SubscriptionManager,
@@ -240,6 +273,9 @@ pub(crate) struct Model {
     pub(crate) source: isize,
     pub(crate) last_anchor: Option<PopupAnchor>,
     pub(crate) last_scale: f64,
+    pub(crate) active_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub(crate) undo_stack: Vec<LayoutSnapshot>,
+    pub(crate) redo_stack: Vec<LayoutSnapshot>,
     pub(crate) event: String,
     pub(crate) revision: u32,
     pub(crate) started: bool,
@@ -369,6 +405,9 @@ pub(crate) static MODEL: LazyLock<Mutex<Model>> = LazyLock::new(|| {
         source: 0,
         last_anchor: None,
         last_scale: 1.0,
+        active_cancel: None,
+        undo_stack: Vec::new(),
+        redo_stack: Vec::new(),
         event: String::new(),
         revision: 0,
         started,
@@ -430,6 +469,7 @@ impl Model {
         self.button_roots.clear();
         self.current_labels.clear();
         self.source = 0;
+        self.active_cancel = None;
         self.shared.set_bar_hwnd(0);
         mioclip_core::hook::MouseHook::set_bar_active(false);
         if was_active {
@@ -472,6 +512,7 @@ impl Model {
             "appearance": self.prefs.theme,
             "clickFeedback": self.prefs.click_feedback.as_u8(),
             "tooltipSpeed": self.prefs.tooltip_speed.as_u8(),
+            "barSize": self.prefs.bar_size.as_u8(),
             "cloudProvider": self.prefs.cloud_provider.as_u8(),
             "offset": self.prefs.bar_offset,
             "offsetX": self.prefs.bar_offset_x,
@@ -492,14 +533,44 @@ impl Model {
             "subscriptions": subscriptions,
             "activeRuleCount": self.compiled_rules.active_rule_count(),
             "todayStats": today_stats,
+            "canUndoLayout": !self.undo_stack.is_empty(),
+            "canRedoLayout": !self.redo_stack.is_empty(),
         })
     }
 
     pub(crate) fn change(&mut self, key: &str, value: &str, enabled: bool) -> Result<(), String> {
         let mut next = self.prefs.clone();
         let value = value.trim();
+        let is_layout_mutation = matches!(
+            key,
+            "separator"
+                | "reorder"
+                | "folderCreate"
+                | "folderRename"
+                | "folderDelete"
+                | "folderItems"
+                | "treeMove"
+                | "extension"
+        );
+        let before_layout = is_layout_mutation.then(|| LayoutSnapshot::from_prefs(&self.prefs));
         match key {
             "refresh" => {}
+            "undoLayout" => {
+                if let Some(prev) = self.undo_stack.pop() {
+                    self.redo_stack.push(LayoutSnapshot::from_prefs(&self.prefs));
+                    prev.apply_to(&mut next);
+                } else {
+                    return Ok(());
+                }
+            }
+            "redoLayout" => {
+                if let Some(fwd) = self.redo_stack.pop() {
+                    self.undo_stack.push(LayoutSnapshot::from_prefs(&self.prefs));
+                    fwd.apply_to(&mut next);
+                } else {
+                    return Ok(());
+                }
+            }
             "silentStart" => {
                 next.extra.insert("silent start".into(), json!(enabled));
             }
@@ -601,6 +672,14 @@ impl Model {
                     .ok_or("Invalid preference")?;
                 next.tooltip_speed = speed;
             }
+            "barSize" => {
+                let size = value
+                    .parse::<u8>()
+                    .ok()
+                    .and_then(mioclip_runtime::settings::BarSize::from_u8)
+                    .ok_or("Invalid preference")?;
+                next.bar_size = size;
+            }
             "cloudProvider" => {
                 let mode = mioclip_runtime::settings::CloudProvider::parse_str(value)
                     .ok_or("Invalid cloud provider")?;
@@ -689,6 +768,13 @@ impl Model {
         }
         next.save(&settings::config_path().ok_or("找不到配置目录")?)
             .map_err(|e| e.to_string())?;
+        if let Some(prev) = before_layout {
+            self.undo_stack.push(prev);
+            if self.undo_stack.len() > 30 {
+                self.undo_stack.remove(0);
+            }
+            self.redo_stack.clear();
+        }
         self.dismiss();
         self.shared
             .auto_trigger
@@ -1034,8 +1120,12 @@ fn deliver_feedback(
     anchor: Option<PopupAnchor>,
     _prev_view: Option<BarFrame>,
     _parent_index: usize,
+    cancel: &std::sync::atomic::AtomicBool,
     feedback: action_runner::ActionFeedback,
 ) {
+    if cancel.load(Ordering::Acquire) {
+        return;
+    }
     let Some((x, y, place, source_hwnd, work_area)) = anchor else {
         return;
     };
@@ -1589,14 +1679,15 @@ fn deliver(event: Message) {
         .anchor_with(m.prefs.bar_offset, scale)
         .unwrap_or_else(|| mioclip_core::Anchor::at(s.mouse_end, Place::Below));
     let work_area = monitor_work_area((anchor.x, anchor.avoid_bottom), scale);
-    let above_y = anchor.avoid_top as f64 / scale - 38.0;
+    let bar_h = f64::from(m.prefs.bar_size.height_px());
+    let above_y = anchor.avoid_top as f64 / scale - bar_h;
     let below_y = anchor.avoid_bottom as f64 / scale;
     let fits_above = match work_area {
         Some([_, wt, _, _]) => above_y >= f64::from(wt) + 4.0,
         None => above_y >= 4.0,
     };
     let fits_below = match work_area {
-        Some([_, _, _, wb]) => below_y + 38.0 <= f64::from(wb) - 4.0,
+        Some([_, _, _, wb]) => below_y + bar_h <= f64::from(wb) - 4.0,
         None => true,
     };
     let placed_above = match anchor.place {
@@ -1615,7 +1706,7 @@ fn deliver(event: Message) {
     };
     if let Some([_, wt, _, wb]) = work_area {
         let min_y = f64::from(wt) + 4.0;
-        let max_y = (f64::from(wb) - 42.0).max(min_y);
+        let max_y = (f64::from(wb) - (bar_h + 4.0)).max(min_y);
         y = y.clamp(min_y, max_y);
     }
     let trigger = if hotkey {
@@ -1788,6 +1879,14 @@ impl AppBackend for LiveBackend {
         MODEL.lock().unwrap().dismiss();
     }
 
+    fn cancel_running(&self) {
+        let mut m = MODEL.lock().unwrap();
+        if let Some(flag) = m.active_cancel.take() {
+            flag.store(true, Ordering::Release);
+        }
+        m.dismiss();
+    }
+
     fn cursor_pos_dip(&self) -> Option<(f32, f32)> {
         #[cfg(windows)]
         {
@@ -1859,8 +1958,14 @@ impl AppBackend for LiveBackend {
     }
 
     fn run(&self, revision: u32, index: u32) -> String {
-        let Some(prepared) = MODEL.lock().unwrap().prepare_action(revision, index) else {
-            return "ignored".into();
+        let (prepared, cancel) = {
+            let mut m = MODEL.lock().unwrap();
+            let Some(prep) = m.prepare_action(revision, index) else {
+                return "ignored".into();
+            };
+            let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            m.active_cancel = Some(Arc::clone(&flag));
+            (prep, flag)
         };
         match prepared {
             PreparedAction::RunJob {
@@ -1874,12 +1979,15 @@ impl AppBackend for LiveBackend {
             } => {
                 std::thread::spawn(move || {
                     let pv = Some(prev_view);
-                    action_runner::run_job_with_callbacks(
-                        job,
-                        modifiers,
-                        |_| {},
-                        move |fb| deliver_feedback(anchor, pv, parent_index, fb),
-                    );
+                    let c_fb = Arc::clone(&cancel);
+                    mioclip_exec::with_cancel(Arc::clone(&cancel), || {
+                        action_runner::run_job_with_callbacks(
+                            job,
+                            modifiers,
+                            |_| {},
+                            move |fb| deliver_feedback(anchor, pv, parent_index, &c_fb, fb),
+                        );
+                    });
                 });
                 if stay { "stay".into() } else { "done".into() }
             }
@@ -1901,18 +2009,21 @@ impl AppBackend for LiveBackend {
             } => {
                 std::thread::spawn(move || {
                     let pv = Some(prev_view);
-                    action_runner::run_module_action_with_callbacks(
-                        &target,
-                        &full_text,
-                        &matched,
-                        html.as_deref(),
-                        can_paste,
-                        can_cut,
-                        &process,
-                        policy,
-                        modifiers,
-                        move |fb| deliver_feedback(anchor, pv, parent_index, fb),
-                    );
+                    let c_fb = Arc::clone(&cancel);
+                    mioclip_exec::with_cancel(Arc::clone(&cancel), || {
+                        action_runner::run_module_action_with_callbacks(
+                            &target,
+                            &full_text,
+                            &matched,
+                            html.as_deref(),
+                            can_paste,
+                            can_cut,
+                            &process,
+                            policy,
+                            modifiers,
+                            move |fb| deliver_feedback(anchor, pv, parent_index, &c_fb, fb),
+                        );
+                    });
                 });
                 if stay { "stay".into() } else { "done".into() }
             }
@@ -1920,9 +2031,16 @@ impl AppBackend for LiveBackend {
     }
 
     fn run_async(&self, revision: u32, index: u32) -> LocalBoxFuture<'static, String> {
-        let prepared = MODEL.lock().unwrap().prepare_action(revision, index);
+        let prepared = {
+            let mut m = MODEL.lock().unwrap();
+            m.prepare_action(revision, index).map(|prep| {
+                let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                m.active_cancel = Some(Arc::clone(&flag));
+                (prep, flag)
+            })
+        };
         Box::pin(async move {
-            let Some(prepared) = prepared else {
+            let Some((prepared, cancel)) = prepared else {
                 return "ignored".into();
             };
             match prepared {
@@ -1944,18 +2062,21 @@ impl AppBackend for LiveBackend {
                 } => {
                     std::thread::spawn(move || {
                         let pv = Some(prev_view);
-                        action_runner::run_module_action_with_callbacks(
-                            &target,
-                            &full_text,
-                            &matched,
-                            html.as_deref(),
-                            can_paste,
-                            can_cut,
-                            &process,
-                            policy,
-                            modifiers,
-                            move |fb| deliver_feedback(anchor, pv, parent_index, fb),
-                        );
+                        let c_fb = Arc::clone(&cancel);
+                        mioclip_exec::with_cancel(Arc::clone(&cancel), || {
+                            action_runner::run_module_action_with_callbacks(
+                                &target,
+                                &full_text,
+                                &matched,
+                                html.as_deref(),
+                                can_paste,
+                                can_cut,
+                                &process,
+                                policy,
+                                modifiers,
+                                move |fb| deliver_feedback(anchor, pv, parent_index, &c_fb, fb),
+                            );
+                        });
                     });
                     if stay { "stay".into() } else { "done".into() }
                 }
@@ -1971,33 +2092,39 @@ impl AppBackend for LiveBackend {
                     if !needs_deferred_wait {
                         std::thread::spawn(move || {
                             let pv = Some(prev_view);
-                            action_runner::run_job_with_callbacks(
-                                job,
-                                modifiers,
-                                |_| {},
-                                move |fb| deliver_feedback(anchor, pv, parent_index, fb),
-                            );
+                            let c_fb = Arc::clone(&cancel);
+                            mioclip_exec::with_cancel(Arc::clone(&cancel), || {
+                                action_runner::run_job_with_callbacks(
+                                    job,
+                                    modifiers,
+                                    |_| {},
+                                    move |fb| deliver_feedback(anchor, pv, parent_index, &c_fb, fb),
+                                );
+                            });
                         });
                         return if stay { "stay".into() } else { "done".into() };
                     }
                     let (tx, rx) = async_channel::bounded::<&'static str>(1);
                     std::thread::spawn(move || {
                         let pv = Some(prev_view);
-                        action_runner::run_job_with_callbacks(
-                            job,
-                            modifiers,
-                            move |ok| {
-                                let code = if !ok {
-                                    "empty"
-                                } else if stay {
-                                    "stay"
-                                } else {
-                                    "done"
-                                };
-                                let _ = tx.send_blocking(code);
-                            },
-                            move |fb| deliver_feedback(anchor, pv, parent_index, fb),
-                        );
+                        let c_fb = Arc::clone(&cancel);
+                        mioclip_exec::with_cancel(Arc::clone(&cancel), || {
+                            action_runner::run_job_with_callbacks(
+                                job,
+                                modifiers,
+                                move |ok| {
+                                    let code = if !ok {
+                                        "empty"
+                                    } else if stay {
+                                        "stay"
+                                    } else {
+                                        "done"
+                                    };
+                                    let _ = tx.send_blocking(code);
+                                },
+                                move |fb| deliver_feedback(anchor, pv, parent_index, &c_fb, fb),
+                            );
+                        });
                     });
                     rx.recv().await.unwrap_or("empty").to_owned()
                 }
@@ -2321,6 +2448,41 @@ impl AppBackend for LiveBackend {
 
     fn open_data_dir(&self) -> Result<(), String> {
         backup::open_data_dir()
+    }
+
+    fn extension_source(&self, id: &str) -> Result<ExtensionSourceView, String> {
+        let m = MODEL.lock().unwrap();
+        let entry = m
+            .entries
+            .iter()
+            .find(|e| entry_id(e) == id)
+            .ok_or_else(|| "找不到该扩展".to_owned())?;
+        extensions::read_extension_source(entry)
+    }
+
+    fn duplicate_extension(&self, id: &str) -> Result<String, String> {
+        let mut m = MODEL.lock().unwrap();
+        let entry = m
+            .entries
+            .iter()
+            .find(|e| entry_id(e) == id)
+            .cloned()
+            .ok_or_else(|| "找不到该扩展".to_owned())?;
+        let mut next = m.prefs.clone();
+        let en = m.is_english();
+        let new_id = extensions::duplicate_extension_bundle(&entry, &m.entries, &mut next, en)?;
+        if let Some(path) = settings::config_path() {
+            next.save(&path).map_err(|e| e.to_string())?;
+        }
+        let prev = LayoutSnapshot::from_prefs(&m.prefs);
+        m.undo_stack.push(prev);
+        if m.undo_stack.len() > 30 {
+            m.undo_stack.remove(0);
+        }
+        m.redo_stack.clear();
+        m.prefs = next;
+        m.reload_after_restore();
+        Ok(new_id)
     }
 }
 

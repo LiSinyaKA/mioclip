@@ -89,6 +89,7 @@ fn sample_snapshot() -> AppSnapshot {
         appearance: 1,
         click_feedback: 1,
         tooltip_speed: 2,
+        bar_size: 1,
         cloud_provider: 0,
         offset: 8,
         offset_x: 0,
@@ -369,6 +370,8 @@ fn sample_snapshot() -> AppSnapshot {
             runs: 9,
             extensions: HashMap::from([("cloud.translate".into(), 6), ("builtin.copy".into(), 3)]),
         }),
+        can_undo_layout: false,
+        can_redo_layout: false,
     }
 }
 
@@ -387,6 +390,7 @@ impl AppBackend for MockBackend {
             "silentStart" => st.snapshot.silent_start = enabled,
             "clickFeedback" => st.snapshot.click_feedback = value.parse().unwrap_or(1),
             "tooltipSpeed" => st.snapshot.tooltip_speed = value.parse().unwrap_or(3),
+            "barSize" => st.snapshot.bar_size = value.parse().unwrap_or(1),
             "cloudProvider" => st.snapshot.cloud_provider = value.parse().unwrap_or(0),
             "language" => st.snapshot.language = value.parse().unwrap_or(0),
             "appearance" => st.snapshot.appearance = value.parse().unwrap_or(0),
@@ -1546,36 +1550,16 @@ fn preferences_and_about_updater_full_flow() -> Result<(), String> {
     );
 
     app.wait_for("外观与语言")?;
-    app.press("label:点击反馈")?;
-    app.wait_for("关闭")?;
-    app.press("关闭")?;
-    app.press("label:按钮提示速度")?;
-    app.wait_for("慢速")?;
-    app.press("慢速")?;
     app.press("id:accent-purple")?;
-    app.press("id:bar-offset-y-inc")?;
-    app.press("id:bar-offset-x-inc")?;
     app.wait(Duration::from_millis(20))?;
-    {
-        let st = state.lock().unwrap();
-        assert!(
-            st.changes
-                .iter()
-                .any(|(k, v, _)| k == "clickFeedback" && v == "0")
-        );
-        assert!(
-            st.changes
-                .iter()
-                .any(|(k, v, _)| k == "tooltipSpeed" && v == "3")
-        );
-        assert!(
-            st.changes
-                .iter()
-                .any(|(k, v, _)| k == "accent" && v == "purple")
-        );
-        assert!(st.changes.iter().any(|(k, v, _)| k == "offset" && v == "9"));
-        assert!(st.changes.iter().any(|(k, v, _)| k == "offsetX" && v == "1"));
-    }
+    assert!(
+        state
+            .lock()
+            .unwrap()
+            .changes
+            .iter()
+            .any(|(k, v, _)| k == "accent" && v == "purple")
+    );
 
     // Shortcut recorder dialog flow (open -> clear -> confirm empty)
     app.press("id:hotkey-recorder-trigger")?;
@@ -1593,6 +1577,42 @@ fn preferences_and_about_updater_full_flow() -> Result<(), String> {
             .iter()
             .any(|(k, v, en)| k == "shortcut" && v.is_empty() && !*en)
     );
+
+    // Switch to the standalone 2nd tab: 触发与位置
+    app.press("触发与位置")?;
+    app.wait_for("长按时长")?;
+    app.press("label:工具条大小")?;
+    app.wait_for("舒适")?;
+    app.press("舒适")?;
+    app.press("label:点击反馈")?;
+    app.wait_for("关闭")?;
+    app.press("关闭")?;
+    app.press("label:按钮提示速度")?;
+    app.wait_for("慢速")?;
+    app.press("慢速")?;
+    app.press("id:bar-offset-y-inc")?;
+    app.press("id:bar-offset-x-inc")?;
+    app.wait(Duration::from_millis(20))?;
+    {
+        let st = state.lock().unwrap();
+        assert!(
+            st.changes
+                .iter()
+                .any(|(k, v, en)| k == "barSize" && v == "2" && *en)
+        );
+        assert!(
+            st.changes
+                .iter()
+                .any(|(k, v, _)| k == "clickFeedback" && v == "0")
+        );
+        assert!(
+            st.changes
+                .iter()
+                .any(|(k, v, _)| k == "tooltipSpeed" && v == "3")
+        );
+        assert!(st.changes.iter().any(|(k, v, _)| k == "offset" && v == "9"));
+        assert!(st.changes.iter().any(|(k, v, _)| k == "offsetX" && v == "1"));
+    }
 
     // Switch to About & run full check -> download -> install update lifecycle
     assert!(!app.screen().matches("id:update-dot")?);

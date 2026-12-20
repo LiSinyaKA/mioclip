@@ -28,10 +28,10 @@ use crate::{
     i18n::{english, t, t_owned},
     ui::{
         action_bar::{
-            ActionBarState, BAR_AWAY_DISMISS_DISTANCE_DIP, BAR_AWAY_DISMISS_MS, BAR_HEIGHT,
-            BAR_PAD_BOTTOM, BAR_PAD_TOP, BAR_PAD_X, BarPlace, CONFIRM_PILL_MIN_WIDTH, ExitRequest,
+            ActionBarState, BAR_AWAY_DISMISS_DISTANCE_DIP, BAR_AWAY_DISMISS_MS, BAR_PAD_BOTTOM,
+            BAR_PAD_TOP, BAR_PAD_X, BarMetrics, BarPlace, CONFIRM_PILL_MIN_WIDTH, ExitRequest,
             ExitVariant, ResultBubbleState, SelectionBarController, aabb_distance_dip,
-            compute_overlay_layout, confirm_label_for, find_menu_action, overlay_visual_aabb,
+            compute_overlay_layout_for, confirm_label_for, find_menu_action, overlay_visual_aabb,
             result_bubble_size, selection_bar_overlay,
         },
         extensions::{ExtensionListParams, extensions_page},
@@ -155,7 +155,10 @@ pub(crate) fn parse_toolbar_event(raw: &str) -> ToolbarEvent {
     })
 }
 
-pub(crate) fn result_bubble_frame(state: &ResultBubbleState) -> (f32, f32, f32, f32) {
+pub(crate) fn result_bubble_frame_for(
+    state: &ResultBubbleState,
+    bar_size: u8,
+) -> (f32, f32, f32, f32) {
     let (card_w, card_h) = result_bubble_size(state);
     let total_w = (card_w + BAR_PAD_X * 2.0).max(CONFIRM_PILL_MIN_WIDTH + BAR_PAD_X * 2.0);
     let total_h = card_h + BAR_PAD_TOP + BAR_PAD_BOTTOM;
@@ -171,9 +174,10 @@ pub(crate) fn result_bubble_frame(state: &ResultBubbleState) -> (f32, f32, f32, 
             );
         }
     }
+    let bar_h = BarMetrics::for_size(bar_size).bar_h;
     let win_x = (state.x - (total_w as f64 / 2.0)).round() as f32;
     let anchor_y = if state.place == BarPlace::Above {
-        state.y - (card_h - BAR_HEIGHT) as f64
+        state.y - (card_h - bar_h) as f64
     } else {
         state.y
     };
@@ -182,10 +186,15 @@ pub(crate) fn result_bubble_frame(state: &ResultBubbleState) -> (f32, f32, f32, 
 }
 
 #[cfg(test)]
+pub(crate) fn result_bubble_frame(state: &ResultBubbleState) -> (f32, f32, f32, f32) {
+    result_bubble_frame_for(state, 1)
+}
+
+#[cfg(test)]
 pub(crate) fn selection_bar_frame(state: &ActionBarState) -> (f32, f32, f32, f32) {
     let total_w = (crate::ui::action_bar::bar_width(&state.labels) + BAR_PAD_X * 2.0)
         .max(CONFIRM_PILL_MIN_WIDTH + BAR_PAD_X * 2.0);
-    let total_h = BAR_HEIGHT + BAR_PAD_TOP + BAR_PAD_BOTTOM;
+    let total_h = crate::ui::action_bar::BAR_HEIGHT + BAR_PAD_TOP + BAR_PAD_BOTTOM;
     let win_x = (state.x - (total_w as f64 / 2.0)).round() as f32;
     let win_y = (state.y - BAR_PAD_TOP as f64).round() as f32;
     (win_x, win_y, total_w, total_h)
@@ -237,10 +246,11 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
         let st = bar_state.get();
         let res = result_state.get();
         let path = open_path.get();
+        let cur_bar_size = snapshot.get().bar_size;
         if !is_open || res.is_some() {
             return;
         }
-        let layout = compute_overlay_layout(&st, &path);
+        let layout = compute_overlay_layout_for(&st, &path, cur_bar_size);
         let _ = bar_win.try_with(|slot| {
             if let Some(wr) = slot {
                 wr.set_bounds(WindowFrame {
@@ -764,7 +774,8 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                 localize_menu_entries(&mut label.submenu);
                             }
                             let _ = pending_action_exit_rev.try_with(|r| *r = None);
-                            let layout = compute_overlay_layout(&next_st, &[]);
+                            let cur_bar_size = snapshot.get_untracked().bar_size;
+                            let layout = compute_overlay_layout_for(&next_st, &[], cur_bar_size);
                             let pl = next_st.place;
 
                             ctrl_bar.cancel_exit();
@@ -785,7 +796,8 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                         ToolbarEvent::Result(res) => {
                             let _ = pending_action_exit_rev.try_with(|r| *r = None);
                             let _ = open_path.try_set(Vec::new());
-                            let (wx, wy, tw, th) = result_bubble_frame(&res);
+                            let cur_bar_size = snapshot.get_untracked().bar_size;
+                            let (wx, wy, tw, th) = result_bubble_frame_for(&res, cur_bar_size);
                             let pl = res.place;
                             let res_rev = res.rev;
                             let is_err = !res.ok;
@@ -858,6 +870,10 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                     let ref_inner = ref_in.clone();
                                     let ctrl_done_in = ctrl_done.clone();
                                     let owner_click = owner_act;
+                                    let b_cancel = b_click.clone();
+                                    let ctrl_cancel = ctrl_done.clone();
+                                    let close_cancel = close_in.clone();
+                                    let stop_cancel = stop_in.clone();
                                     let b_res_copy = b_click.clone();
                                     let ctrl_res_copy = ctrl_done.clone();
                                     let close_res_copy = close_in.clone();
@@ -877,6 +893,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                         ctrl_content.clone(),
                                         move || snapshot.get().click_feedback,
                                         move || snapshot.get().tooltip_speed,
+                                        move || snapshot.get().bar_size,
                                         move |action_id: u32| {
                                             let cur = bar_state.get_untracked();
                                             let found = find_menu_action(&cur, action_id);
@@ -1011,6 +1028,27 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                                         });
                                                     }
                                                 });
+                                            });
+                                        },
+                                        move || {
+                                            b_cancel.cancel_running();
+                                            let cur = bar_state.get_untracked();
+                                            let _ = pending_action_exit_rev
+                                                .try_with(|r| *r = Some(cur.rev));
+                                            stop_cancel();
+                                            ctrl_cancel.clear_pending();
+                                            let msg = if english() {
+                                                "Cancelled"
+                                            } else {
+                                                "已取消"
+                                            };
+                                            let close_done = close_cancel.clone();
+                                            ctrl_cancel.play_exit(ExitRequest {
+                                                delay_ms: None,
+                                                variant: ExitVariant::Confirm,
+                                                place: cur.place,
+                                                confirm_text: Some(msg.to_owned()),
+                                                on_done: Box::new(move || close_done()),
                                             });
                                         },
                                         move |txt| {
@@ -1178,8 +1216,12 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                             if let Some((cx, cy)) = b_guard.cursor_pos_dip() {
                                 let st = bar_state.get_untracked();
                                 let path = open_path.get_untracked();
-                                let aabb =
-                                    overlay_visual_aabb(&compute_overlay_layout(&st, &path));
+                                let cur_bar_size = snapshot.get_untracked().bar_size;
+                                let aabb = overlay_visual_aabb(&compute_overlay_layout_for(
+                                    &st,
+                                    &path,
+                                    cur_bar_size,
+                                ));
                                 if aabb_distance_dip(cx, cy, aabb) <= BAR_AWAY_DISMISS_DISTANCE_DIP
                                 {
                                     armed = true;
@@ -1478,11 +1520,35 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                 .child(inst_dialogs.dialogs())
                 .child(sub_dialogs.dialogs());
 
+            let ch_root_key = on_change_c.clone();
             view()
                 .flex_1()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
                 .flex_row()
+                .on_key_down(move |ev: &nsh_core::keyboard::KeyEvent| {
+                    if tab.get_untracked() != 1
+                        || open_ext_settings.get_untracked().is_some()
+                        || !ev.modifiers.ctrl
+                        || ev.modifiers.alt
+                        || ev.modifiers.cmd
+                    {
+                        return;
+                    }
+                    let is_z = ev.key.as_ref().eq_ignore_ascii_case("z")
+                        || ev.code.as_ref().eq_ignore_ascii_case("KeyZ");
+                    let is_y = ev.key.as_ref().eq_ignore_ascii_case("y")
+                        || ev.code.as_ref().eq_ignore_ascii_case("KeyY");
+                    if (is_z && ev.modifiers.shift) || (is_y && !ev.modifiers.shift) {
+                        if snapshot.get_untracked().can_redo_layout {
+                            ch_root_key("redoLayout", "", true);
+                        }
+                    } else if is_z && !ev.modifiers.shift {
+                        if snapshot.get_untracked().can_undo_layout {
+                            ch_root_key("undoLayout", "", true);
+                        }
+                    }
+                })
                 .bg(
                     move || match WindowMaterial::parse(&snapshot.get().material) {
                         WindowMaterial::None => theme().background,
@@ -1591,7 +1657,7 @@ mod tests {
 
         let (win_x, win_y, total_w, total_h) = selection_bar_frame(&state);
         assert!(total_w >= CONFIRM_PILL_MIN_WIDTH + BAR_PAD_X * 2.0);
-        assert_eq!(total_h, BAR_HEIGHT + BAR_PAD_TOP + BAR_PAD_BOTTOM);
+        assert_eq!(total_h, crate::ui::action_bar::BAR_HEIGHT + BAR_PAD_TOP + BAR_PAD_BOTTOM);
         assert_eq!(win_x, (320.0 - f64::from(total_w) / 2.0).round() as f32);
         assert_eq!(win_y, (180.0 - f64::from(BAR_PAD_TOP)).round() as f32);
     }

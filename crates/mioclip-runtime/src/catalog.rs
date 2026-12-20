@@ -193,6 +193,33 @@ fn single_matched_child(children: &[Option<LiveButton>]) -> Option<&LiveButton> 
     found
 }
 
+fn resolve_file_icon(raw_icon: &str, base: Option<&std::path::Path>) -> Option<String> {
+    let trimmed = raw_icon.trim();
+    let (preserve_prefix, rest) = if let Some(after) = trimmed.strip_prefix("preserve-color ") {
+        ("preserve-color ", after.trim())
+    } else {
+        ("", trimmed)
+    };
+    let rel = rest.strip_prefix("file:")?.trim();
+    if rel.is_empty()
+        || !rel.to_ascii_lowercase().ends_with(".svg")
+        || rel.contains("..")
+        || rel.starts_with('/')
+        || rel.starts_with('\\')
+        || rel.contains(':')
+    {
+        return None;
+    }
+    let dir = base?;
+    let path = dir.join(rel);
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > 4096 {
+        return None;
+    }
+    let content = std::fs::read_to_string(&path).ok()?;
+    Some(format!("{preserve_prefix}{}", content.trim()))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_compiled_action_offers(
     action: CompiledAction,
@@ -266,6 +293,12 @@ fn build_compiled_action_offers(
             item: None,
             folder_children: Some(child_offers),
         }];
+    }
+    let mut action = action;
+    if let Some(ref raw_icon) = action.icon
+        && let Some(resolved) = resolve_file_icon(raw_icon, action.base.as_deref())
+    {
+        action.icon = Some(resolved);
     }
     vec![Offer {
         extension_id: id.to_owned(),

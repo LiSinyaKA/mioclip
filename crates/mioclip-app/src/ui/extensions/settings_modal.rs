@@ -9,7 +9,7 @@ use nsh_base::{button, theme};
 use nsh_core::{element::input, prelude::*};
 
 use crate::{
-    backend::{AppBackend, ExtensionItem},
+    backend::{AppBackend, ExtensionItem, ExtensionSourceView},
     i18n::{english, t_owned, tr},
     ui::{
         controls::{apple_switch, button_tooltip, choice, icon_button, modal_dialog},
@@ -94,6 +94,7 @@ pub(super) fn extension_settings_modal<F>(
     get_extensions: F,
     backend: Rc<dyn AppBackend>,
     installer: InstallerController,
+    on_refresh: Rc<dyn Fn()>,
     picker_state: IconPickerState,
     settings_modal_id: Signal<Option<String>>,
     collapsed_folders: Signal<HashSet<String>>,
@@ -105,8 +106,10 @@ pub(super) fn extension_settings_modal<F>(
 where
     F: Fn() -> Vec<ExtensionItem> + Clone + 'static,
 {
+    let source_view = signal(None::<ExtensionSourceView>);
     let close_modal = move || {
         settings_modal_id.set(None);
+        source_view.set(None);
         drafts.set(HashMap::new());
         option_error.set(None);
     };
@@ -118,8 +121,13 @@ where
             let get_exts = get_extensions.clone();
             let backend = backend.clone();
             let installer = installer.clone();
+            let on_refresh = on_refresh.clone();
             let on_change = on_change.clone();
             dynamic(move || {
+                if let Some(src) = source_view.get() {
+                    return render_source_viewer_card(src, backend.clone(), installer.clone(), source_view)
+                        .into_element();
+                }
                 let Some(target_id) = settings_modal_id.get() else {
                     return view().into_element();
                 };
@@ -146,6 +154,8 @@ where
                         ext,
                         backend.clone(),
                         installer.clone(),
+                        on_refresh.clone(),
+                        source_view,
                         picker_state,
                         settings_modal_id,
                         drafts,
@@ -165,6 +175,8 @@ fn render_extension_modal_card(
     ext: ExtensionItem,
     backend: Rc<dyn AppBackend>,
     installer: InstallerController,
+    on_refresh: Rc<dyn Fn()>,
+    source_view: Signal<Option<ExtensionSourceView>>,
     picker_state: IconPickerState,
     settings_modal_id: Signal<Option<String>>,
     drafts: Signal<HashMap<String, String>>,
@@ -192,6 +204,13 @@ fn render_extension_modal_card(
 
     let id_del = ext.id.clone();
     let name_del = ext.name.clone();
+    let id_src = ext.id.clone();
+    let backend_src = backend.clone();
+    let inst_src = installer.clone();
+    let id_dup = ext.id.clone();
+    let backend_dup = backend.clone();
+    let inst_dup = installer.clone();
+    let refresh_dup = on_refresh;
 
     let id_toggle = ext.id.clone();
     let on_toggle = on_change.clone();
@@ -270,6 +289,38 @@ fn render_extension_modal_card(
                 }))
                 .child((!ext.builtin).then(|| {
                     icon_button(
+                        IconName::Code,
+                        t_owned("查看源码"),
+                        false,
+                        false,
+                        false,
+                        move || match backend_src.extension_source(&id_src) {
+                            Ok(src) => source_view.set(Some(src)),
+                            Err(err) => inst_src.set_error(err),
+                        },
+                    )
+                    .test_id("modal-view-source")
+                }))
+                .child((!ext.builtin).then(|| {
+                    icon_button(
+                        IconName::Copy,
+                        t_owned("创建副本"),
+                        false,
+                        false,
+                        false,
+                        move || match backend_dup.duplicate_extension(&id_dup) {
+                            Ok(new_id) => {
+                                refresh_dup();
+                                settings_modal_id.set(Some(new_id));
+                                inst_dup.set_info(t_owned("已创建扩展副本").to_string());
+                            }
+                            Err(err) => inst_dup.set_error(err),
+                        },
+                    )
+                    .test_id("modal-duplicate-ext")
+                }))
+                .child((!ext.builtin).then(|| {
+                    icon_button(
                         IconName::Trash,
                         t_owned("删除扩展"),
                         false,
@@ -343,6 +394,148 @@ fn render_extension_modal_card(
         .child(header)
         .child(body)
         .child(footer)
+}
+
+fn render_source_viewer_card(
+    src: ExtensionSourceView,
+    backend: Rc<dyn AppBackend>,
+    installer: InstallerController,
+    source_view: Signal<Option<ExtensionSourceView>>,
+) -> View {
+    let active_idx = signal(0_usize);
+    let files = src.files.clone();
+    let snippet_opt = src.snippet.clone();
+    let backend_cp = backend.clone();
+    let inst_cp = installer.clone();
+    let files_cp = files.clone();
+    let backend_snip = backend;
+    let inst_snip = installer;
+
+    let mut tabs_row = view().flex_row().flex_wrap().gap_1();
+    for (idx, f) in files.iter().enumerate() {
+        let fname = f.name.clone();
+        tabs_row = tabs_row.child(
+            choice(
+                None,
+                SharedString::from(fname),
+                false,
+                false,
+                move || active_idx.set(idx),
+            )
+            .style_when(
+                move || active_idx.get() == idx,
+                |s| s.border_color(move || theme().primary),
+            ),
+        );
+    }
+
+    view()
+        .test_id("ext-source-viewer")
+        .w(px(560.0))
+        .max_w(relative(0.94))
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(AdaptiveColor::new(
+            rgb(0x000000).opacity(0.12),
+            rgb(0xFFFFFF).opacity(0.16),
+        ))
+        .bg(move || theme().popover)
+        .shadow_2xl()
+        .overflow_hidden()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px_4()
+                .py_3()
+                .border_b_1()
+                .border_color(move || theme().border)
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(icon(IconName::Code, 15.0, 2.0, text_primary))
+                        .child(
+                            text(SharedString::from(format!(
+                                "{} · {}",
+                                t_owned("查看源码"),
+                                t_owned(&src.name)
+                            )))
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_primary),
+                        ),
+                )
+                .child(choice(None, || t_owned("返回"), false, false, move || {
+                    source_view.set(None);
+                })),
+        )
+        .child(
+            view()
+                .p_4()
+                .gap_3()
+                .child(tabs_row)
+                .child(
+                    scroll()
+                        .max_h(px(360.0))
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .bg(AdaptiveColor::new(rgb(0xF6F6F8), rgb(0x161618)))
+                        .p_3()
+                        .child(
+                            text(move || {
+                                let i = active_idx.get();
+                                files
+                                    .get(i)
+                                    .map(|f| f.content.clone())
+                                    .unwrap_or_default()
+                            })
+                            .text_size(px(11.5))
+                            .text_color(text_primary),
+                        ),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .gap_2()
+                .px_4()
+                .py_3()
+                .border_t_1()
+                .border_color(move || theme().border)
+                .child(snippet_opt.map(|snip| {
+                    choice(
+                        Some(IconName::Copy),
+                        || t_owned("复制为 Snippet"),
+                        false,
+                        false,
+                        move || {
+                            if backend_snip.copy_text(&snip) {
+                                inst_snip.set_info(t_owned("已复制").to_string());
+                            }
+                        },
+                    )
+                }))
+                .child(choice(
+                    Some(IconName::Copy),
+                    || t_owned("复制源码"),
+                    true,
+                    false,
+                    move || {
+                        let i = active_idx.get_untracked();
+                        if let Some(f) = files_cp.get(i)
+                            && backend_cp.copy_text(&f.content)
+                        {
+                            inst_cp.set_info(t_owned("已复制").to_string());
+                        }
+                    },
+                )),
+        )
 }
 
 #[allow(clippy::too_many_arguments)]

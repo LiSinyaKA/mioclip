@@ -13,11 +13,73 @@ use crate::ui::controls::{button_tooltip, button_tooltip_with_delay};
 use crate::ui::icons::{IconName, icon, resolve_icon_name, svg_icon, valid_inline_svg};
 use crate::ui::surface::text_primary;
 
-pub const BAR_HEIGHT: f32 = 38.0;
+pub const BAR_HEIGHT: f32 = 40.0;
 pub const BAR_PAD_X: f32 = 16.0;
 pub const BAR_PAD_TOP: f32 = 12.0;
 pub const BAR_PAD_BOTTOM: f32 = 18.0;
 pub const CONFIRM_PILL_MIN_WIDTH: f32 = 136.0;
+
+/// Dimensional metrics for a toolbar display size preset.
+/// Spacing, padding, margins, separator width, and `DROP_GAP` stay constant across presets;
+/// `icon_btn_w - icon_size` stays at `12.0` so icon-to-icon gaps never grow.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BarMetrics {
+    pub bar_h: f32,
+    pub btn_h: f32,
+    pub icon_btn_w: f32,
+    pub min_text_btn_w: f32,
+    pub icon_size: f32,
+    pub font_size: f32,
+    pub pill_radius: f32,
+    pub btn_radius: f32,
+    pub sep_h: f32,
+}
+
+impl BarMetrics {
+    pub const fn for_size(raw: u8) -> Self {
+        match raw {
+            0 => Self {
+                bar_h: 36.0,
+                btn_h: 30.0,
+                icon_btn_w: 28.0,
+                min_text_btn_w: 32.0,
+                icon_size: 16.0,
+                font_size: 11.5,
+                pill_radius: 9.5,
+                btn_radius: 7.0,
+                sep_h: 15.0,
+            },
+            2 => Self {
+                bar_h: 44.0,
+                btn_h: 38.0,
+                icon_btn_w: 32.0,
+                min_text_btn_w: 32.0,
+                icon_size: 20.0,
+                font_size: 13.5,
+                pill_radius: 11.5,
+                btn_radius: 8.5,
+                sep_h: 19.0,
+            },
+            _ => Self {
+                bar_h: 40.0,
+                btn_h: 34.0,
+                icon_btn_w: 30.0,
+                min_text_btn_w: 32.0,
+                icon_size: 18.0,
+                font_size: 12.5,
+                pill_radius: 10.5,
+                btn_radius: 8.0,
+                sep_h: 17.0,
+            },
+        }
+    }
+}
+
+impl Default for BarMetrics {
+    fn default() -> Self {
+        Self::for_size(1)
+    }
+}
 
 pub const DROP_GAP: f32 = 4.0;
 const SCREEN_MARGIN: f32 = 8.0;
@@ -145,39 +207,51 @@ fn action_caption(action: &ActionOffer) -> String {
     }
 }
 
-pub fn action_width(action: &ActionOffer) -> f32 {
+pub fn action_width_for(action: &ActionOffer, m: BarMetrics) -> f32 {
     if has_vector_icon(action) {
-        28.0
+        m.icon_btn_w
     } else {
         let cap = action_caption(action);
         let text_w: f32 = cap
             .chars()
             .map(|c| if (c as u32) > 127 { 13.5 } else { 7.8 })
             .sum();
-        (10.0 + text_w).round().clamp(30.0, 132.0)
+        (10.0 + text_w).round().clamp(m.min_text_btn_w, 132.0)
     }
 }
 
-pub fn bar_width(items: &[ActionOffer]) -> f32 {
+pub fn action_width(action: &ActionOffer) -> f32 {
+    action_width_for(action, BarMetrics::default())
+}
+
+pub fn bar_width_for(items: &[ActionOffer], m: BarMetrics) -> f32 {
     items.iter().fold(6.0, |w, a| {
-        w + action_width(a) + if a.separator { 5.0 } else { 0.0 }
+        w + action_width_for(a, m) + if a.separator { 5.0 } else { 0.0 }
     })
 }
 
+pub fn bar_width(items: &[ActionOffer]) -> f32 {
+    bar_width_for(items, BarMetrics::default())
+}
+
 /// Returns `(offset_x, width)` of button `idx` inside the main pill.
-pub fn button_x_range(items: &[ActionOffer], idx: usize) -> (f32, f32) {
+pub fn button_x_range_for(items: &[ActionOffer], idx: usize, m: BarMetrics) -> (f32, f32) {
     let mut x = 3.0_f32; // 1px border + 2px px
     for (i, a) in items.iter().enumerate() {
         if a.separator {
             x += 5.0;
         }
-        let w = action_width(a);
+        let w = action_width_for(a, m);
         if i == idx {
             return (x, w);
         }
         x += w;
     }
-    (3.0, 28.0)
+    (3.0, m.icon_btn_w)
+}
+
+pub fn button_x_range(items: &[ActionOffer], idx: usize) -> (f32, f32) {
+    button_x_range_for(items, idx, BarMetrics::default())
 }
 
 fn menu_entry_caption(entry: &MenuEntry) -> String {
@@ -196,43 +270,59 @@ fn entry_has_vector_icon(raw: Option<&str>) -> bool {
         || (!is_text_forced(raw) && resolve_icon_name(raw).is_some())
 }
 
-pub fn menu_entry_width(entry: &MenuEntry) -> f32 {
+pub fn menu_entry_width_for(entry: &MenuEntry, m: BarMetrics) -> f32 {
     if entry_has_vector_icon(entry.icon.as_deref()) {
-        28.0
+        m.icon_btn_w
     } else {
         let cap = menu_entry_caption(entry);
         let text_w: f32 = cap
             .chars()
             .map(|c| if (c as u32) > 127 { 13.5 } else { 7.8 })
             .sum();
-        (10.0 + text_w).round().clamp(30.0, 132.0)
+        (10.0 + text_w).round().clamp(m.min_text_btn_w, 132.0)
     }
 }
 
-pub fn menu_bar_width(items: &[MenuEntry]) -> f32 {
+pub fn menu_entry_width(entry: &MenuEntry) -> f32 {
+    menu_entry_width_for(entry, BarMetrics::default())
+}
+
+pub fn menu_bar_width_for(items: &[MenuEntry], m: BarMetrics) -> f32 {
     items.iter().fold(6.0, |w, a| {
-        w + menu_entry_width(a) + if a.separator { 5.0 } else { 0.0 }
+        w + menu_entry_width_for(a, m) + if a.separator { 5.0 } else { 0.0 }
     })
 }
 
+pub fn menu_bar_width(items: &[MenuEntry]) -> f32 {
+    menu_bar_width_for(items, BarMetrics::default())
+}
+
 /// Returns `(offset_x, width)` of entry `idx` inside a horizontal dropdown pill.
-pub fn menu_entry_x_range(items: &[MenuEntry], idx: usize) -> (f32, f32) {
+pub fn menu_entry_x_range_for(items: &[MenuEntry], idx: usize, m: BarMetrics) -> (f32, f32) {
     let mut x = 3.0_f32; // 1px border + 2px px
     for (i, a) in items.iter().enumerate() {
         if a.separator {
             x += 5.0;
         }
-        let w = menu_entry_width(a);
+        let w = menu_entry_width_for(a, m);
         if i == idx {
             return (x, w);
         }
         x += w;
     }
-    (3.0, 28.0)
+    (3.0, m.icon_btn_w)
+}
+
+pub fn menu_entry_x_range(items: &[MenuEntry], idx: usize) -> (f32, f32) {
+    menu_entry_x_range_for(items, idx, BarMetrics::default())
+}
+
+pub fn dropdown_size_for(items: &[MenuEntry], m: BarMetrics) -> (f32, f32) {
+    (menu_bar_width_for(items, m), m.bar_h)
 }
 
 pub fn dropdown_size(items: &[MenuEntry]) -> (f32, f32) {
-    (menu_bar_width(items), BAR_HEIGHT)
+    dropdown_size_for(items, BarMetrics::default())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -270,12 +360,17 @@ fn level1_items(state: &ActionBarState, top_idx: usize) -> Vec<MenuEntry> {
 /// Computes exact screen coordinates for the stationary main pill and all open
 /// PopClip-style horizontal dropdown pill bars stacked downward (auto-flipping
 /// upward against `work_area`).
-pub fn compute_overlay_layout(state: &ActionBarState, open_path: &[usize]) -> OverlayLayout {
-    let pill_w = bar_width(&state.labels);
+pub fn compute_overlay_layout_for(
+    state: &ActionBarState,
+    open_path: &[usize],
+    bar_size: u8,
+) -> OverlayLayout {
+    let m = BarMetrics::for_size(bar_size);
+    let pill_w = bar_width_for(&state.labels, m);
     let pill_left = (state.x - f64::from(pill_w) / 2.0).round() as f32;
     let pill_top = state.y.round() as f32;
     let pill_right = pill_left + pill_w;
-    let pill_bottom = pill_top + BAR_HEIGHT;
+    let pill_bottom = pill_top + m.bar_h;
 
     let min_left = (state.x - f64::from(CONFIRM_PILL_MIN_WIDTH) / 2.0).round() as f32;
     let min_right = min_left + CONFIRM_PILL_MIN_WIDTH;
@@ -306,7 +401,7 @@ pub fn compute_overlay_layout(state: &ActionBarState, open_path: &[usize]) -> Ov
         if !chain.is_empty() {
             // Choose a single coherent vertical direction for the entire cascade so a deeper
             // level never flips back over its parent bar or the main toolbar.
-            let total_stack_h = chain.len() as f32 * (DROP_GAP + BAR_HEIGHT);
+            let total_stack_h = chain.len() as f32 * (DROP_GAP + m.bar_h);
             let stack_upward = match state.work_area {
                 Some([_wl, wt, _wr, wb]) => {
                     let space_below = (wb - SCREEN_MARGIN) - pill_bottom;
@@ -323,8 +418,8 @@ pub fn compute_overlay_layout(state: &ActionBarState, open_path: &[usize]) -> Ov
             };
 
             let (first_idx, first_items) = chain[0].clone();
-            let (drop_w, drop_h) = dropdown_size(&first_items);
-            let (btn_off_x, btn_w) = button_x_range(&state.labels, first_idx);
+            let (drop_w, drop_h) = dropdown_size_for(&first_items, m);
+            let (btn_off_x, btn_w) = button_x_range_for(&state.labels, first_idx, m);
             // Left-align dropdown with the triggering button (offset 3px for 1px border + 2px padding);
             // only shift left when the right edge of the work area lacks space.
             let mut drop_x = (pill_left + btn_off_x - 3.0).round();
@@ -366,8 +461,8 @@ pub fn compute_overlay_layout(state: &ActionBarState, open_path: &[usize]) -> Ov
                 let Some(parent) = panels.last() else {
                     break;
                 };
-                let (cw, ch) = dropdown_size(&child_items);
-                let (c_off_x, c_btn_w) = menu_entry_x_range(&parent.items, child_idx);
+                let (cw, ch) = dropdown_size_for(&child_items, m);
+                let (c_off_x, c_btn_w) = menu_entry_x_range_for(&parent.items, child_idx, m);
                 // Left-align nested dropdown with its parent folder button (shift left only near right edge).
                 let mut cx = (parent.x + c_off_x - 3.0).round();
                 if let Some([wl, _wt, wr, _wb]) = state.work_area {
@@ -421,6 +516,10 @@ pub fn compute_overlay_layout(state: &ActionBarState, open_path: &[usize]) -> Ov
         pill_w,
         panels,
     }
+}
+
+pub fn compute_overlay_layout(state: &ActionBarState, open_path: &[usize]) -> OverlayLayout {
+    compute_overlay_layout_for(state, open_path, 1)
 }
 
 fn find_in_entries(entries: &[MenuEntry], id: u32) -> Option<(String, Option<String>, bool)> {
@@ -985,6 +1084,7 @@ pub type PendingActionState = (Signal<Option<usize>>, Signal<Option<usize>>);
 pub fn action_button(
     index: usize,
     action: ActionOffer,
+    metrics: BarMetrics,
     pending_state: Option<PendingActionState>,
     tooltip_delay_ms: Option<f64>,
     is_open: impl Fn() -> bool + 'static,
@@ -1002,13 +1102,14 @@ pub fn action_button(
     let has_submenu = action.has_submenu;
     let primary_action = action.primary_action;
     let is_pure_submenu = has_submenu && !primary_action;
-    let w = action_width(&action);
+    let w = action_width_for(&action, metrics);
     let has_sep = action.separator;
     let inline_svg = valid_inline_svg(action.icon.as_deref());
     let resolved_icon = icon_for(&action);
     let is_vec = inline_svg.is_some() || resolved_icon.is_some();
     let cap = action_caption(&action);
     let title: SharedString = t_owned(&action.title);
+    let check_size = (metrics.icon_size - 0.5).max(14.0);
 
     let pending_sig = pending_state.map(|(p, _)| p);
     let loading_sig = pending_state.map(|(_, l)| l);
@@ -1027,18 +1128,23 @@ pub fn action_button(
             let svg_for_branch = inline_svg.clone();
             when(
                 move || confirmed.get(),
-                || {
-                    icon(IconName::Check, 16.0, 2.5, move || {
+                move || {
+                    icon(IconName::Check, check_size, 2.5, move || {
                         theme().primary_foreground
                     })
                 },
             )
             .otherwise(move || {
                 if let Some(svg_str) = &svg_for_branch {
-                    svg_icon(svg_str.clone(), 16.5, move || theme().popover_foreground)
-                        .into_element()
+                    svg_icon(svg_str.clone(), metrics.icon_size, move || {
+                        theme().popover_foreground
+                    })
+                    .into_element()
                 } else if let Some(name) = resolved_icon {
-                    icon(name, 16.5, 2.0, move || theme().popover_foreground).into_element()
+                    icon(name, metrics.icon_size, 2.0, move || {
+                        theme().popover_foreground
+                    })
+                    .into_element()
                 } else {
                     view().into_element()
                 }
@@ -1046,7 +1152,7 @@ pub fn action_button(
             .into_element()
         } else {
             text(cap.clone())
-                .text_size(px(12.0))
+                .text_size(px(metrics.font_size))
                 .number_of_lines(1)
                 .style_with(move |s| {
                     if confirmed.get() {
@@ -1067,10 +1173,10 @@ pub fn action_button(
         .accessibility_label(title.clone())
         .selected(move || confirmed.get())
         .w(px(w))
-        .h(px(32.0))
+        .h(px(metrics.btn_h))
         .items_center()
         .justify_center()
-        .rounded(px(7.5))
+        .rounded(px(metrics.btn_radius))
         .focus_visible(|s| s.border_1().border_color(move || theme().primary))
         .hover(move |s| {
             if confirmed.get() {
@@ -1136,7 +1242,16 @@ pub fn action_button(
         })
         .on_press(move || {
             pressing.with(|p| *p = false);
-            if is_pure_submenu || is_any_pending_untracked() {
+            if is_pure_submenu {
+                return;
+            }
+            let is_loading_now =
+                loading_sig.is_some_and(|s| untracked(|| s.try_get()).flatten() == Some(index));
+            if is_loading_now {
+                on_press();
+                return;
+            }
+            if is_any_pending_untracked() {
                 return;
             }
             if show_confirm() && !deferred_wait {
@@ -1202,7 +1317,7 @@ pub fn action_button(
         .items_center()
         .child(has_sep.then(|| {
             view()
-                .h(px(16.0))
+                .h(px(metrics.sep_h))
                 .w(px(1.0))
                 .mx(px(2.0))
                 .bg(AdaptiveColor::new(
@@ -1233,11 +1348,12 @@ pub fn action_toolbar(
     let actions_rc = Rc::new(actions);
 
     let build_pill = Rc::new(move |wrapping: bool, m_opt: Option<Motion>| {
+        let default_m = BarMetrics::default();
         let mut pill = view()
             .flex_row()
             .items_center()
             .justify_center()
-            .rounded(px(10.0))
+            .rounded(px(default_m.pill_radius))
             .bg(AdaptiveColor::new(
                 rgb(0xFFFFFF).opacity(0.96),
                 rgb(0x242426).opacity(0.95),
@@ -1254,7 +1370,7 @@ pub fn action_toolbar(
         if wrapping {
             pill = pill.flex_wrap();
         } else {
-            pill = pill.h(px(BAR_HEIGHT));
+            pill = pill.h(px(default_m.bar_h));
         }
         if let Some(tid) = test_id {
             pill = pill.test_id(tid);
@@ -1271,6 +1387,7 @@ pub fn action_toolbar(
             pill = pill.child(action_button(
                 index,
                 act.clone(),
+                default_m,
                 pending_state,
                 Some(550.0),
                 || false,
@@ -1363,12 +1480,15 @@ pub fn action_toolbar_preview(
     actions: Vec<ActionOffer>,
     click_feedback: impl Fn() -> u8 + 'static,
     tooltip_speed: impl Fn() -> u8 + 'static,
+    bar_size: impl Fn() -> u8 + 'static,
     on_press: impl Fn(usize) + 'static,
 ) -> View {
     let click_feedback: Rc<dyn Fn() -> u8> = Rc::new(click_feedback);
     let tip_delay_ms = mioclip_runtime::settings::TooltipSpeed::from_u8(tooltip_speed())
         .unwrap_or_default()
         .delay_ms();
+    let cur_bar_size = bar_size();
+    let metrics = BarMetrics::for_size(cur_bar_size);
     let on_press: Rc<dyn Fn(usize)> = Rc::new(on_press);
     let open_path = signal(Vec::<usize>::new());
     let prev_open_path = stored(Vec::<usize>::new());
@@ -1461,8 +1581,8 @@ pub fn action_toolbar_preview(
         .flex_row()
         .items_center()
         .justify_center()
-        .h(px(BAR_HEIGHT))
-        .rounded(px(10.0))
+        .h(px(metrics.bar_h))
+        .rounded(px(metrics.pill_radius))
         .bg(AdaptiveColor::new(
             rgb(0xFFFFFF).opacity(0.96),
             rgb(0x242426).opacity(0.95),
@@ -1531,6 +1651,7 @@ pub fn action_toolbar_preview(
         pill = pill.child(action_button(
             index,
             act.clone(),
+            metrics,
             None,
             tip_delay_ms,
             is_open,
@@ -1565,9 +1686,9 @@ pub fn action_toolbar_preview(
         .relative()
         .style_with(move |s| {
             let p = open_path.get();
-            let lo = compute_overlay_layout(&state_for_size, &p);
-            let w = (lo.win_w - BAR_PAD_X * 2.0).max(BAR_HEIGHT);
-            let h = (lo.win_h - BAR_PAD_TOP - BAR_PAD_BOTTOM).max(BAR_HEIGHT);
+            let lo = compute_overlay_layout_for(&state_for_size, &p, cur_bar_size);
+            let w = (lo.win_w - BAR_PAD_X * 2.0).max(metrics.bar_h);
+            let h = (lo.win_h - BAR_PAD_TOP - BAR_PAD_BOTTOM).max(metrics.bar_h);
             s.w(px(w)).h(px(h))
         })
         .child(
@@ -1575,7 +1696,7 @@ pub fn action_toolbar_preview(
                 .absolute()
                 .style_with(move |s| {
                     let p = open_path.get();
-                    let lo = compute_overlay_layout(&state_for_pos, &p);
+                    let lo = compute_overlay_layout_for(&state_for_pos, &p, cur_bar_size);
                     s.left(px(lo.pill_x - BAR_PAD_X))
                         .top(px(lo.pill_y - BAR_PAD_TOP))
                 })
@@ -1595,7 +1716,7 @@ pub fn action_toolbar_preview(
                 .zip(cur_path.iter())
                 .take_while(|(a, b)| a == b)
                 .count();
-            let layout = compute_overlay_layout(&state_for_drop, &cur_path);
+            let layout = compute_overlay_layout_for(&state_for_drop, &cur_path, cur_bar_size);
             let mut layer = view()
                 .absolute()
                 .inset(px(0.0))
@@ -1622,6 +1743,7 @@ pub fn action_toolbar_preview(
                             .top(px(py_rel))
                             .child(dropdown_menu_panel(
                                 panel,
+                                metrics,
                                 open_path,
                                 tip_delay_ms,
                                 on_menu_action.clone(),
@@ -1633,7 +1755,7 @@ pub fn action_toolbar_preview(
         }));
 
     view()
-        .min_h(px(BAR_HEIGHT))
+        .min_h(px(metrics.bar_h))
         .items_center()
         .justify_center()
         .child(
@@ -1739,6 +1861,7 @@ impl SelectionBarController {
 
 fn dropdown_menu_panel(
     panel: DropdownPanelRect,
+    metrics: BarMetrics,
     open_path: Signal<Vec<usize>>,
     tooltip_delay_ms: Option<f64>,
     on_action: Rc<dyn Fn(u32)>,
@@ -1763,10 +1886,10 @@ fn dropdown_menu_panel(
         .flex_row()
         .items_center()
         .justify_center()
-        .h(px(BAR_HEIGHT))
+        .h(px(metrics.bar_h))
         .px(px(2.0))
         .py(px(2.0))
-        .rounded(px(10.0))
+        .rounded(px(metrics.pill_radius))
         .bg(AdaptiveColor::new(
             rgb(0xFFFFFF).opacity(0.97),
             rgb(0x242426).opacity(0.96),
@@ -1784,7 +1907,7 @@ fn dropdown_menu_panel(
         let is_primary = entry.primary_action && has_children;
         let is_pure_submenu = has_children && !is_primary;
         let entry_id = entry.id;
-        let w = menu_entry_width(entry);
+        let w = menu_entry_width_for(entry, metrics);
         let title: SharedString = t_owned(&entry.title);
         let inline_svg = valid_inline_svg(entry.icon.as_deref());
         let resolved_ic = if is_text_forced(entry.icon.as_deref()) {
@@ -1801,12 +1924,14 @@ fn dropdown_menu_panel(
         };
         let on_act_item = on_action.clone();
         let inner: AnyElement = if let Some(svg_str) = inline_svg {
-            svg_icon(svg_str, 16.5, move || theme().popover_foreground).into_element()
+            svg_icon(svg_str, metrics.icon_size, move || theme().popover_foreground)
+                .into_element()
         } else if let Some(name) = resolved_ic {
-            icon(name, 16.5, 2.0, move || theme().popover_foreground).into_element()
+            icon(name, metrics.icon_size, 2.0, move || theme().popover_foreground)
+                .into_element()
         } else {
             text(cap)
-                .text_size(px(12.0))
+                .text_size(px(metrics.font_size))
                 .number_of_lines(1)
                 .text_color(move || theme().popover_foreground)
                 .into_element()
@@ -1816,10 +1941,10 @@ fn dropdown_menu_panel(
             .test_id(&format!("menu-item-{entry_id}"))
             .accessibility_label(title.clone())
             .w(px(w))
-            .h(px(32.0))
+            .h(px(metrics.btn_h))
             .items_center()
             .justify_center()
-            .rounded(px(7.5))
+            .rounded(px(metrics.btn_radius))
             .hover(|s| {
                 s.bg(AdaptiveColor::new(
                     rgb(0x000000).opacity(0.07),
@@ -1909,7 +2034,7 @@ fn dropdown_menu_panel(
                 .items_center()
                 .child(entry.separator.then(|| {
                     view()
-                        .h(px(16.0))
+                        .h(px(metrics.sep_h))
                         .w(px(1.0))
                         .mx(px(2.0))
                         .bg(AdaptiveColor::new(
@@ -1932,14 +2057,18 @@ pub fn selection_bar_overlay(
     controller: SelectionBarController,
     click_feedback: impl Fn() -> u8 + 'static,
     tooltip_speed: impl Fn() -> u8 + 'static,
+    bar_size: impl Fn() -> u8 + 'static,
     on_action: impl Fn(u32) + 'static,
+    on_cancel: impl Fn() + 'static,
     on_copy_result: impl Fn(String) + 'static,
     on_paste_result: impl Fn(String) + 'static,
     on_close_result: impl Fn() + 'static,
 ) -> View {
     let click_feedback: Rc<dyn Fn() -> u8> = Rc::new(click_feedback);
     let tooltip_speed: Rc<dyn Fn() -> u8> = Rc::new(tooltip_speed);
+    let bar_size: Rc<dyn Fn() -> u8> = Rc::new(bar_size);
     let on_action: Rc<dyn Fn(u32)> = Rc::new(on_action);
+    let on_cancel: Rc<dyn Fn()> = Rc::new(on_cancel);
     let on_copy_result: Rc<dyn Fn(String)> = Rc::new(on_copy_result);
     let on_paste_result: Rc<dyn Fn(String)> = Rc::new(on_paste_result);
     let on_close_result: Rc<dyn Fn()> = Rc::new(on_close_result);
@@ -2209,7 +2338,9 @@ pub fn selection_bar_overlay(
             .otherwise(move || {
                 let cf = click_feedback.clone();
                 let ts = tooltip_speed.clone();
+                let bs = bar_size.clone();
                 let cb = on_action.clone();
+                let on_cn = on_cancel.clone();
                 let on_cp = on_copy_result.clone();
                 let on_ps = on_paste_result.clone();
                 let on_cl = on_close_result.clone();
@@ -2236,6 +2367,8 @@ pub fn selection_bar_overlay(
                             .into_element();
                     }
                     let current = actions.get();
+                    let cur_bar_size = bs();
+                    let metrics = BarMetrics::for_size(cur_bar_size);
                     let tip_delay_ms =
                         mioclip_runtime::settings::TooltipSpeed::from_u8(ts())
                             .unwrap_or_default()
@@ -2244,6 +2377,7 @@ pub fn selection_bar_overlay(
                     let _ = prev_open_path.try_with(|p| p.clear());
                     let cf_inner = cf.clone();
                     let cb_inner = cb.clone();
+                    let cn_inner = on_cn.clone();
                     let owner_h = overlay_owner;
                     let current_for_pos = current.clone();
                     let current_for_drop = current.clone();
@@ -2252,8 +2386,8 @@ pub fn selection_bar_overlay(
                             .flex_row()
                             .items_center()
                             .justify_center()
-                            .h(px(BAR_HEIGHT))
-                            .rounded(px(10.0))
+                            .h(px(metrics.bar_h))
+                            .rounded(px(metrics.pill_radius))
                             .bg(AdaptiveColor::new(
                                 rgb(0xFFFFFF).opacity(0.96),
                                 rgb(0x242426).opacity(0.95),
@@ -2274,6 +2408,7 @@ pub fn selection_bar_overlay(
                         for (index, act) in current.labels.iter().enumerate() {
                             let cf_b = cf_inner.clone();
                             let cb_b = cb_inner.clone();
+                            let cn_b = cn_inner.clone();
                             let has_sub = act.has_submenu;
                             let is_primary_sub = act.primary_action && act.has_submenu;
                             let enter_cb: Rc<dyn Fn()> = Rc::new(move || {
@@ -2329,6 +2464,7 @@ pub fn selection_bar_overlay(
                             pill = pill.child(action_button(
                                 index,
                                 act.clone(),
+                                metrics,
                                 Some((pending_idx, loading_idx)),
                                 tip_delay_ms,
                                 is_open,
@@ -2337,6 +2473,11 @@ pub fn selection_bar_overlay(
                                 None,
                                 ctx_menu_cb,
                                 move || {
+                                    if untracked(|| loading_idx.try_get()).flatten() == Some(index)
+                                    {
+                                        cn_b();
+                                        return;
+                                    }
                                     if !has_sub || is_primary_sub {
                                         let _ = open_path.try_set(Vec::new());
                                         cb_b(index as u32);
@@ -2351,7 +2492,8 @@ pub fn selection_bar_overlay(
                             .absolute()
                             .style_with(move |s| {
                                 let p = open_path.get();
-                                let lo = compute_overlay_layout(&pos_x_state, &p);
+                                let lo =
+                                    compute_overlay_layout_for(&pos_x_state, &p, cur_bar_size);
                                 let _ = &pos_y_state;
                                 s.left(px(lo.pill_x)).top(px(lo.pill_y))
                             })
@@ -2372,7 +2514,11 @@ pub fn selection_bar_overlay(
                                 .zip(cur_path.iter())
                                 .take_while(|(a, b)| a == b)
                                 .count();
-                            let layout = compute_overlay_layout(&current_for_drop, &cur_path);
+                            let layout = compute_overlay_layout_for(
+                                &current_for_drop,
+                                &cur_path,
+                                cur_bar_size,
+                            );
                             let mut layer = view()
                                 .absolute()
                                 .inset(px(0.0))
@@ -2399,6 +2545,7 @@ pub fn selection_bar_overlay(
                                             .top(px(py_rel))
                                             .child(dropdown_menu_panel(
                                                 panel,
+                                                metrics,
                                                 open_path,
                                                 tip_delay_ms,
                                                 cb_drop.clone(),
@@ -2562,7 +2709,7 @@ mod tests {
         );
         assert_eq!(find_menu_action(&state, 3).unwrap().0, "Bold");
 
-        // Single-character text buttons keep a minimum 30px width.
+        // Single-character text buttons keep a minimum 32px width across all presets.
         assert_eq!(action_width(&ActionOffer {
             title: "B".into(),
             icon: Some("text:B".into()),
@@ -2571,7 +2718,7 @@ mod tests {
             has_submenu: false,
             primary_action: false,
             submenu: vec![],
-        }), 30.0);
+        }), 32.0);
         assert_eq!(menu_entry_width(&MenuEntry {
             id: 9,
             title: ">".into(),
@@ -2580,7 +2727,7 @@ mod tests {
             deferred_wait: false,
             primary_action: false,
             children: vec![],
-        }), 30.0);
+        }), 32.0);
 
         // Visual AABB excludes shadow padding and expands to include open submenus.
         let closed_aabb = overlay_visual_aabb(&closed);
@@ -2589,5 +2736,16 @@ mod tests {
         assert_eq!(aabb_distance_dip(closed_aabb[0] + 10.0, closed_aabb[1] + 10.0, closed_aabb), 0.0);
         assert_eq!(aabb_distance_dip(closed_aabb[0] - 25.0, closed_aabb[1] + 10.0, closed_aabb), 25.0);
         assert_eq!(aabb_distance_dip(closed_aabb[2] + 3.0, closed_aabb[3] + 4.0, closed_aabb), 5.0);
+
+        // BarMetrics presets keep icon-to-icon spacing fixed at 12.0 and min_text_btn_w at 32.0.
+        assert_eq!(BAR_HEIGHT, 40.0);
+        for (raw, expected_h) in [(0u8, 36.0), (1u8, 40.0), (2u8, 44.0)] {
+            let m = BarMetrics::for_size(raw);
+            assert_eq!(m.bar_h, expected_h);
+            assert_eq!(m.min_text_btn_w, 32.0);
+            assert_eq!(m.icon_btn_w - m.icon_size, 12.0);
+            let lo = compute_overlay_layout_for(&state, &[1], raw);
+            assert_eq!(lo.panels[0].h, expected_h);
+        }
     }
 }
