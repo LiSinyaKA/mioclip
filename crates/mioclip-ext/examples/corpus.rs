@@ -183,6 +183,8 @@ fn main() {
                                 ActionKind::Builtin { .. } => "builtin",
                                 ActionKind::Module { .. } => "js module",
                                 ActionKind::Display => "display only",
+                                ActionKind::Submenu { .. } => "submenu",
+                                ActionKind::Separator => "separator",
                                 ActionKind::Unsupported { kind, .. } => {
                                     *unsupported_reasons.entry(kind).or_default() += 1;
                                     "unsupported"

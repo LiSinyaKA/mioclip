@@ -25,6 +25,7 @@ pub fn is_builtin(entry: &ExtensionEntry) -> bool {
 }
 
 /// One action on offer, plus where it came from.
+#[derive(Clone)]
 pub struct Offer {
     pub extension_id: String,
     pub action: CompiledAction,
@@ -37,13 +38,27 @@ pub struct Offer {
     pub item: Option<Arc<serde_json::Value>>,
 }
 
+/// Target dispatched when a live toolbar button is clicked.
+#[derive(Clone)]
+pub enum LiveAction {
+    /// Index into the top-level `Offer` list.
+    Top(usize),
+    /// Child action inside a static YAML `submenu:`.
+    Inline(Arc<Offer>),
+    /// Dynamic item returned by QuickJS `mioclip.showMenu(items)`.
+    DynamicMenuItem {
+        extension_id: String,
+        item: mioclip_exec::MenuItem,
+    },
+    /// Pops back one level on the toolbar submenu stack.
+    Back,
+}
+
 /// One button currently on the bar.
+#[derive(Clone)]
 pub struct LiveButton {
-    /// Index into `AppFrame::actions`. Stored explicitly because the visible
-    /// buttons are a filtered view — using a button's own position to index
-    /// the action list would fire the wrong one as soon as any action failed
-    /// to match.
-    pub action: usize,
+    /// Target executed or navigated when clicked.
+    pub target: LiveAction,
     /// What this button acts on: narrowed by requirements, then by regex.
     pub text: String,
     pub full_text: String,
@@ -60,6 +75,7 @@ pub struct LiveButton {
 
 pub struct Job {
     pub actions: Arc<Vec<Offer>>,
+    pub inline_offer: Option<Arc<Offer>>,
     pub options: Arc<HashMap<String, String>>,
     pub index: usize,
     pub text: String,
@@ -72,7 +88,23 @@ pub struct Job {
     pub policy: mioclip_core::manifest::ProcessActionPolicy,
 }
 
+impl Job {
+    pub fn active_offer(&self) -> Option<&Offer> {
+        self.inline_offer
+            .as_deref()
+            .or_else(|| self.actions.get(self.index))
+    }
+}
+
 impl LiveButton {
+    pub fn offer<'a>(&'a self, actions: &'a [Offer]) -> Option<&'a Offer> {
+        match &self.target {
+            LiveAction::Top(idx) => actions.get(*idx),
+            LiveAction::Inline(offer) => Some(offer.as_ref()),
+            LiveAction::DynamicMenuItem { .. } | LiveAction::Back => None,
+        }
+    }
+
     pub fn job(&self, actions: &Arc<Vec<Offer>>, options: &Arc<HashMap<String, String>>) -> Job {
         self.job_with_action_policy(actions, options, Default::default())
     }
@@ -106,10 +138,16 @@ impl LiveButton {
         options: &Arc<HashMap<String, String>>,
         policy: mioclip_core::manifest::ProcessActionPolicy,
     ) -> Job {
+        let (index, inline_offer) = match &self.target {
+            LiveAction::Top(idx) => (*idx, None),
+            LiveAction::Inline(offer) => (0, Some(Arc::clone(offer))),
+            LiveAction::DynamicMenuItem { .. } | LiveAction::Back => (usize::MAX, None),
+        };
         Job {
             actions: Arc::clone(actions),
+            inline_offer,
             options: Arc::clone(options),
-            index: self.action,
+            index,
             text: self.text.clone(),
             full_text: self.full_text.clone(),
             deferred: self.deferred.clone(),

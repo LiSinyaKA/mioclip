@@ -468,7 +468,7 @@ pub fn match_actions(
                 && offer.action.matcher.app_allows(&selection.process)
             {
                 raw_entries.push(Some(LiveButton {
-                    action: index,
+                    target: crate::types::LiveAction::Top(index),
                     text: String::new(),
                     full_text: String::new(),
                     process: selection.process.clone(),
@@ -502,8 +502,17 @@ pub fn match_actions(
                 else {
                     continue;
                 };
+                if matches!(
+                    offer.action.kind,
+                    mioclip_ext::runtime::CompiledKind::Submenu { .. }
+                ) {
+                    let children = match_submenu_children(selection, offer, options);
+                    if !children.iter().any(Option::is_some) {
+                        continue;
+                    }
+                }
                 raw_entries.push(Some(LiveButton {
-                    action: index,
+                    target: crate::types::LiveAction::Top(index),
                     text: hit.matched,
                     full_text: selection.text.clone(),
                     process: selection.process.clone(),
@@ -516,6 +525,82 @@ pub fn match_actions(
     }
 
     raw_entries
+}
+
+/// Evaluates the child entries of a static YAML `submenu:` action against `selection`.
+/// Preserves separators (dropping leading/trailing/consecutive ones).
+pub fn match_submenu_children(
+    selection: &Selection,
+    parent_offer: &Offer,
+    global_options: &HashMap<String, String>,
+) -> Vec<Option<LiveButton>> {
+    let mioclip_ext::runtime::CompiledKind::Submenu { items } = &parent_offer.action.kind else {
+        return Vec::new();
+    };
+    let effective_options = if !parent_offer.options.is_empty() {
+        &parent_offer.options
+    } else {
+        global_options
+    };
+    let offer_ctx = Context {
+        can_cut: selection.can_cut(),
+        can_paste: selection.can_paste(),
+        options: effective_options,
+        ..Context::default()
+    };
+
+    let mut out: Vec<Option<LiveButton>> = Vec::new();
+    let mut pending_sep = false;
+
+    for child in items {
+        if matches!(child.kind, mioclip_ext::runtime::CompiledKind::Separator) {
+            if out.iter().any(Option::is_some) {
+                pending_sep = true;
+            }
+            continue;
+        }
+        let Some(hit) = child
+            .matcher
+            .evaluate(&selection.text, &selection.process, &offer_ctx)
+        else {
+            continue;
+        };
+        let child_offer = Arc::new(Offer {
+            extension_id: parent_offer.extension_id.clone(),
+            action: child.clone(),
+            builtin: parent_offer.builtin,
+            is_separator: false,
+            custom_icon: None,
+            options: Arc::clone(&parent_offer.options),
+            boolean_options: Arc::clone(&parent_offer.boolean_options),
+            number_options: Arc::clone(&parent_offer.number_options),
+            item: parent_offer.item.clone(),
+        });
+        if matches!(
+            child.kind,
+            mioclip_ext::runtime::CompiledKind::Submenu { .. }
+        ) {
+            let nested = match_submenu_children(selection, &child_offer, global_options);
+            if !nested.iter().any(Option::is_some) {
+                continue;
+            }
+        }
+        if pending_sep {
+            out.push(None);
+            pending_sep = false;
+        }
+        out.push(Some(LiveButton {
+            target: crate::types::LiveAction::Inline(child_offer),
+            text: hit.matched,
+            full_text: selection.text.clone(),
+            process: selection.process.clone(),
+            deferred: None,
+            can_paste: selection.can_paste(),
+            can_cut: selection.can_cut(),
+        }));
+    }
+
+    out
 }
 
 pub fn option_value(
@@ -741,5 +826,50 @@ mod tests {
         assert_eq!(item["port"], 8080);
         assert_eq!(item["active"], true);
         assert_eq!(item["enabled"], true);
+    }
+
+    #[test]
+    fn match_actions_hides_empty_submenu_and_returns_matching_children() {
+        let val = serde_json::json!({
+            "name": "Format",
+            "submenu": [
+                { "title": "Bold", "key combo": "ctrl b", "requirements": ["text", "paste"] },
+                { "separator": true },
+                { "title": "Copy", "command": "copy", "requirements": ["text"] }
+            ]
+        });
+        let built = Extension::from_value(&val).unwrap();
+        let entry = ExtensionEntry {
+            path: PathBuf::from("Format.mioclipext"),
+            identifier: Some("ext.format".into()),
+            state: ExtensionState::Enabled,
+            warnings: Vec::new(),
+            error: None,
+            name: built.extension.name.clone(),
+            action_count: built.extension.actions.len(),
+            extension: Some(built.extension),
+        };
+        let offers = compose(&[entry], &HashMap::new(), &HashMap::new());
+        assert_eq!(offers.len(), 1);
+
+        let mut sel = Selection::default();
+        sel.text = "hello".into();
+        sel.is_editable = false;
+        let top = match_actions(&sel, &offers, &HashMap::new());
+        assert_eq!(top.iter().filter(|x| x.is_some()).count(), 1);
+
+        // Read-only selection: only "Copy" matches, so redundant separator is omitted.
+        let children_ro = match_submenu_children(&sel, &offers[0], &HashMap::new());
+        assert_eq!(children_ro.len(), 1);
+        assert_eq!(
+            children_ro[0].as_ref().unwrap().offer(&offers).unwrap().action.title,
+            "Copy"
+        );
+
+        // Editable selection: Bold + separator + Copy all appear.
+        sel.is_editable = true;
+        let children_rw = match_submenu_children(&sel, &offers[0], &HashMap::new());
+        assert_eq!(children_rw.len(), 3);
+        assert!(children_rw[1].is_none());
     }
 }

@@ -13,7 +13,7 @@ use crate::ui::controls::button_tooltip;
 use crate::ui::icons::{IconName, icon, resolve_icon_name, svg_icon, valid_inline_svg};
 use crate::ui::surface::text_primary;
 
-pub const BAR_HEIGHT: f32 = 43.0;
+pub const BAR_HEIGHT: f32 = 38.0;
 pub const BAR_PAD_X: f32 = 16.0;
 pub const BAR_PAD_TOP: f32 = 12.0;
 pub const BAR_PAD_BOTTOM: f32 = 18.0;
@@ -113,21 +113,23 @@ fn action_caption(action: &ActionOffer) -> String {
 }
 
 pub fn action_width(action: &ActionOffer) -> f32 {
-    if has_vector_icon(action) {
-        35.0
+    if action.is_back {
+        24.0
+    } else if has_vector_icon(action) {
+        28.0
     } else {
         let cap = action_caption(action);
         let text_w: f32 = cap
             .chars()
             .map(|c| if (c as u32) > 127 { 13.5 } else { 7.8 })
             .sum();
-        (19.0 + text_w).round().min(132.0)
+        (10.0 + text_w).round().min(132.0)
     }
 }
 
 pub fn bar_width(items: &[ActionOffer]) -> f32 {
-    items.iter().fold(10.0, |w, a| {
-        w + action_width(a) + if a.separator { 9.0 } else { 0.0 }
+    items.iter().fold(6.0, |w, a| {
+        w + action_width(a) + if a.separator { 5.0 } else { 0.0 }
     })
 }
 
@@ -174,8 +176,8 @@ pub fn confirm_label_for(action: Option<&ActionOffer>) -> String {
 
 pub fn confirmation_pill(label: impl IntoReactive<SharedString>, anim: Option<&Motion>) -> View {
     let mut v = view()
-        .h(px(38.0))
-        .px(px(14.0))
+        .h(px(35.0))
+        .px(px(12.0))
         .rounded_full()
         .bg(AdaptiveColor::new(
             rgb(0xFFFFFF).opacity(0.97),
@@ -405,22 +407,22 @@ pub fn action_spinner() -> CanvasView {
             .line_cap(LineCap::Round)
             .stroke_color(track)
             .begin_path()
-            .arc(8.5, 8.5, 6.2, Radians(0.0), Radians(std::f32::consts::TAU))
+            .arc(8.0, 8.0, 5.8, Radians(0.0), Radians(std::f32::consts::TAU))
             .stroke()
             .stroke_color(head)
-            .translate(8.5, 8.5)
+            .translate(8.0, 8.0)
             .rotate(&angle)
             .begin_path()
             .arc(
                 0.0,
                 0.0,
-                6.2,
+                5.8,
                 Radians(-std::f32::consts::FRAC_PI_2),
                 Radians(-std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * 0.32),
             )
             .stroke()
     })
-    .size(px(17.0))
+    .size(px(16.0))
 }
 
 pub type PendingActionState = (Signal<Option<usize>>, Signal<Option<usize>>);
@@ -437,6 +439,8 @@ pub fn action_button(
     let pressing = stored(false);
     let confirm_token = stored(0_u64);
     let deferred_wait = action.deferred_wait;
+    let has_submenu = action.has_submenu;
+    let is_back = action.is_back;
     let w = action_width(&action);
     let has_sep = action.separator;
     let inline_svg = valid_inline_svg(action.icon.as_deref());
@@ -463,17 +467,17 @@ pub fn action_button(
             when(
                 move || confirmed.get(),
                 || {
-                    icon(IconName::Check, 17.0, 2.5, move || {
+                    icon(IconName::Check, 16.0, 2.5, move || {
                         theme().primary_foreground
                     })
                 },
             )
             .otherwise(move || {
                 if let Some(svg_str) = &svg_for_branch {
-                    svg_icon(svg_str.clone(), 17.5, move || theme().popover_foreground)
+                    svg_icon(svg_str.clone(), 16.5, move || theme().popover_foreground)
                         .into_element()
                 } else if let Some(name) = resolved_icon {
-                    icon(name, 17.5, 2.0, move || theme().popover_foreground).into_element()
+                    icon(name, 16.5, 2.0, move || theme().popover_foreground).into_element()
                 } else {
                     view().into_element()
                 }
@@ -481,7 +485,7 @@ pub fn action_button(
             .into_element()
         } else {
             text(cap.clone())
-                .text_size(px(12.5))
+                .text_size(px(12.0))
                 .number_of_lines(1)
                 .style_with(move |s| {
                     if confirmed.get() {
@@ -503,9 +507,9 @@ pub fn action_button(
         .items_center()
         .child(has_sep.then(|| {
             view()
-                .h(px(18.0))
+                .h(px(16.0))
                 .w(px(1.0))
-                .mx(px(4.0))
+                .mx(px(2.0))
                 .bg(AdaptiveColor::new(
                     rgb(0x000000).opacity(0.09),
                     rgb(0xFFFFFF).opacity(0.12),
@@ -517,10 +521,10 @@ pub fn action_button(
                 .selected(move || confirmed.get())
                 .tooltip(button_tooltip(title))
                 .w(px(w))
-                .h(px(35.0))
+                .h(px(32.0))
                 .items_center()
                 .justify_center()
-                .rounded(px(8.0))
+                .rounded(px(7.5))
                 .focus_visible(|s| s.border_1().border_color(move || theme().primary))
                 .hover(move |s| {
                     if confirmed.get() {
@@ -579,7 +583,7 @@ pub fn action_button(
                     if is_any_pending_untracked() {
                         return;
                     }
-                    if show_confirm() && !deferred_wait {
+                    if show_confirm() && !deferred_wait && !has_submenu && !is_back {
                         confirmed.set(true);
                         let tok = confirm_token.with(|t| {
                             *t += 1;
@@ -608,7 +612,20 @@ pub fn action_button(
                         .justify_center()
                         .bind_motion(&press_motion)
                         .child(inner),
-                ),
+                )
+                .child(has_submenu.then(|| {
+                    view()
+                        .absolute()
+                        .right(px(3.0))
+                        .bottom(px(3.0))
+                        .w(px(3.5))
+                        .h(px(3.5))
+                        .rounded_full()
+                        .bg(AdaptiveColor::new(
+                            rgb(0x000000).opacity(0.42),
+                            rgb(0xFFFFFF).opacity(0.48),
+                        ))
+                })),
         )
 }
 
@@ -636,7 +653,7 @@ pub fn action_toolbar(
             .flex_row()
             .items_center()
             .justify_center()
-            .rounded(px(11.0))
+            .rounded(px(10.0))
             .bg(AdaptiveColor::new(
                 rgb(0xFFFFFF).opacity(0.96),
                 rgb(0x242426).opacity(0.95),
@@ -646,8 +663,8 @@ pub fn action_toolbar(
                 rgb(0x000000).opacity(0.08),
                 rgb(0xFFFFFF).opacity(0.13),
             ))
-            .px_1()
-            .py(px(3.0))
+            .px(px(2.0))
+            .py(px(2.0))
             .shadow_xl();
 
         if wrapping {

@@ -129,12 +129,16 @@ pub fn ToolbarFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> impl IntoEleme
             icon: Some("copy".to_owned()),
             separator: false,
             deferred_wait: false,
+            has_submenu: false,
+            is_back: false,
         },
         ActionOffer {
             title: "搜索".to_owned(),
             icon: Some("search".to_owned()),
             separator: false,
             deferred_wait: false,
+            has_submenu: false,
+            is_back: false,
         },
     ];
     let pressed = signal(0_u64);
@@ -183,6 +187,8 @@ pub fn SelectionBarOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> im
             icon: Some("copy".to_owned()),
             separator: false,
             deferred_wait: false,
+            has_submenu: false,
+            is_back: false,
         }],
     });
     let ctrl = SelectionBarController::new();

@@ -1628,6 +1628,7 @@ dependencies = [
  "mioclip-core",
  "mioclip-ext",
  "quickjs-jit",
+ "serde",
  "serde_json",
  "thiserror",
  "tracing",

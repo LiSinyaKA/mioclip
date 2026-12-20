@@ -85,6 +85,10 @@ pub enum CompiledKind {
         path: String,
     },
     Display,
+    Submenu {
+        items: Vec<CompiledAction>,
+    },
+    Separator,
     Unsupported {
         kind: &'static str,
         reason: &'static str,
@@ -194,6 +198,35 @@ fn compile_action_in(
         },
         ActionKind::Module { path } => CompiledKind::Module { path: path.clone() },
         ActionKind::Display => CompiledKind::Display,
+        ActionKind::Separator => CompiledKind::Separator,
+        ActionKind::Submenu { items } => {
+            let mut compiled_items = Vec::with_capacity(items.len());
+            for child in items {
+                let (c, mut cw) = compile_action_in(child, base)?;
+                warnings.append(&mut cw);
+                if matches!(c.kind, CompiledKind::Separator) {
+                    if !compiled_items.is_empty()
+                        && !matches!(
+                            compiled_items.last().map(|a: &CompiledAction| &a.kind),
+                            Some(CompiledKind::Separator)
+                        )
+                    {
+                        compiled_items.push(c);
+                    }
+                } else {
+                    compiled_items.push(c);
+                }
+            }
+            while matches!(
+                compiled_items.last().map(|a| &a.kind),
+                Some(CompiledKind::Separator)
+            ) {
+                compiled_items.pop();
+            }
+            CompiledKind::Submenu {
+                items: compiled_items,
+            }
+        }
         ActionKind::Unsupported { kind, reason } => CompiledKind::Unsupported { kind, reason },
     };
 
@@ -226,6 +259,8 @@ fn default_title(kind: &ActionKind) -> String {
         ActionKind::JavaScript { .. } => "JavaScript".into(),
         ActionKind::Module { .. } => "Extension action".into(),
         ActionKind::Display => "Info".into(),
+        ActionKind::Submenu { .. } => "Submenu".into(),
+        ActionKind::Separator => String::new(),
         ActionKind::Unsupported { kind, .. } => (*kind).into(),
     }
 }
@@ -361,5 +396,33 @@ mod tests {
         assert_eq!(action.after, Some(Step::PasteResult));
         assert!(action.restore_pasteboard);
         assert!(action.stay_visible);
+    }
+
+    #[test]
+    fn compiles_submenu_and_cleans_redundant_separators() {
+        let compiled = compile_extension_in(
+            &extension(json!({
+                "name": "MD",
+                "submenu": [
+                    { "separator": true },
+                    { "title": "Bold", "key combo": "ctrl b" },
+                    { "separator": true },
+                    { "separator": true },
+                    { "title": "Italic", "key combo": "ctrl i" },
+                    { "separator": true }
+                ]
+            })),
+            Some(std::path::Path::new("C:\\ext\\md")),
+        )
+        .unwrap();
+        assert_eq!(compiled.actions.len(), 1);
+        let CompiledKind::Submenu { items } = &compiled.actions[0].kind else {
+            panic!("expected compiled submenu");
+        };
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].title, "Bold");
+        assert_eq!(items[0].base.as_deref(), Some(std::path::Path::new("C:\\ext\\md")));
+        assert!(matches!(items[1].kind, CompiledKind::Separator));
+        assert_eq!(items[2].title, "Italic");
     }
 }

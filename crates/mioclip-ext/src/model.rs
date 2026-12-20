@@ -135,6 +135,12 @@ pub enum ActionKind {
     /// Shows a label and does nothing when clicked. Legitimate: several
     /// official extensions exist only to display a computed value.
     Display,
+    /// Opens a submenu of child actions inside the toolbar.
+    Submenu {
+        items: Vec<Action>,
+    },
+    /// Visual divider between buttons inside a submenu.
+    Separator,
     /// Recognised but not runnable on Windows. Kept rather than dropped so the
     /// import report can say what was lost and why.
     Unsupported {
@@ -143,7 +149,7 @@ pub enum ActionKind {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Action {
     pub title: Option<String>,
     pub icon: Option<String>,
@@ -341,10 +347,10 @@ impl Extension {
 
         let platforms = build_platforms(root.get("platforms"));
 
-        let action_values = collect_action_values(root, &mut warnings);
+        let action_values = collect_action_values(root);
         let mut actions = Vec::new();
         for (index, value) in action_values.iter().enumerate() {
-            match build_action(value, &mut warnings) {
+            match build_action_at_depth(value, 0, &mut warnings) {
                 Some(action) => actions.push(action),
                 None => warnings.push(format!(
                     "action {} has no recognised type; skipped",
@@ -389,7 +395,7 @@ fn build_platforms(val: Option<&Value>) -> Vec<Platform> {
 ///
 /// Three shapes are valid: an `actions` array, a single `action` object, or
 /// neither — in which case the config's own top level *is* the action.
-fn collect_action_values(root: &Value, warnings: &mut Vec<String>) -> Vec<Value> {
+fn collect_action_values(root: &Value) -> Vec<Value> {
     let raw: Vec<Value> = match (root.get("actions"), root.get("action")) {
         (Some(Value::Array(items)), _) => items.clone(),
         (Some(one @ Value::Object(_)), _) => vec![one.clone()],
@@ -397,12 +403,6 @@ fn collect_action_values(root: &Value, warnings: &mut Vec<String>) -> Vec<Value>
         (_, Some(one @ Value::Object(_))) => vec![one.clone()],
         _ => vec![root.clone()],
     };
-
-    // Submenu entries are excluded from the cascade by the same rule PopClip
-    // documents; they are not handled yet, so flag rather than mis-handle.
-    if root.get("submenu").is_some() {
-        warnings.push("submenu is not supported yet; its entries were ignored".into());
-    }
 
     raw.into_iter()
         .map(|mut action| {
@@ -414,14 +414,51 @@ fn collect_action_values(root: &Value, warnings: &mut Vec<String>) -> Vec<Value>
                         target.insert((*key).to_string(), inherited.clone());
                     }
                 }
+                // Top-level submenu extension: fall back to extension name/icon when title/icon absent.
+                if target.get("submenu").is_some_and(Value::is_array) {
+                    if !target.contains_key("title")
+                        && let Some(name) = source.get("name")
+                    {
+                        target.insert("title".to_string(), name.clone());
+                    }
+                    if !target.contains_key("icon")
+                        && let Some(icon) = source.get("icon")
+                    {
+                        target.insert("icon".to_string(), icon.clone());
+                    }
+                }
             }
             action
         })
         .collect()
 }
 
-fn build_action(value: &Value, warnings: &mut Vec<String>) -> Option<Action> {
-    let kind = action_kind(value, warnings)?;
+const MAX_SUBMENU_DEPTH: usize = 4;
+
+fn build_action_at_depth(value: &Value, depth: usize, warnings: &mut Vec<String>) -> Option<Action> {
+    if depth > 0
+        && value.get("separator").and_then(Value::as_bool) == Some(true)
+    {
+        return Some(Action {
+            title: None,
+            icon: None,
+            identifier: None,
+            requirements: Requirements::default(),
+            regex: None,
+            required_apps: Vec::new(),
+            excluded_apps: Vec::new(),
+            before: None,
+            after: None,
+            stay_visible: false,
+            restore_pasteboard: false,
+            from_option: None,
+            icon_field: None,
+            title_field: None,
+            kind: ActionKind::Separator,
+        });
+    }
+
+    let kind = action_kind(value, depth, warnings)?;
 
     let (requirements, requirement_warnings) = match value.get("requirements") {
         Some(Value::Array(items)) => {
@@ -484,7 +521,37 @@ fn build_action(value: &Value, warnings: &mut Vec<String>) -> Option<Action> {
 }
 
 /// Decide an action's type from which key is present.
-fn action_kind(value: &Value, warnings: &mut Vec<String>) -> Option<ActionKind> {
+fn action_kind(value: &Value, depth: usize, warnings: &mut Vec<String>) -> Option<ActionKind> {
+    if let Some(Value::Array(sub_items)) = value.get("submenu") {
+        if depth >= MAX_SUBMENU_DEPTH {
+            warnings.push(format!(
+                "submenu nesting exceeds maximum depth ({MAX_SUBMENU_DEPTH}); skipped"
+            ));
+            return None;
+        }
+        let mut items = Vec::with_capacity(sub_items.len());
+        let mut has_action = false;
+        for (idx, item_val) in sub_items.iter().enumerate() {
+            match build_action_at_depth(item_val, depth + 1, warnings) {
+                Some(child) => {
+                    if !matches!(child.kind, ActionKind::Separator) {
+                        has_action = true;
+                    }
+                    items.push(child);
+                }
+                None => warnings.push(format!(
+                    "submenu item {} has no recognised type; skipped",
+                    idx + 1
+                )),
+            }
+        }
+        if !has_action {
+            warnings.push("submenu has no runnable child actions; skipped".into());
+            return None;
+        }
+        return Some(ActionKind::Submenu { items });
+    }
+
     if let Some(url) = value.get("url").and_then(as_string) {
         return Some(ActionKind::Url {
             url,
@@ -1565,5 +1632,39 @@ mod tests {
         assert_eq!(tokens.len(), 1);
         assert_eq!(tokens[0].token, "{{clipboard:trim}}");
         assert_eq!(tokens[0].label, "剪贴板（去首尾空白）");
+    }
+
+    #[test]
+    fn parses_top_level_and_nested_submenus_with_separators_and_depth_guard() {
+        let built = build(json!({
+            "name": "Format Menu",
+            "icon": "text:F",
+            "submenu": [
+                { "title": "Bold", "key combo": "ctrl b" },
+                { "separator": true },
+                {
+                    "title": "More",
+                    "submenu": [
+                        { "title": "Italic", "key combo": "ctrl i" }
+                    ]
+                }
+            ]
+        }));
+        assert_eq!(built.extension.actions.len(), 1);
+        assert_eq!(built.extension.actions[0].title.as_deref(), Some("Format Menu"));
+        assert_eq!(built.extension.actions[0].icon.as_deref(), Some("text:F"));
+        let ActionKind::Submenu { items } = &built.extension.actions[0].kind else {
+            panic!("expected submenu action");
+        };
+        assert_eq!(items.len(), 3);
+        assert!(matches!(items[1].kind, ActionKind::Separator));
+        assert!(matches!(items[2].kind, ActionKind::Submenu { .. }));
+
+        // Exceeding MAX_SUBMENU_DEPTH emits a warning and skips deep submenu cleanly.
+        let deep = Extension::from_value(&json!({
+            "name": "Too Deep",
+            "submenu": [{ "title": "L1", "submenu": [{ "title": "L2", "submenu": [{ "title": "L3", "submenu": [{ "title": "L4", "submenu": [{ "title": "L5", "url": "https://x.com" }] }] }] }] }]
+        }));
+        assert!(matches!(deep, Err(ModelError::NoActions)));
     }
 }

@@ -127,6 +127,10 @@ pub struct ActionOffer {
     pub separator: bool,
     #[serde(default)]
     pub deferred_wait: bool,
+    #[serde(default)]
+    pub has_submenu: bool,
+    #[serde(default)]
+    pub is_back: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

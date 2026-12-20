@@ -287,12 +287,16 @@ fn sample_snapshot() -> AppSnapshot {
                 icon: Some("copy".into()),
                 separator: false,
                 deferred_wait: false,
+                has_submenu: false,
+                is_back: false,
             },
             ActionOffer {
                 title: "Translate".into(),
                 icon: Some("translate".into()),
                 separator: false,
                 deferred_wait: false,
+                has_submenu: false,
+                is_back: false,
             },
         ]),
         apps: vec![AppRuleItem {

@@ -186,13 +186,35 @@ pub trait AppBackend: Send + Sync + 'static {
 }
 
 pub(crate) type PopupAnchor = (f64, f64, &'static str, isize);
+pub(crate) type BarFrame = (Vec<LiveButton>, Vec<serde_json::Value>);
 
-pub(crate) struct PreparedRun {
-    pub(crate) job: mioclip_runtime::types::Job,
-    pub(crate) modifiers: mioclip_ext::keycombo::Modifiers,
-    pub(crate) stay: bool,
-    pub(crate) needs_deferred_wait: bool,
-    pub(crate) anchor: Option<PopupAnchor>,
+pub(crate) enum PreparedAction {
+    StayImmediate,
+    RunJob {
+        job: mioclip_runtime::types::Job,
+        modifiers: mioclip_ext::keycombo::Modifiers,
+        stay: bool,
+        needs_deferred_wait: bool,
+        anchor: Option<PopupAnchor>,
+        prev_view: BarFrame,
+    },
+    RunMenuItem {
+        item: mioclip_exec::MenuItem,
+        can_paste: bool,
+        process: String,
+        policy: mioclip_core::manifest::ProcessActionPolicy,
+        modifiers: mioclip_ext::keycombo::Modifiers,
+        anchor: Option<PopupAnchor>,
+        prev_view: BarFrame,
+    },
+    OpenDeferredSubmenu {
+        offer: Arc<Offer>,
+        options: Arc<HashMap<String, String>>,
+        selection: mioclip_core::Selection,
+        policy: mioclip_core::manifest::ProcessActionPolicy,
+        source_hwnd: isize,
+        prev_view: BarFrame,
+    },
 }
 
 pub(crate) struct Model {
@@ -205,6 +227,9 @@ pub(crate) struct Model {
     pub(crate) actions: Arc<Vec<Offer>>,
     pub(crate) options: Arc<HashMap<String, String>>,
     pub(crate) buttons: Vec<LiveButton>,
+    pub(crate) current_labels: Vec<serde_json::Value>,
+    pub(crate) bar_stack: Vec<BarFrame>,
+    pub(crate) last_selection: Option<mioclip_core::Selection>,
     pub(crate) source: isize,
     pub(crate) last_anchor: Option<PopupAnchor>,
     pub(crate) event: String,
@@ -331,6 +356,9 @@ pub(crate) static MODEL: LazyLock<Mutex<Model>> = LazyLock::new(|| {
         actions: Arc::new(actions),
         options: Arc::new(options),
         buttons: vec![],
+        current_labels: vec![],
+        bar_stack: vec![],
+        last_selection: None,
         source: 0,
         last_anchor: None,
         event: String::new(),
@@ -391,6 +419,9 @@ impl Model {
     fn dismiss(&mut self) {
         let was_active = self.source != 0 || !self.buttons.is_empty();
         self.buttons.clear();
+        self.current_labels.clear();
+        self.bar_stack.clear();
+        self.last_selection = None;
         self.source = 0;
         self.shared.set_bar_hwnd(0);
         if was_active {
@@ -648,24 +679,175 @@ impl Model {
         Ok(())
     }
 
-    fn prepare_run(&mut self, revision: u32, index: u32) -> Option<PreparedRun> {
+    fn emit_bar_view(
+        &mut self,
+        buttons: Vec<LiveButton>,
+        labels: Vec<serde_json::Value>,
+    ) -> bool {
+        let Some((x, y, place, _)) = self.last_anchor else {
+            return false;
+        };
+        let rev = self.revision.wrapping_add(1);
+        self.revision = rev;
+        self.buttons = buttons;
+        self.current_labels = labels.clone();
+        self.event = json!({
+            "x": x,
+            "y": y,
+            "place": place,
+            "labels": labels,
+            "rev": rev,
+        })
+        .to_string();
+        EVENT_WAITER.notify();
+        true
+    }
+
+    fn push_submenu_view(
+        &mut self,
+        prev_view: BarFrame,
+        child_buttons: Vec<LiveButton>,
+        mut child_labels: Vec<serde_json::Value>,
+    ) -> bool {
+        if child_buttons.is_empty() || self.last_anchor.is_none() {
+            return false;
+        }
+        let back_title = if self.is_english() { "Back" } else { "返回" };
+        let back_btn = LiveButton {
+            target: mioclip_runtime::types::LiveAction::Back,
+            text: String::new(),
+            full_text: String::new(),
+            process: child_buttons[0].process.clone(),
+            deferred: None,
+            can_paste: child_buttons[0].can_paste,
+            can_cut: child_buttons[0].can_cut,
+        };
+        let back_label = json!({
+            "title": back_title,
+            "icon": "chevronLeft",
+            "separator": false,
+            "deferredWait": false,
+            "hasSubmenu": false,
+            "isBack": true,
+        });
+        if let Some(first) = child_labels.first_mut().and_then(serde_json::Value::as_object_mut) {
+            first.insert("separator".into(), json!(true));
+        }
+        let mut buttons = Vec::with_capacity(child_buttons.len() + 1);
+        buttons.push(back_btn);
+        buttons.extend(child_buttons);
+        let mut labels = Vec::with_capacity(child_labels.len() + 1);
+        labels.push(back_label);
+        labels.extend(child_labels);
+        self.bar_stack.push(prev_view);
+        self.emit_bar_view(buttons, labels)
+    }
+
+    fn build_submenu_entries(
+        raw_children: Vec<Option<LiveButton>>,
+        actions: &[Offer],
+    ) -> (Vec<LiveButton>, Vec<serde_json::Value>) {
+        let mut buttons = Vec::new();
+        let mut labels = Vec::new();
+        let mut sep = false;
+        for entry in raw_children {
+            let Some(btn) = entry else {
+                sep = !buttons.is_empty();
+                continue;
+            };
+            let Some(offer) = btn.offer(actions) else {
+                continue;
+            };
+            labels.push(offer_label(offer, sep, false));
+            buttons.push(btn);
+            sep = false;
+        }
+        (buttons, labels)
+    }
+
+    fn prepare_action(&mut self, revision: u32, index: u32) -> Option<PreparedAction> {
         let fg = win::foreground_window();
         if self.revision != revision || fg != Some(win::to_hwnd(self.source)) {
             return None;
         }
-        let button = self.buttons.get(index as usize)?;
+        let button = self.buttons.get(index as usize)?.clone();
+        let prev_view = (self.buttons.clone(), self.current_labels.clone());
         let source_snap = win::window_snapshot(win::to_hwnd(self.source), Some(&button.process));
         let policy = self.compiled_rules.action_policy_for_window(&source_snap);
-        let job = button.job_with_action_policy(&self.actions, &self.options, policy);
-        let ext_id = self.actions[button.action].extension_id.clone();
-        self.stats.record_extension(&ext_id, stats::LocalNow::now());
-        let stay = job.actions[job.index].action.stay_visible;
+        let modifiers = mioclip_exec::current_modifiers();
         let anchor = self.last_anchor;
+
+        match &button.target {
+            mioclip_runtime::types::LiveAction::Back => {
+                if let Some((prev_buttons, prev_labels)) = self.bar_stack.pop() {
+                    self.emit_bar_view(prev_buttons, prev_labels);
+                    return Some(PreparedAction::StayImmediate);
+                }
+                return None;
+            }
+            mioclip_runtime::types::LiveAction::DynamicMenuItem { extension_id, item } => {
+                self.stats.record_extension(extension_id, stats::LocalNow::now());
+                self.buttons.clear();
+                self.current_labels.clear();
+                self.bar_stack.clear();
+                self.last_selection = None;
+                self.source = 0;
+                self.shared.set_bar_hwnd(0);
+                if self.event == "hide" {
+                    self.event.clear();
+                }
+                #[cfg(windows)]
+                unsafe {
+                    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                }
+                return Some(PreparedAction::RunMenuItem {
+                    item: item.clone(),
+                    can_paste: button.can_paste,
+                    process: button.process,
+                    policy,
+                    modifiers,
+                    anchor,
+                    prev_view,
+                });
+            }
+            mioclip_runtime::types::LiveAction::Top(_)
+            | mioclip_runtime::types::LiveAction::Inline(_) => {}
+        }
+
+        let offer = button.offer(&self.actions)?.clone();
+        if matches!(
+            offer.action.kind,
+            mioclip_ext::runtime::CompiledKind::Submenu { .. }
+        ) {
+            if button.deferred.is_some()
+                && let Some(sel) = self.last_selection.clone()
+            {
+                return Some(PreparedAction::OpenDeferredSubmenu {
+                    offer: Arc::new(offer),
+                    options: Arc::clone(&self.options),
+                    selection: sel,
+                    policy,
+                    source_hwnd: self.source,
+                    prev_view,
+                });
+            }
+            if let Some(sel) = self.last_selection.clone() {
+                let raw = catalog::match_submenu_children(&sel, &offer, &self.options);
+                let (c_btns, c_lbls) = Self::build_submenu_entries(raw, &self.actions);
+                if !c_btns.is_empty() && self.push_submenu_view(prev_view, c_btns, c_lbls) {
+                    return Some(PreparedAction::StayImmediate);
+                }
+            }
+            return None;
+        }
+
+        let job = button.job_with_action_policy(&self.actions, &self.options, policy);
+        self.stats
+            .record_extension(&offer.extension_id, stats::LocalNow::now());
+        let stay = offer.action.stay_visible;
         let needs_deferred_wait = job.deferred.is_some()
-            && !action_runner::is_direct_keystroke_builtin(
-                &job.actions[job.index].action,
-                &job.policy,
-            );
+            && !action_runner::is_direct_keystroke_builtin(&offer.action, &job.policy);
         #[cfg(windows)]
         unsafe {
             use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
@@ -673,24 +855,31 @@ impl Model {
         }
         if !stay {
             self.buttons.clear();
+            self.current_labels.clear();
+            self.bar_stack.clear();
+            self.last_selection = None;
             self.source = 0;
             self.shared.set_bar_hwnd(0);
             if self.event == "hide" {
                 self.event.clear();
             }
         }
-        let modifiers = mioclip_exec::current_modifiers();
-        Some(PreparedRun {
+        Some(PreparedAction::RunJob {
             job,
             modifiers,
             stay,
             needs_deferred_wait,
             anchor,
+            prev_view,
         })
     }
 }
 
-fn deliver_feedback(anchor: Option<PopupAnchor>, feedback: action_runner::ActionFeedback) {
+fn deliver_feedback(
+    anchor: Option<PopupAnchor>,
+    prev_view: Option<BarFrame>,
+    feedback: action_runner::ActionFeedback,
+) {
     let Some((x, y, place, source_hwnd)) = anchor else {
         return;
     };
@@ -698,28 +887,104 @@ fn deliver_feedback(anchor: Option<PopupAnchor>, feedback: action_runner::Action
     if win::foreground_window() != Some(win::to_hwnd(source_hwnd)) {
         return;
     }
-    let (text, ok, pastable) = match feedback {
-        action_runner::ActionFeedback::Result { text, pastable } => (text, true, pastable),
-        action_runner::ActionFeedback::Error { message } => (message, false, false),
-    };
-    let mut m = MODEL.lock().unwrap();
-    let rev = m.revision.wrapping_add(1);
-    m.revision = rev;
-    m.buttons.clear();
-    m.source = source_hwnd;
-    m.shared.set_bar_hwnd(0);
-    m.event = json!({
-        "kind": "result",
-        "x": x,
-        "y": y,
-        "place": place,
-        "rev": rev,
-        "text": text,
-        "ok": ok,
-        "pastable": pastable,
-    })
-    .to_string();
-    EVENT_WAITER.notify();
+    match feedback {
+        action_runner::ActionFeedback::Menu {
+            extension_id,
+            items,
+        } => {
+            if items.is_empty() {
+                return;
+            }
+            let mut m = MODEL.lock().unwrap();
+            m.last_anchor = Some((x, y, place, source_hwnd));
+            m.source = source_hwnd;
+            let base_prev = prev_view.unwrap_or_else(|| (Vec::new(), Vec::new()));
+            let proc_name = base_prev
+                .0
+                .first()
+                .map(|b| b.process.clone())
+                .unwrap_or_default();
+            let can_paste = base_prev.0.first().is_some_and(|b| b.can_paste);
+            let can_cut = base_prev.0.first().is_some_and(|b| b.can_cut);
+            let mut child_buttons = Vec::with_capacity(items.len());
+            let mut child_labels = Vec::with_capacity(items.len());
+            for item in items {
+                let icon = item
+                    .icon
+                    .clone()
+                    .unwrap_or_else(|| format!("text:{}", item.title));
+                let sep = item.separator;
+                let title = item.title.clone();
+                child_buttons.push(LiveButton {
+                    target: mioclip_runtime::types::LiveAction::DynamicMenuItem {
+                        extension_id: extension_id.clone(),
+                        item,
+                    },
+                    text: String::new(),
+                    full_text: String::new(),
+                    process: proc_name.clone(),
+                    deferred: None,
+                    can_paste,
+                    can_cut,
+                });
+                child_labels.push(json!({
+                    "title": title,
+                    "icon": icon,
+                    "separator": sep,
+                    "deferredWait": false,
+                    "hasSubmenu": false,
+                    "isBack": false,
+                }));
+            }
+            m.push_submenu_view(base_prev, child_buttons, child_labels);
+        }
+        action_runner::ActionFeedback::Result { text, pastable } => {
+            let mut m = MODEL.lock().unwrap();
+            let rev = m.revision.wrapping_add(1);
+            m.revision = rev;
+            m.buttons.clear();
+            m.current_labels.clear();
+            m.bar_stack.clear();
+            m.last_selection = None;
+            m.source = source_hwnd;
+            m.shared.set_bar_hwnd(0);
+            m.event = json!({
+                "kind": "result",
+                "x": x,
+                "y": y,
+                "place": place,
+                "rev": rev,
+                "text": text,
+                "ok": true,
+                "pastable": pastable,
+            })
+            .to_string();
+            EVENT_WAITER.notify();
+        }
+        action_runner::ActionFeedback::Error { message } => {
+            let mut m = MODEL.lock().unwrap();
+            let rev = m.revision.wrapping_add(1);
+            m.revision = rev;
+            m.buttons.clear();
+            m.current_labels.clear();
+            m.bar_stack.clear();
+            m.last_selection = None;
+            m.source = source_hwnd;
+            m.shared.set_bar_hwnd(0);
+            m.event = json!({
+                "kind": "result",
+                "x": x,
+                "y": y,
+                "place": place,
+                "rev": rev,
+                "text": message,
+                "ok": false,
+                "pastable": false,
+            })
+            .to_string();
+            EVENT_WAITER.notify();
+        }
+    }
 }
 
 fn offer_label(offer: &Offer, separator: bool, deferred_wait: bool) -> serde_json::Value {
@@ -728,6 +993,11 @@ fn offer_label(offer: &Offer, separator: bool, deferred_wait: bool) -> serde_jso
         "icon": offer.custom_icon.as_ref().or(offer.action.icon.as_ref()),
         "separator": separator,
         "deferredWait": deferred_wait,
+        "hasSubmenu": matches!(
+            offer.action.kind,
+            mioclip_ext::runtime::CompiledKind::Submenu { .. }
+        ),
+        "isBack": false,
     })
 }
 
@@ -766,7 +1036,9 @@ fn deliver(event: Message) {
             separator = !buttons.is_empty();
             continue;
         };
-        let offer = &m.actions[button.action];
+        let Some(offer) = button.offer(&m.actions) else {
+            continue;
+        };
         let deferred_wait = button.deferred.is_some()
             && deferred_policy
                 .as_ref()
@@ -795,9 +1067,9 @@ fn deliver(event: Message) {
     let scale = unsafe { GetDpiForWindow(win::to_hwnd(s.hwnd)) }.max(96) as f64 / 96.;
     #[cfg(not(windows))]
     let scale = 1.0_f64;
-    let placed_above = anchor.place == Place::Above && anchor.avoid_top as f64 > 47. * scale;
+    let placed_above = anchor.place == Place::Above && anchor.avoid_top as f64 > 42. * scale;
     let y = if placed_above {
-        anchor.avoid_top as f64 / scale - 43.
+        anchor.avoid_top as f64 / scale - 38.
     } else if anchor.place == Place::Above
         && s.pos_level != mioclip_core::PosLevel::SelFull
         && (anchor.avoid_bottom - s.mouse_end.y) as f64 > 240. * scale
@@ -817,6 +1089,9 @@ fn deliver(event: Message) {
     let anchor_x = anchor.x as f64 / scale;
     let place_str = if placed_above { "above" } else { "below" };
     m.last_anchor = Some((anchor_x, y, place_str, s.hwnd));
+    m.bar_stack.clear();
+    m.current_labels = labels.clone();
+    m.last_selection = Some((*s).clone());
     m.event = json!({
         "x": anchor_x,
         "y": y,
@@ -976,60 +1251,195 @@ impl AppBackend for LiveBackend {
     }
 
     fn run(&self, revision: u32, index: u32) -> String {
-        let Some(p) = MODEL.lock().unwrap().prepare_run(revision, index) else {
+        let Some(prepared) = MODEL.lock().unwrap().prepare_action(revision, index) else {
             return "ignored".into();
         };
-        let stay = p.stay;
-        let anchor = p.anchor;
-        std::thread::spawn(move || {
-            action_runner::run_job_with_callbacks(
-                p.job,
-                p.modifiers,
-                |_| {},
-                move |fb| deliver_feedback(anchor, fb),
-            );
-        });
-        if stay { "stay".into() } else { "done".into() }
+        match prepared {
+            PreparedAction::StayImmediate => "stay".into(),
+            PreparedAction::RunJob {
+                job,
+                modifiers,
+                stay,
+                anchor,
+                prev_view,
+                ..
+            } => {
+                std::thread::spawn(move || {
+                    let pv = Some(prev_view);
+                    action_runner::run_job_with_callbacks(
+                        job,
+                        modifiers,
+                        |_| {},
+                        move |fb| deliver_feedback(anchor, pv, fb),
+                    );
+                });
+                if stay { "stay".into() } else { "done".into() }
+            }
+            PreparedAction::RunMenuItem {
+                item,
+                can_paste,
+                process,
+                policy,
+                modifiers,
+                anchor,
+                prev_view,
+            } => {
+                std::thread::spawn(move || {
+                    let pv = Some(prev_view);
+                    action_runner::run_menu_item_with_callbacks(
+                        &item,
+                        can_paste,
+                        &process,
+                        policy,
+                        modifiers,
+                        move |fb| deliver_feedback(anchor, pv, fb),
+                    );
+                });
+                "done".into()
+            }
+            PreparedAction::OpenDeferredSubmenu {
+                offer,
+                options,
+                mut selection,
+                policy,
+                source_hwnd,
+                prev_view,
+            } => {
+                std::thread::spawn(move || {
+                    let Some(text) = mioclip_core::fetch_deferred_text_with_shortcut(
+                        policy.staged_write_ms,
+                        policy.copy_shortcut,
+                    ) else {
+                        return;
+                    };
+                    #[cfg(windows)]
+                    if win::foreground_window() != Some(win::to_hwnd(source_hwnd)) {
+                        return;
+                    }
+                    selection.text = text;
+                    selection.deferred = false;
+                    let mut m = MODEL.lock().unwrap();
+                    let raw = catalog::match_submenu_children(&selection, &offer, &options);
+                    let (c_btns, c_lbls) = Model::build_submenu_entries(raw, &m.actions);
+                    if !c_btns.is_empty() {
+                        m.last_selection = Some(selection);
+                        m.push_submenu_view(prev_view, c_btns, c_lbls);
+                    }
+                });
+                "stay".into()
+            }
+        }
     }
 
     fn run_async(&self, revision: u32, index: u32) -> LocalBoxFuture<'static, String> {
-        let prepared = MODEL.lock().unwrap().prepare_run(revision, index);
+        let prepared = MODEL.lock().unwrap().prepare_action(revision, index);
         Box::pin(async move {
-            let Some(p) = prepared else {
+            let Some(prepared) = prepared else {
                 return "ignored".into();
             };
-            let stay = p.stay;
-            let anchor = p.anchor;
-            if !p.needs_deferred_wait {
-                std::thread::spawn(move || {
-                    action_runner::run_job_with_callbacks(
-                        p.job,
-                        p.modifiers,
-                        |_| {},
-                        move |fb| deliver_feedback(anchor, fb),
-                    );
-                });
-                return if stay { "stay".into() } else { "done".into() };
-            }
-            let (tx, rx) = async_channel::bounded::<&'static str>(1);
-            std::thread::spawn(move || {
-                action_runner::run_job_with_callbacks(
-                    p.job,
-                    p.modifiers,
-                    move |ok| {
-                        let code = if !ok {
-                            "empty"
-                        } else if stay {
-                            "stay"
-                        } else {
-                            "done"
+            match prepared {
+                PreparedAction::StayImmediate => "stay".into(),
+                PreparedAction::RunMenuItem {
+                    item,
+                    can_paste,
+                    process,
+                    policy,
+                    modifiers,
+                    anchor,
+                    prev_view,
+                } => {
+                    std::thread::spawn(move || {
+                        let pv = Some(prev_view);
+                        action_runner::run_menu_item_with_callbacks(
+                            &item,
+                            can_paste,
+                            &process,
+                            policy,
+                            modifiers,
+                            move |fb| deliver_feedback(anchor, pv, fb),
+                        );
+                    });
+                    "done".into()
+                }
+                PreparedAction::OpenDeferredSubmenu {
+                    offer,
+                    options,
+                    mut selection,
+                    policy,
+                    source_hwnd,
+                    prev_view,
+                } => {
+                    let (tx, rx) = async_channel::bounded::<&'static str>(1);
+                    std::thread::spawn(move || {
+                        let Some(text) = mioclip_core::fetch_deferred_text_with_shortcut(
+                            policy.staged_write_ms,
+                            policy.copy_shortcut,
+                        ) else {
+                            let _ = tx.send_blocking("empty");
+                            return;
                         };
-                        let _ = tx.send_blocking(code);
-                    },
-                    move |fb| deliver_feedback(anchor, fb),
-                );
-            });
-            rx.recv().await.unwrap_or("empty").to_owned()
+                        #[cfg(windows)]
+                        if win::foreground_window() != Some(win::to_hwnd(source_hwnd)) {
+                            let _ = tx.send_blocking("empty");
+                            return;
+                        }
+                        selection.text = text;
+                        selection.deferred = false;
+                        let mut m = MODEL.lock().unwrap();
+                        let raw = catalog::match_submenu_children(&selection, &offer, &options);
+                        let (c_btns, c_lbls) = Model::build_submenu_entries(raw, &m.actions);
+                        if !c_btns.is_empty() {
+                            m.last_selection = Some(selection);
+                            m.push_submenu_view(prev_view, c_btns, c_lbls);
+                            let _ = tx.send_blocking("stay");
+                        } else {
+                            let _ = tx.send_blocking("empty");
+                        }
+                    });
+                    rx.recv().await.unwrap_or("empty").to_owned()
+                }
+                PreparedAction::RunJob {
+                    job,
+                    modifiers,
+                    stay,
+                    needs_deferred_wait,
+                    anchor,
+                    prev_view,
+                } => {
+                    if !needs_deferred_wait {
+                        std::thread::spawn(move || {
+                            let pv = Some(prev_view);
+                            action_runner::run_job_with_callbacks(
+                                job,
+                                modifiers,
+                                |_| {},
+                                move |fb| deliver_feedback(anchor, pv, fb),
+                            );
+                        });
+                        return if stay { "stay".into() } else { "done".into() };
+                    }
+                    let (tx, rx) = async_channel::bounded::<&'static str>(1);
+                    std::thread::spawn(move || {
+                        let pv = Some(prev_view);
+                        action_runner::run_job_with_callbacks(
+                            job,
+                            modifiers,
+                            move |ok| {
+                                let code = if !ok {
+                                    "empty"
+                                } else if stay {
+                                    "stay"
+                                } else {
+                                    "done"
+                                };
+                                let _ = tx.send_blocking(code);
+                            },
+                            move |fb| deliver_feedback(anchor, pv, fb),
+                        );
+                    });
+                    rx.recv().await.unwrap_or("empty").to_owned()
+                }
+            }
         })
     }
 

@@ -74,6 +74,21 @@ pub struct Invocation<'a> {
     pub paste_settle_ms: Option<u32>,
 }
 
+/// One clickable entry returned by JavaScript `mioclip.showMenu(items)`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MenuItem {
+    pub title: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub value: String,
+    /// `"copy"` (default), `"paste"`, `"url"`, or `"show"`.
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub separator: bool,
+}
+
 /// What the UI must do once the action has run.
 ///
 /// Everything needing a window ends up here, because [`run`] is on a worker
@@ -85,6 +100,10 @@ pub enum Effect {
     ShowResult {
         text: String,
         pastable: bool,
+    },
+    /// Replace the toolbar with a dynamic submenu of clickable items.
+    ShowMenu {
+        items: Vec<MenuItem>,
     },
     /// A tick or a cross.
     ShowStatus {
@@ -138,7 +157,12 @@ pub fn run(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Effect, Exec
     if let Some(step) = action.before {
         steps::before(step, inv)?;
     }
-    let (result, explicit_show) = perform(action, inv)?;
+    let (result, explicit_show, menu_items) = perform(action, inv)?;
+    if let Some(items) = menu_items
+        && !items.is_empty()
+    {
+        return Ok(Effect::ShowMenu { items });
+    }
     match action.after {
         Some(step) => steps::after(step, result.as_deref(), inv, action.restore_pasteboard),
         None if explicit_show => Ok(result.map_or(Effect::None, |text| Effect::ShowResult {
@@ -149,11 +173,27 @@ pub fn run(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Effect, Exec
     }
 }
 
-/// The action itself. `(Some(text), explicit_show)` holds text for `after` or direct `showText`.
+/// Executes a single item selected from a dynamic `mioclip.showMenu(...)` submenu.
+pub fn run_menu_item(item: &MenuItem, inv: &Invocation<'_>) -> Result<Effect, ExecError> {
+    match item.action.trim().to_ascii_lowercase().as_str() {
+        "paste" => steps::after(Step::PasteResult, Some(&item.value), inv, true),
+        "url" => {
+            open::url(&item.value)?;
+            Ok(Effect::None)
+        }
+        "show" => Ok(Effect::ShowResult {
+            text: item.value.clone(),
+            pastable: inv.can_paste,
+        }),
+        _ => steps::after(Step::CopyResult, Some(&item.value), inv, false),
+    }
+}
+
+/// The action itself. `(text, explicit_show, menu_items)`.
 fn perform(
     action: &CompiledAction,
     inv: &Invocation<'_>,
-) -> Result<(Option<String>, bool), ExecError> {
+) -> Result<(Option<String>, bool, Option<Vec<MenuItem>>), ExecError> {
     match &action.kind {
         CompiledKind::Url { template, flags } => {
             // Holding Alt asks for an exact-phrase search; the config
@@ -164,7 +204,7 @@ fn perform(
             };
             let target = url::expand(template, inv.matched, inv.options, flags);
             open::url(&target)?;
-            Ok((None, false))
+            Ok((None, false, None))
         }
 
         CompiledKind::Keys { steps } => {
@@ -175,16 +215,18 @@ fn perform(
                     "some chords have no key on the active keyboard layout"
                 );
             }
-            Ok((None, false))
+            Ok((None, false, None))
         }
 
         CompiledKind::Builtin { command } => {
-            Ok((run_builtin(builtin::parse(command)?, inv)?, false))
+            Ok((run_builtin(builtin::parse(command)?, inv)?, false, None))
         }
 
         // A label. Several official extensions exist only to compute and show
         // a value, so this is a legitimate action, not a stub.
-        CompiledKind::Display => Ok((None, false)),
+        CompiledKind::Display | CompiledKind::Submenu { .. } | CompiledKind::Separator => {
+            Ok((None, false, None))
+        }
 
         CompiledKind::Shell {
             source,
@@ -200,6 +242,7 @@ fn perform(
                 inv,
             )?,
             false,
+            None,
         )),
 
         CompiledKind::JavaScript { source } => {
@@ -209,7 +252,7 @@ fn perform(
                 action.identifier.as_deref(),
                 inv,
             )?;
-            Ok((out.text, out.explicit_show))
+            Ok((out.text, out.explicit_show, out.menu_items))
         }
         CompiledKind::Module { .. } => Err(ExecError::NotImplemented("JavaScript module")),
 

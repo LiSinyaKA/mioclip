@@ -370,6 +370,7 @@ const WEB_POLYFILLS: &str = r##"
 pub(super) struct JsOutcome {
     pub text: Option<String>,
     pub explicit_show: bool,
+    pub menu_items: Option<Vec<crate::MenuItem>>,
 }
 
 #[cfg(test)]
@@ -427,10 +428,11 @@ pub(super) fn run_outcome(
 
     let context = Context::full(&runtime).map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
-    // Track text passed to showText / showSuccess if script doesn't explicitly return
+    // Track text passed to showText / showSuccess / showMenu if script doesn't explicitly return
     let last_shown_text: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let explicit_show: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
     let explicit_failure: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let menu_items: Rc<RefCell<Option<Vec<crate::MenuItem>>>> = Rc::new(RefCell::new(None));
 
     context.with(|ctx| -> Result<JsOutcome, ExecError> {
         let globals = ctx.globals();
@@ -831,6 +833,27 @@ pub(super) fn run_outcome(
             .set("__mioclip_native_show_failure", show_failure_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
+        let menu_slot = Rc::clone(&menu_items);
+        let show_menu_fn = Function::new(ctx.clone(), move |json_str: String| -> bool {
+            let Ok(parsed) = serde_json::from_str::<Vec<crate::MenuItem>>(&json_str) else {
+                return false;
+            };
+            let cleaned: Vec<crate::MenuItem> = parsed
+                .into_iter()
+                .filter(|item| !item.title.trim().is_empty())
+                .take(24)
+                .collect();
+            if cleaned.is_empty() {
+                return false;
+            }
+            *menu_slot.borrow_mut() = Some(cleaned);
+            true
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_show_menu", show_menu_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
         // 9. Native logger: routes console.log/warn/error to tracing
         let log_fn = Function::new(ctx.clone(), |level: String, msg: String| {
             match level.as_str() {
@@ -983,6 +1006,23 @@ globalThis.mioclip = {{
     showText: function(text) {{
         return __mioclip_native_show_text(String(text), true);
     }},
+    showMenu: function(items) {{
+        if (!Array.isArray(items)) return false;
+        var norm = items.slice(0, 24).map(function(it) {{
+            if (!it || typeof it !== "object") return null;
+            var title = typeof it.title === "string" ? it.title.trim() : "";
+            if (!title) return null;
+            return {{
+                title: title,
+                icon: typeof it.icon === "string" ? it.icon : null,
+                value: it.value !== undefined && it.value !== null ? String(it.value) : title,
+                action: typeof it.action === "string" ? it.action : "copy",
+                separator: !!it.separator
+            }};
+        }}).filter(Boolean);
+        if (norm.length === 0) return false;
+        return __mioclip_native_show_menu(JSON.stringify(norm));
+    }},
     showSuccess: function(text) {{
         if (typeof text !== "undefined" && text !== null) {{
             __mioclip_native_show_text(String(text), false);
@@ -1063,6 +1103,7 @@ globalThis.popclip = {{
     pasteText: globalThis.mioclip.pasteText,
     openUrl: globalThis.mioclip.openUrl,
     showText: globalThis.mioclip.showText,
+    showMenu: globalThis.mioclip.showMenu,
     showSuccess: globalThis.mioclip.showSuccess,
     showFailure: globalThis.mioclip.showFailure,
     showSettings: globalThis.mioclip.showSettings
@@ -1172,6 +1213,7 @@ globalThis.sleep = function(ms) {{
         Ok(JsOutcome {
             text,
             explicit_show: *explicit_show.borrow(),
+            menu_items: menu_items.borrow().clone(),
         })
     })
 }
@@ -1692,5 +1734,41 @@ mod tests {
             "3 backslashes emit 1 literal backslash + literal token"
         );
         assert_eq!(parts[8], "{{unknown}}", "unknown token stays verbatim");
+    }
+
+    #[test]
+    fn javascript_show_menu_collects_items_and_run_menu_item_handles_show() {
+        let options = HashMap::new();
+        let inv = test_inv("255", "255", &options);
+        let outcome = run_outcome(
+            &ScriptSource::Inline(
+                r#"mioclip.showMenu([
+                    { title: "HEX 0xFF", value: "0xFF", action: "copy" },
+                    { title: "", value: "ignored" },
+                    { title: "DEC 255", icon: "text:DEC", value: "255", action: "show", separator: true }
+                ]);"#
+                    .into(),
+            ),
+            None,
+            None,
+            &inv,
+        )
+        .expect("showMenu should succeed");
+        let items = outcome.menu_items.expect("menu_items should be populated");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "HEX 0xFF");
+        assert_eq!(items[0].value, "0xFF");
+        assert_eq!(items[0].action, "copy");
+        assert_eq!(items[1].icon.as_deref(), Some("text:DEC"));
+        assert!(items[1].separator);
+
+        let eff = crate::run_menu_item(&items[1], &inv).expect("run_menu_item show should work");
+        assert_eq!(
+            eff,
+            crate::Effect::ShowResult {
+                text: "255".into(),
+                pastable: inv.can_paste,
+            }
+        );
     }
 }

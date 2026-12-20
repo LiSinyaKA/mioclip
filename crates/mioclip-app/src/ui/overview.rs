@@ -392,6 +392,8 @@ fn preview_actions_from(snap: &AppSnapshot) -> Vec<ActionOffer> {
             icon,
             separator,
             deferred_wait: false,
+            has_submenu: false,
+            is_back: false,
         });
         separator = false;
     }
