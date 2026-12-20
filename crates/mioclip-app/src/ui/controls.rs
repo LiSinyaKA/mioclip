@@ -747,10 +747,13 @@ pub fn apple_slider(
         .child(num_input)
 }
 
-pub fn button_tooltip(label: impl IntoReactive<SharedString>) -> TooltipElement {
+pub fn button_tooltip_with_delay(
+    label: impl IntoReactive<SharedString>,
+    delay_ms: f64,
+) -> TooltipElement {
     tooltip()
         .placement(Placement::Bottom)
-        .delay(260.0)
+        .delay(delay_ms)
         .offset(px(6.0))
         .max_w(px(320.0))
         .min_h(px(26.0))
@@ -768,6 +771,10 @@ pub fn button_tooltip(label: impl IntoReactive<SharedString>) -> TooltipElement 
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(0xF0F0F2)),
         )
+}
+
+pub fn button_tooltip(label: impl IntoReactive<SharedString>) -> TooltipElement {
+    button_tooltip_with_delay(label, 260.0)
 }
 
 pub fn apple_switch(

@@ -293,6 +293,8 @@ pub struct AppSnapshot {
     pub appearance: u8,
     #[serde(default = "default_click_feedback")]
     pub click_feedback: u8,
+    #[serde(default = "default_tooltip_speed")]
+    pub tooltip_speed: u8,
     #[serde(default)]
     pub cloud_provider: u8,
     #[serde(default)]
@@ -336,6 +338,9 @@ pub struct AppSnapshot {
 fn default_click_feedback() -> u8 {
     1
 }
+fn default_tooltip_speed() -> u8 {
+    2
+}
 fn default_hotkey() -> String {
     "Ctrl+Alt+Q".to_owned()
 }
@@ -358,6 +363,7 @@ impl Default for AppSnapshot {
             language: 0,
             appearance: 0,
             click_feedback: 1,
+            tooltip_speed: 2,
             cloud_provider: 0,
             offset: 0,
             hotkey: default_hotkey(),

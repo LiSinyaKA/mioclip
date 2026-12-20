@@ -74,6 +74,44 @@ impl ClickFeedback {
     }
 }
 
+/// Hover delay speed preset for floating action bar button tooltips.
+/// Serialized as an integer in synced `settings.json`:
+/// `0` = Off, `1` = Fast (260ms), `2` = Normal (550ms, default), `3` = Slow (1200ms).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum TooltipSpeed {
+    Off = 0,
+    Fast = 1,
+    #[default]
+    Normal = 2,
+    Slow = 3,
+}
+
+impl TooltipSpeed {
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Off),
+            1 => Some(Self::Fast),
+            2 => Some(Self::Normal),
+            3 => Some(Self::Slow),
+            _ => None,
+        }
+    }
+
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn delay_ms(self) -> Option<f64> {
+        match self {
+            Self::Off => None,
+            Self::Fast => Some(260.0),
+            Self::Normal => Some(550.0),
+            Self::Slow => Some(1200.0),
+        }
+    }
+}
+
 /// Selected cloud sync provider tab persisted in `local/locals.json` as an integer:
 /// `0` = WebDAV (default), `1` = S3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -174,6 +212,8 @@ pub struct Settings {
     pub language: u8,
     /// Toolbar click feedback mode: 0 = Off, 1 = Confirmation Capsule (default).
     pub click_feedback: ClickFeedback,
+    /// Toolbar button tooltip delay speed: 0 = Off, 1 = Fast (260ms), 2 = Normal (550ms), 3 = Slow (1200ms).
+    pub tooltip_speed: TooltipSpeed,
     /// Selected cloud sync provider tab: 0 = WebDAV (default), 1 = S3 (stored in `local/locals.json`).
     pub cloud_provider: CloudProvider,
     /// Every key we did not recognise, preserved as-is.
@@ -217,6 +257,7 @@ impl Default for Settings {
             theme: 0,
             language: 0,
             click_feedback: ClickFeedback::default(),
+            tooltip_speed: TooltipSpeed::default(),
             cloud_provider: CloudProvider::default(),
             extra: Map::new(),
         }
@@ -246,6 +287,7 @@ const KNOWN: &[&str] = &[
     "theme",
     "language",
     "click feedback",
+    "tooltip speed",
     "cloud provider",
 ];
 
@@ -573,6 +615,25 @@ impl Settings {
             )),
         }
 
+        match map.get("tooltip speed") {
+            None => {}
+            Some(Value::Number(n)) => match n
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .and_then(TooltipSpeed::from_u8)
+            {
+                Some(speed) => settings.tooltip_speed = speed,
+                None => warnings.push(format!(
+                    "\"tooltip speed\" should be 0 (Off), 1 (Fast), 2 (Normal) or 3 (Slow), found {n}; using {}",
+                    settings.tooltip_speed.as_u8()
+                )),
+            },
+            Some(other) => warnings.push(format!(
+                "\"tooltip speed\" should be an integer, found {other}; using {}",
+                settings.tooltip_speed.as_u8()
+            )),
+        }
+
         match map.get("cloud provider") {
             None => {}
             Some(Value::Number(n)) => match n
@@ -678,6 +739,7 @@ impl Settings {
             "theme": self.theme,
             "language": self.language,
             "click feedback": self.click_feedback.as_u8(),
+            "tooltip speed": self.tooltip_speed.as_u8(),
             "cloud provider": self.cloud_provider.as_u8(),
         }) {
             Value::Object(map) => map,
@@ -715,6 +777,7 @@ impl Settings {
                 | "excluded urls"
                 | "language"
                 | "click feedback"
+                | "tooltip speed"
         )
     }
 
@@ -1188,6 +1251,7 @@ mod tests {
             theme: 1,
             language: 1,
             click_feedback: ClickFeedback::Off,
+            tooltip_speed: TooltipSpeed::Slow,
             cloud_provider: CloudProvider::S3,
             extra: Map::new(),
         };
@@ -1350,5 +1414,39 @@ mod tests {
         let (bad_str, w3) = Settings::from_value(&json!({ "cloud provider": "s3" }));
         assert_eq!(bad_str.cloud_provider, CloudProvider::WebDav);
         assert_eq!(w3.len(), 1);
+    }
+
+    #[test]
+    fn tooltip_speed_serializes_as_integer_enum_and_syncs() {
+        let def = Settings::default();
+        assert_eq!(def.tooltip_speed, TooltipSpeed::Normal);
+        assert_eq!(def.tooltip_speed.as_u8(), 2);
+        assert_eq!(def.tooltip_speed.delay_ms(), Some(550.0));
+        assert_eq!(def.to_value()["tooltip speed"], json!(2));
+        assert_eq!(def.sync_value()["tooltip speed"], json!(2));
+
+        assert_eq!(TooltipSpeed::Off.delay_ms(), None);
+        assert_eq!(TooltipSpeed::Fast.delay_ms(), Some(260.0));
+        assert_eq!(TooltipSpeed::Slow.delay_ms(), Some(1200.0));
+
+        for (raw, expected) in [
+            (0, TooltipSpeed::Off),
+            (1, TooltipSpeed::Fast),
+            (2, TooltipSpeed::Normal),
+            (3, TooltipSpeed::Slow),
+        ] {
+            let (s, w) = Settings::from_value(&json!({ "tooltip speed": raw }));
+            assert_eq!(s.tooltip_speed, expected);
+            assert!(w.is_empty());
+            assert_eq!(s.to_value()["tooltip speed"], json!(raw));
+        }
+
+        let (bad_num, w1) = Settings::from_value(&json!({ "tooltip speed": 9 }));
+        assert_eq!(bad_num.tooltip_speed, TooltipSpeed::Normal);
+        assert_eq!(w1.len(), 1);
+
+        let (bad_str, w2) = Settings::from_value(&json!({ "tooltip speed": "slow" }));
+        assert_eq!(bad_str.tooltip_speed, TooltipSpeed::Normal);
+        assert_eq!(w2.len(), 1);
     }
 }

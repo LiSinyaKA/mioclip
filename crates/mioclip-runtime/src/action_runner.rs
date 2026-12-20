@@ -52,6 +52,10 @@ pub enum ActionFeedback {
         extension_id: String,
         items: Vec<mioclip_exec::MenuItem>,
     },
+    OpenSettings {
+        extension_id: String,
+    },
+    Reappear,
     Error {
         message: String,
     },
@@ -258,6 +262,22 @@ where
                 items,
             });
         }
+        Ok(mioclip_exec::Effect::ShowStatus { ok: false }) => {
+            tracing::info!(action = %action.title, "action requested failure status pill");
+            on_feedback(ActionFeedback::Error {
+                message: String::new(),
+            });
+        }
+        Ok(mioclip_exec::Effect::ShowSettings) => {
+            tracing::info!(action = %action.title, "action requested extension settings");
+            on_feedback(ActionFeedback::OpenSettings {
+                extension_id: offer.extension_id.clone(),
+            });
+        }
+        Ok(mioclip_exec::Effect::Reappear) => {
+            tracing::info!(action = %action.title, "action requested toolbar reappear");
+            on_feedback(ActionFeedback::Reappear);
+        }
         Ok(effect) => tracing::info!(action = %action.title, ?effect, "action returned effect"),
         Err(e) => {
             tracing::error!(action = %action.title, error = %e, "action execution failed");
@@ -336,6 +356,19 @@ pub fn run_module_action_with_callbacks<E>(
                 extension_id: target.extension_id.clone(),
                 items,
             });
+        }
+        Ok(mioclip_exec::Effect::ShowStatus { ok: false }) => {
+            on_feedback(ActionFeedback::Error {
+                message: String::new(),
+            });
+        }
+        Ok(mioclip_exec::Effect::ShowSettings) => {
+            on_feedback(ActionFeedback::OpenSettings {
+                extension_id: target.extension_id.clone(),
+            });
+        }
+        Ok(mioclip_exec::Effect::Reappear) => {
+            on_feedback(ActionFeedback::Reappear);
         }
         Ok(_) => {}
         Err(e) => {
@@ -433,6 +466,8 @@ mod tests {
             from_option: None,
             icon_field: None,
             title_field: None,
+            submenu_option: None,
+            auto_unwrap: true,
             submenu: Vec::new(),
             base: None,
         }
@@ -501,6 +536,8 @@ mod tests {
                 from_option: None,
                 icon_field: None,
                 title_field: None,
+                submenu_option: None,
+                auto_unwrap: true,
                 submenu: Vec::new(),
                 base: None,
             },
@@ -531,5 +568,78 @@ mod tests {
             ActionFeedback::Result { text, .. } => assert_eq!(text, "<b>Bold</b>|**Bold**|true"),
             other => panic!("unexpected feedback: {other:?}"),
         }
+    }
+
+    #[test]
+    fn run_job_maps_show_settings_bare_failure_and_appear_feedback() {
+        let run_script = |src: &str, after: Option<Step>| {
+            let offer = Offer {
+                extension_id: "ext.demo".into(),
+                builtin: false,
+                is_separator: false,
+                custom_icon: None,
+                action: CompiledAction {
+                    identifier: Some("demo".into()),
+                    title: "Demo".into(),
+                    icon: None,
+                    matcher: Matcher::default(),
+                    kind: CompiledKind::JavaScript {
+                        source: mioclip_ext::ScriptSource::Inline(src.into()),
+                    },
+                    before: None,
+                    after,
+                    stay_visible: false,
+                    capture_html: false,
+                    restore_pasteboard: false,
+                    from_option: None,
+                    icon_field: None,
+                    title_field: None,
+                    submenu_option: None,
+                    auto_unwrap: true,
+                    submenu: Vec::new(),
+                    base: None,
+                },
+                options: std::sync::Arc::default(),
+                boolean_options: std::sync::Arc::default(),
+                number_options: std::sync::Arc::default(),
+                secret_options: std::sync::Arc::default(),
+                item: None,
+                folder_children: None,
+            };
+            let job = Job {
+                actions: std::sync::Arc::new(vec![offer]),
+                inline_offer: None,
+                options: std::sync::Arc::default(),
+                index: 0,
+                text: "hi".into(),
+                full_text: "hi".into(),
+                html: None,
+                deferred: None,
+                process: "notepad.exe".into(),
+                can_paste: true,
+                can_cut: true,
+                policy: ProcessActionPolicy::default(),
+            };
+            let mut fb = None;
+            run_job_with_callbacks(job, Modifiers::default(), |_| {}, |f| fb = Some(f));
+            fb
+        };
+
+        assert_eq!(
+            run_script("popclip.showSettings();", None),
+            Some(ActionFeedback::OpenSettings {
+                extension_id: "ext.demo".into()
+            })
+        );
+        assert_eq!(
+            run_script("popclip.showFailure();", None),
+            Some(ActionFeedback::Error {
+                message: String::new()
+            })
+        );
+        assert_eq!(
+            run_script("return 'ok';", Some(Step::Appear)),
+            Some(ActionFeedback::Reappear)
+        );
     }
 }

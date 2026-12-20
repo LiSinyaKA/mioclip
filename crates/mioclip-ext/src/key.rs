@@ -21,6 +21,8 @@ const ALIASES: &[(&str, &str)] = &[
     ("apple script call", "applescript call"),
     ("apple script file", "applescript file"),
     ("blocked apps", "excluded apps"),
+    ("collapse option", "submenu option"),
+    ("flatten single", "auto unwrap"),
     ("flip horizontal", "flip x"),
     ("flip vertical", "flip y"),
     ("id", "identifier"),

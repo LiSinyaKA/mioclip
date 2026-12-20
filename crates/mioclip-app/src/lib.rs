@@ -212,6 +212,7 @@ pub fn SelectionBarOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> im
                     signal(Vec::new()),
                     ctrl_inner,
                     || 1,
+                    || 2,
                     move |_| {
                         ctrl_click.play_exit(ExitRequest {
                             delay_ms: Some(600),
@@ -223,6 +224,7 @@ pub fn SelectionBarOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> im
                             }),
                         });
                     },
+                    |_| {},
                     |_| {},
                     || {},
                 )
@@ -305,6 +307,7 @@ pub fn PopClipParityOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> i
     let open_path: Signal<Vec<usize>> = signal(Vec::new());
     let last_action: Signal<Option<u32>> = signal(None);
     let last_copied: Signal<String> = signal(String::new());
+    let last_pasted: Signal<String> = signal(String::new());
     let ctrl = SelectionBarController::new();
     let preview_lines = (0..15)
         .map(|i| format!("Line {i}"))
@@ -349,7 +352,7 @@ pub fn PopClipParityOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> i
                                 place: BarPlace::Below,
                                 text: preview_lines.clone(),
                                 ok: true,
-                                pastable: false,
+                                pastable: true,
                                 large: false,
                                 preview: true,
                                 work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
@@ -357,11 +360,31 @@ pub fn PopClipParityOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> i
                         })
                         .child(text("ShowPreview")),
                 )
+                .child(
+                    nsh_base::button()
+                        .test_id("show-fail-pill-btn")
+                        .on_press(move || {
+                            result.set(Some(ResultBubbleState {
+                                x: 200.0,
+                                y: 120.0,
+                                rev: 4,
+                                place: BarPlace::Below,
+                                text: String::new(),
+                                ok: false,
+                                pastable: false,
+                                large: false,
+                                preview: false,
+                                work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
+                            }));
+                        })
+                        .child(text("ShowFailPill")),
+                )
                 .child(text(move || match last_action.get() {
                     Some(id) => format!("last-action:{id}"),
                     None => "last-action:none".to_owned(),
                 }))
-                .child(text(move || format!("copied:{}", last_copied.get()))),
+                .child(text(move || format!("copied:{}", last_copied.get())))
+                .child(text(move || format!("pasted:{}", last_pasted.get()))),
         )
         .child(selection_bar_overlay(
             actions,
@@ -369,8 +392,10 @@ pub fn PopClipParityOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> i
             open_path,
             ctrl,
             || 0,
+            || 2,
             move |id| last_action.set(Some(id)),
             move |txt| last_copied.set(txt),
+            move |txt| last_pasted.set(txt),
             move || result.set(None),
         ))
 }

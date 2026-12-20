@@ -234,6 +234,7 @@ pub struct ExtensionListParams<F> {
     pub on_change: crate::ui::ChangeCallback,
     pub on_refresh_snapshot: Rc<dyn Fn()>,
     pub get_extensions: F,
+    pub open_settings_id: Signal<Option<String>>,
 }
 
 pub fn extensions_page<F>(params: ExtensionListParams<F>) -> impl IntoElement
@@ -241,7 +242,7 @@ where
     F: Fn() -> Vec<ExtensionItem> + Clone + 'static,
 {
     let search = signal(String::new());
-    let settings_modal_id = signal(None::<String>);
+    let settings_modal_id = params.open_settings_id;
     let collapsed_folders = signal(HashSet::<String>::new());
     let disabled_collapsed = signal(false);
     let add_menu_open = signal(false);

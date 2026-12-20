@@ -120,8 +120,21 @@ pub enum Effect {
     ShowStatus {
         ok: bool,
     },
+    /// Open the extension's settings dialog.
+    ShowSettings,
     /// Show the bar again for the same selection.
     Reappear,
+}
+
+#[derive(Default)]
+struct PerformOutcome {
+    text: Option<String>,
+    explicit_show: bool,
+    show_large: bool,
+    show_preview: bool,
+    show_settings: bool,
+    failure_status: bool,
+    menu_items: Option<Vec<MenuItem>>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -168,20 +181,28 @@ pub fn run(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Effect, Exec
     if let Some(step) = action.before {
         steps::before(step, inv)?;
     }
-    let (result, explicit_show, show_large, show_preview, menu_items) = perform(action, inv)?;
-    if let Some(items) = menu_items
+    let outcome = perform(action, inv)?;
+    if outcome.show_settings {
+        return Ok(Effect::ShowSettings);
+    }
+    if outcome.failure_status {
+        return Ok(Effect::ShowStatus { ok: false });
+    }
+    if let Some(items) = outcome.menu_items
         && !items.is_empty()
     {
         return Ok(Effect::ShowMenu { items });
     }
     match action.after {
-        Some(step) => steps::after(step, result.as_deref(), inv, action.restore_pasteboard),
-        None if explicit_show => Ok(result.map_or(Effect::None, |text| Effect::ShowResult {
-            text,
-            pastable: false,
-            large: show_large,
-            preview: show_preview,
-        })),
+        Some(step) => steps::after(step, outcome.text.as_deref(), inv, action.restore_pasteboard),
+        None if outcome.explicit_show => {
+            Ok(outcome.text.map_or(Effect::None, |text| Effect::ShowResult {
+                text,
+                pastable: outcome.show_preview && inv.can_paste,
+                large: outcome.show_large,
+                preview: outcome.show_preview,
+            }))
+        }
         None => Ok(Effect::None),
     }
 }
@@ -204,11 +225,8 @@ pub fn run_menu_item(item: &MenuItem, inv: &Invocation<'_>) -> Result<Effect, Ex
     }
 }
 
-/// The action itself. `(text, explicit_show, show_large, show_preview, menu_items)`.
-fn perform(
-    action: &CompiledAction,
-    inv: &Invocation<'_>,
-) -> Result<(Option<String>, bool, bool, bool, Option<Vec<MenuItem>>), ExecError> {
+/// The action itself.
+fn perform(action: &CompiledAction, inv: &Invocation<'_>) -> Result<PerformOutcome, ExecError> {
     match &action.kind {
         CompiledKind::Url { template, flags } => {
             // Holding Alt asks for an exact-phrase search; the config
@@ -219,7 +237,7 @@ fn perform(
             };
             let target = url::expand(template, inv.matched, inv.options, flags);
             open::url(&target)?;
-            Ok((None, false, false, false, None))
+            Ok(PerformOutcome::default())
         }
 
         CompiledKind::Keys { steps } => {
@@ -230,25 +248,26 @@ fn perform(
                     "some chords have no key on the active keyboard layout"
                 );
             }
-            Ok((None, false, false, false, None))
+            Ok(PerformOutcome::default())
         }
 
-        CompiledKind::Builtin { command } => {
-            Ok((run_builtin(builtin::parse(command)?, inv)?, false, false, false, None))
-        }
+        CompiledKind::Builtin { command } => Ok(PerformOutcome {
+            text: run_builtin(builtin::parse(command)?, inv)?,
+            ..Default::default()
+        }),
 
         // A label. Several official extensions exist only to compute and show
         // a value, so this is a legitimate action, not a stub.
         CompiledKind::Display | CompiledKind::Submenu { .. } | CompiledKind::Separator => {
-            Ok((None, false, false, false, None))
+            Ok(PerformOutcome::default())
         }
 
         CompiledKind::Shell {
             source,
             interpreter,
             stdin,
-        } => Ok((
-            shell::run(
+        } => Ok(PerformOutcome {
+            text: shell::run(
                 source,
                 interpreter.as_deref(),
                 stdin.as_deref(),
@@ -256,11 +275,8 @@ fn perform(
                 action.identifier.as_deref(),
                 inv,
             )?,
-            false,
-            false,
-            false,
-            None,
-        )),
+            ..Default::default()
+        }),
 
         CompiledKind::JavaScript { source } => {
             let out = javascript::run_outcome(
@@ -269,7 +285,15 @@ fn perform(
                 action.identifier.as_deref(),
                 inv,
             )?;
-            Ok((out.text, out.explicit_show, out.show_large, out.show_preview, out.menu_items))
+            Ok(PerformOutcome {
+                text: out.text,
+                explicit_show: out.explicit_show,
+                show_large: out.show_large,
+                show_preview: out.show_preview,
+                show_settings: out.show_settings,
+                failure_status: out.failure_status,
+                menu_items: out.menu_items,
+            })
         }
         CompiledKind::Module { source } => {
             match module_rt::execute_module_action(
@@ -286,9 +310,26 @@ fn perform(
                     large,
                     preview,
                     ..
-                } => Ok((Some(text), true, large, preview, None)),
-                Effect::ShowMenu { items } => Ok((None, false, false, false, Some(items))),
-                _ => Ok((None, false, false, false, None)),
+                } => Ok(PerformOutcome {
+                    text: Some(text),
+                    explicit_show: true,
+                    show_large: large,
+                    show_preview: preview,
+                    ..Default::default()
+                }),
+                Effect::ShowMenu { items } => Ok(PerformOutcome {
+                    menu_items: Some(items),
+                    ..Default::default()
+                }),
+                Effect::ShowSettings => Ok(PerformOutcome {
+                    show_settings: true,
+                    ..Default::default()
+                }),
+                Effect::ShowStatus { ok: false } => Ok(PerformOutcome {
+                    failure_status: true,
+                    ..Default::default()
+                }),
+                _ => Ok(PerformOutcome::default()),
             }
         }
 
@@ -361,6 +402,8 @@ mod tests {
             from_option: None,
             icon_field: None,
             title_field: None,
+            submenu_option: None,
+            auto_unwrap: true,
             submenu: Vec::new(),
             base: None,
         };

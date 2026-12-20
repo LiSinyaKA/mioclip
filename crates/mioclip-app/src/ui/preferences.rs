@@ -426,21 +426,60 @@ where
                                 .text_size(px(13.0))
                                 .text_color(move || theme().foreground),
                         )
+                        .child(dynamic({
+                            let gs_cfb = gs_cfb.clone();
+                            let ch_cfb = ch_cfb.clone();
+                            move || {
+                                let _ = crate::i18n::language();
+                                let gs_c = gs_cfb.clone();
+                                let ch_c = ch_cfb.clone();
+                                untracked(move || {
+                                    apple_select(
+                                        vec![
+                                            SelectItem::new("1", t_owned("确认胶囊")),
+                                            SelectItem::new("0", t_owned("关闭")),
+                                        ],
+                                        move || {
+                                            SharedString::from(gs_c().click_feedback.to_string())
+                                        },
+                                        move || t_owned("点击反馈"),
+                                        false,
+                                        Some(140.0),
+                                        move |next| ch_c("clickFeedback", next, true),
+                                    )
+                                })
+                            }
+                        })),
+                )
+                .child(pref_divider())
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .py_3()
+                        .child(
+                            text(|| t_owned("按钮提示速度"))
+                                .text_size(px(13.0))
+                                .text_color(move || theme().foreground),
+                        )
                         .child(dynamic(move || {
                             let _ = crate::i18n::language();
-                            let gs_c = gs_cfb.clone();
-                            let ch_c = ch_cfb.clone();
+                            let gs_t = gs_cfb.clone();
+                            let ch_t = ch_cfb.clone();
                             untracked(move || {
                                 apple_select(
                                     vec![
-                                        SelectItem::new("1", t_owned("确认胶囊")),
+                                        SelectItem::new("1", t_owned("快速 (260ms)")),
+                                        SelectItem::new("2", t_owned("普通 (550ms)")),
+                                        SelectItem::new("3", t_owned("慢速 (1.2s)")),
                                         SelectItem::new("0", t_owned("关闭")),
                                     ],
-                                    move || SharedString::from(gs_c().click_feedback.to_string()),
-                                    move || t_owned("点击反馈"),
+                                    move || SharedString::from(gs_t().tooltip_speed.to_string()),
+                                    move || t_owned("按钮提示速度"),
                                     false,
                                     Some(140.0),
-                                    move |next| ch_c("clickFeedback", next, true),
+                                    move |next| ch_t("tooltipSpeed", next, true),
                                 )
                             })
                         })),

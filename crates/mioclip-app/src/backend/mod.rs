@@ -51,6 +51,10 @@ pub trait AppBackend: Send + Sync + 'static {
         let _ = text;
         true
     }
+    fn paste_text(&self, text: &str) -> bool {
+        let _ = text;
+        true
+    }
     fn run(&self, revision: u32, index: u32) -> String;
     fn run_async(&self, revision: u32, index: u32) -> LocalBoxFuture<'static, String> {
         let outcome = self.run(revision, index);
@@ -459,15 +463,17 @@ impl Model {
                 separator = !preview.is_empty();
                 continue;
             }
-            let submenu = preview_offer_submenu(offer, &mut next_preview_id, 0);
-            preview.push(offer_label(offer, separator, false, submenu));
-            separator = false;
+            for (resolved, submenu) in preview_resolve_offers(offer, &mut next_preview_id, 0) {
+                preview.push(offer_label(&resolved, separator, false, submenu));
+                separator = false;
+            }
         }
         let today_stats = self.stats.today_summary(stats::LocalNow::now());
         json!({
             "language": self.prefs.language,
             "appearance": self.prefs.theme,
             "clickFeedback": self.prefs.click_feedback.as_u8(),
+            "tooltipSpeed": self.prefs.tooltip_speed.as_u8(),
             "cloudProvider": self.prefs.cloud_provider.as_u8(),
             "offset": self.prefs.bar_offset,
             "hotkey": self.prefs.hotkey,
@@ -587,6 +593,14 @@ impl Model {
                     .and_then(mioclip_runtime::settings::ClickFeedback::from_u8)
                     .ok_or("Invalid preference")?;
                 next.click_feedback = mode;
+            }
+            "tooltipSpeed" => {
+                let speed = value
+                    .parse::<u8>()
+                    .ok()
+                    .and_then(mioclip_runtime::settings::TooltipSpeed::from_u8)
+                    .ok_or("Invalid preference")?;
+                next.tooltip_speed = speed;
             }
             "cloudProvider" => {
                 let mode = mioclip_runtime::settings::CloudProvider::parse_str(value)
@@ -1152,6 +1166,29 @@ fn deliver_feedback(
             .to_string();
             EVENT_WAITER.notify();
         }
+        action_runner::ActionFeedback::OpenSettings { extension_id } => {
+            let mut m = MODEL.lock().unwrap();
+            let rev = m.revision.wrapping_add(1);
+            m.revision = rev;
+            m.buttons.clear();
+            m.button_roots.clear();
+            m.current_labels.clear();
+            m.source = 0;
+            m.shared.set_bar_hwnd(0);
+            m.event = json!({
+                "kind": "open-settings",
+                "extensionId": extension_id,
+            })
+            .to_string();
+            EVENT_WAITER.notify();
+        }
+        action_runner::ActionFeedback::Reappear => {
+            let shared = MODEL.lock().unwrap().shared.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                shared.request_hotkey_capture();
+            });
+        }
         action_runner::ActionFeedback::Error { message } => {
             let mut m = MODEL.lock().unwrap();
             let rev = m.revision.wrapping_add(1);
@@ -1263,6 +1300,78 @@ fn preview_compiled_submenu(
     out
 }
 
+fn preview_resolve_offers(
+    offer: &Offer,
+    next_id: &mut u32,
+    depth: usize,
+) -> Vec<(Offer, Vec<serde_json::Value>)> {
+    if depth >= 4 {
+        return Vec::new();
+    }
+    let is_user_folder = offer
+        .extension_id
+        .starts_with(mioclip_runtime::types::FOLDER_ID_PREFIX)
+        && offer.folder_children.is_some();
+    if !is_user_folder && !offer.action.matcher.options_allow(&offer.options) {
+        return Vec::new();
+    }
+    if catalog::is_extension_submenu(offer)
+        && let Some(children) = &offer.folder_children
+    {
+        let mut visible: Vec<(Offer, Vec<serde_json::Value>, bool)> = Vec::new();
+        let mut pending_sep = false;
+        for child in children {
+            if child.is_separator {
+                pending_sep = !visible.is_empty();
+                continue;
+            }
+            for (resolved_child, grand) in preview_resolve_offers(child, next_id, depth + 1) {
+                visible.push((resolved_child, grand, pending_sep));
+                pending_sep = false;
+            }
+        }
+        if catalog::submenu_should_flatten(offer, &offer.options) {
+            return visible
+                .into_iter()
+                .map(|(child, grand, _)| (child, grand))
+                .collect();
+        }
+        return match visible.len() {
+            0 => Vec::new(),
+            1 if offer.action.auto_unwrap => {
+                let (only, grand, _) = visible.pop().unwrap();
+                vec![(only, grand)]
+            }
+            _ => {
+                let submenu = visible
+                    .into_iter()
+                    .map(|(child, grand, sep)| {
+                        let is_pure_sub = child.folder_children.is_some()
+                            || matches!(
+                                child.action.kind,
+                                mioclip_ext::runtime::CompiledKind::Submenu { .. }
+                            );
+                        let id = *next_id;
+                        *next_id = next_id.saturating_add(1);
+                        json!({
+                            "id": id,
+                            "title": child.action.title,
+                            "icon": child.custom_icon.as_ref().or(child.action.icon.as_ref()),
+                            "separator": sep,
+                            "deferredWait": false,
+                            "primaryAction": !is_pure_sub && !grand.is_empty(),
+                            "children": grand,
+                        })
+                    })
+                    .collect();
+                vec![(offer.clone(), submenu)]
+            }
+        };
+    }
+    let submenu = preview_offer_submenu(offer, next_id, depth);
+    vec![(offer.clone(), submenu)]
+}
+
 fn preview_offer_submenu(
     offer: &Offer,
     next_id: &mut u32,
@@ -1279,24 +1388,28 @@ fn preview_offer_submenu(
                 pending_sep = !out.is_empty();
                 continue;
             }
-            let nested = preview_offer_submenu(child, next_id, depth + 1);
-            let is_pure_sub = child.folder_children.is_some()
-                || matches!(
-                    child.action.kind,
-                    mioclip_ext::runtime::CompiledKind::Submenu { .. }
-                );
-            let id = *next_id;
-            *next_id = next_id.saturating_add(1);
-            out.push(json!({
-                "id": id,
-                "title": child.action.title,
-                "icon": child.custom_icon.as_ref().or(child.action.icon.as_ref()),
-                "separator": pending_sep,
-                "deferredWait": false,
-                "primaryAction": !is_pure_sub && !nested.is_empty(),
-                "children": nested,
-            }));
-            pending_sep = false;
+            for (resolved_child, nested) in preview_resolve_offers(child, next_id, depth + 1) {
+                let is_pure_sub = resolved_child.folder_children.is_some()
+                    || matches!(
+                        resolved_child.action.kind,
+                        mioclip_ext::runtime::CompiledKind::Submenu { .. }
+                    );
+                let id = *next_id;
+                *next_id = next_id.saturating_add(1);
+                out.push(json!({
+                    "id": id,
+                    "title": resolved_child.action.title,
+                    "icon": resolved_child
+                        .custom_icon
+                        .as_ref()
+                        .or(resolved_child.action.icon.as_ref()),
+                    "separator": pending_sep,
+                    "deferredWait": false,
+                    "primaryAction": !is_pure_sub && !nested.is_empty(),
+                    "children": nested,
+                }));
+                pending_sep = false;
+            }
         }
         return out;
     }
@@ -1716,6 +1829,59 @@ impl AppBackend for LiveBackend {
 
     fn copy_text(&self, text: &str) -> bool {
         mioclip_core::capture::clipboard::write_text(text)
+    }
+
+    fn paste_text(&self, text: &str) -> bool {
+        let owned = text.to_owned();
+        let (policy, source_hwnd) = {
+            let mut m = MODEL.lock().unwrap();
+            let src = m.source;
+            #[cfg(windows)]
+            let policy = if src != 0 {
+                let snap = win::window_snapshot(win::to_hwnd(src), None);
+                m.compiled_rules.action_policy_for_window(&snap)
+            } else {
+                mioclip_core::manifest::ProcessActionPolicy::default()
+            };
+            #[cfg(not(windows))]
+            let policy = mioclip_core::manifest::ProcessActionPolicy::default();
+            m.dismiss();
+            (policy, src)
+        };
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            #[cfg(windows)]
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+            }
+            let _ = source_hwnd;
+            let empty_opts = std::collections::HashMap::new();
+            let inv = mioclip_exec::Invocation {
+                full_text: &owned,
+                matched: &owned,
+                html: None,
+                markdown: None,
+                options: &empty_opts,
+                boolean_options: None,
+                number_options: None,
+                item: None,
+                modifiers: mioclip_ext::keycombo::Modifiers::default(),
+                can_paste: true,
+                can_cut: false,
+                app_name: "",
+                process: "",
+                copy_shortcut: policy.copy_shortcut,
+                paste_shortcut: policy.paste_shortcut,
+                paste_settle_ms: policy.paste_settle_ms,
+            };
+            if let Err(e) =
+                mioclip_exec::steps::after(mioclip_ext::Step::PasteResult, Some(&owned), &inv, true)
+            {
+                tracing::error!(error = %e, "click-to-paste from preview bubble failed");
+            }
+        });
+        true
     }
 
     fn run(&self, revision: u32, index: u32) -> String {
@@ -2245,5 +2411,127 @@ mod tests {
             parse_filter_extensions("[\".json\", \"*.miocliprules\"]"),
             vec!["json", "miocliprules"]
         );
+    }
+
+    #[test]
+    fn preview_resolve_offer_unwraps_single_enabled_submenu_child() {
+        let mk_offers = |round: &str, square: &str| {
+            let built = mioclip_ext::Extension::from_value(&serde_json::json!({
+                "name": "Brackets",
+                "identifier": "ext.brackets",
+                "options": [
+                    { "identifier": "round", "type": "boolean" },
+                    { "identifier": "square", "type": "boolean" }
+                ],
+                "submenu": [
+                    { "title": "(round)", "command": "copy", "requirements": ["text", "option-round=1"] },
+                    { "title": "[square]", "command": "copy", "requirements": ["text", "option-square=1"] }
+                ]
+            }))
+            .unwrap();
+            let entry = mioclip_ext::registry::ExtensionEntry {
+                path: std::path::PathBuf::from("Brackets.mioclipext"),
+                identifier: Some("ext.brackets".into()),
+                state: mioclip_ext::registry::ExtensionState::Enabled,
+                warnings: Vec::new(),
+                error: None,
+                name: built.extension.name.clone(),
+                action_count: built.extension.actions.len(),
+                extension: Some(built.extension),
+            };
+            let mut stored = std::collections::HashMap::new();
+            stored.insert(
+                "ext.brackets".to_owned(),
+                std::collections::HashMap::from([
+                    ("round".to_owned(), round.to_owned()),
+                    ("square".to_owned(), square.to_owned()),
+                ]),
+            );
+            super::catalog::compose(&[entry], &std::collections::HashMap::new(), &stored)
+        };
+
+        let mut next_id = 1_u32;
+        let one = super::preview_resolve_offers(&mk_offers("1", "0")[0], &mut next_id, 0);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].0.action.title, "(round)");
+        assert!(one[0].1.is_empty());
+
+        let two = super::preview_resolve_offers(&mk_offers("1", "1")[0], &mut next_id, 0);
+        assert_eq!(two.len(), 1);
+        assert_eq!(two[0].0.action.title, "Brackets");
+        assert_eq!(two[0].1.len(), 2);
+
+        let zero = super::preview_resolve_offers(&mk_offers("0", "0")[0], &mut next_id, 0);
+        assert!(zero.is_empty());
+
+        // With `submenu option: use_submenu` turned off -> flattens both items.
+        let built_opt = mioclip_ext::Extension::from_value(&serde_json::json!({
+            "name": "OptMenu",
+            "identifier": "ext.optmenu",
+            "options": [
+                { "identifier": "use_submenu", "type": "boolean", "default value": false }
+            ],
+            "submenu option": "use_submenu",
+            "submenu": [
+                { "title": "A", "command": "copy" },
+                { "title": "B", "command": "copy" }
+            ]
+        }))
+        .unwrap();
+        let entry_opt = mioclip_ext::registry::ExtensionEntry {
+            path: std::path::PathBuf::from("OptMenu.mioclipext"),
+            identifier: Some("ext.optmenu".into()),
+            state: mioclip_ext::registry::ExtensionState::Enabled,
+            warnings: Vec::new(),
+            error: None,
+            name: built_opt.extension.name.clone(),
+            action_count: 1,
+            extension: Some(built_opt.extension),
+        };
+        let flat = super::preview_resolve_offers(
+            &super::catalog::compose(
+                &[entry_opt],
+                &std::collections::HashMap::new(),
+                &std::collections::HashMap::new(),
+            )[0],
+            &mut next_id,
+            0,
+        );
+        assert_eq!(flat.len(), 2);
+        assert_eq!(flat[0].0.action.title, "A");
+        assert_eq!(flat[1].0.action.title, "B");
+
+        // With `auto unwrap: false` -> keeps 1 item wrapped inside the submenu.
+        let built_lock = mioclip_ext::Extension::from_value(&serde_json::json!({
+            "name": "Locked",
+            "identifier": "ext.locked",
+            "auto unwrap": false,
+            "submenu": [
+                { "title": "Only", "command": "copy" }
+            ]
+        }))
+        .unwrap();
+        let entry_lock = mioclip_ext::registry::ExtensionEntry {
+            path: std::path::PathBuf::from("Locked.mioclipext"),
+            identifier: Some("ext.locked".into()),
+            state: mioclip_ext::registry::ExtensionState::Enabled,
+            warnings: Vec::new(),
+            error: None,
+            name: built_lock.extension.name.clone(),
+            action_count: 1,
+            extension: Some(built_lock.extension),
+        };
+        let locked = super::preview_resolve_offers(
+            &super::catalog::compose(
+                &[entry_lock],
+                &std::collections::HashMap::new(),
+                &std::collections::HashMap::new(),
+            )[0],
+            &mut next_id,
+            0,
+        );
+        assert_eq!(locked.len(), 1);
+        assert_eq!(locked[0].0.action.title, "Locked");
+        assert_eq!(locked[0].1.len(), 1);
     }
 }

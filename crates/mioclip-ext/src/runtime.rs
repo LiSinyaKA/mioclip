@@ -33,6 +33,8 @@ pub struct CompiledAction {
     pub from_option: Option<String>,
     pub icon_field: Option<String>,
     pub title_field: Option<String>,
+    pub submenu_option: Option<String>,
+    pub auto_unwrap: bool,
     /// Optional submenu attached alongside a primary action (opened via right-click).
     pub submenu: Vec<CompiledAction>,
     /// The package directory the action's config came from. Script *file*
@@ -57,6 +59,8 @@ impl CompiledAction {
             from_option: None,
             icon_field: None,
             title_field: None,
+            submenu_option: None,
+            auto_unwrap: true,
             submenu: Vec::new(),
             base: None,
         }
@@ -233,6 +237,8 @@ fn compile_action_in(
             from_option: action.from_option.clone(),
             icon_field: action.icon_field.clone(),
             title_field: action.title_field.clone(),
+            submenu_option: action.submenu_option.clone(),
+            auto_unwrap: action.auto_unwrap,
             submenu: compiled_submenu,
             base: base.map(std::path::Path::to_path_buf),
         },

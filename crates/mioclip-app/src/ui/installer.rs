@@ -38,11 +38,29 @@ pub fn format_bilingual_error(raw: &str) -> String {
     format_bilingual_error_for(raw, english())
 }
 
+pub fn extract_required_app_version(raw: &str) -> Option<String> {
+    let parse_after = |s: &str, needle: &str| -> Option<String> {
+        let pos = s.find(needle)?;
+        let rest = &s[pos + needle.len()..];
+        let ver: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        let trimmed = ver.trim_end_matches('.');
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    };
+    parse_after(raw, "需要 MioClip v").or_else(|| {
+        let lower = raw.to_ascii_lowercase();
+        parse_after(&lower, "requires mioclip v")
+    })
+}
+
 #[derive(Clone)]
 pub struct InstallerController {
     owner: Owner,
     backend: Rc<dyn AppBackend>,
     on_refresh: Rc<dyn Fn()>,
+    on_open_updates: Rc<dyn Fn()>,
     pub menu: Signal<bool>,
     pub link: Signal<bool>,
     pub busy: Signal<bool>,
@@ -52,14 +70,20 @@ pub struct InstallerController {
     pub busy_label: Signal<String>,
     pub preview: Signal<Option<InstallPreview>>,
     pub batch: Signal<Option<BatchUpdatePreview>>,
+    pub upgrade_required: Signal<Option<(String, String)>>,
 }
 
 impl InstallerController {
-    pub fn new(backend: Rc<dyn AppBackend>, on_refresh: impl Fn() + 'static) -> Self {
+    pub fn new(
+        backend: Rc<dyn AppBackend>,
+        on_refresh: impl Fn() + 'static,
+        on_open_updates: impl Fn() + 'static,
+    ) -> Self {
         Self {
             owner: Owner::current(),
             backend,
             on_refresh: Rc::new(on_refresh),
+            on_open_updates: Rc::new(on_open_updates),
             menu: signal(false),
             link: signal(false),
             busy: signal(false),
@@ -69,6 +93,7 @@ impl InstallerController {
             busy_label: signal(String::new()),
             preview: signal(None),
             batch: signal(None),
+            upgrade_required: signal(None),
         }
     }
 
@@ -86,6 +111,7 @@ impl InstallerController {
         self.busy.get_untracked()
             || self.preview.get_untracked().is_some()
             || self.batch.get_untracked().is_some()
+            || self.upgrade_required.get_untracked().is_some()
     }
 
     pub fn is_busy(&self) -> bool {
@@ -240,7 +266,15 @@ impl InstallerController {
                 true
             }
             Err(err) => {
-                self.set_error(err);
+                if let Some(req) = extract_required_app_version(&err) {
+                    let _ = self.link.try_set(false);
+                    let _ = self.message.try_set(None);
+                    let _ = self
+                        .upgrade_required
+                        .try_set(Some((req, format_bilingual_error(&err))));
+                } else {
+                    self.set_error(err);
+                }
                 false
             }
         }
@@ -501,7 +535,16 @@ impl InstallerController {
                     SharedString::from(s)
                 })
                 .text_size(px(13.0))
-                .text_color(text_primary)
+                .text_color(move || {
+                    if !m_txt.busy.get()
+                        && !m_txt.hover.get()
+                        && m_txt.message.get().is_some_and(|(is_err, _)| is_err)
+                    {
+                        theme().destructive
+                    } else {
+                        text_primary()
+                    }
+                })
             },
         ))
     }
@@ -511,6 +554,135 @@ impl InstallerController {
             .child(self.link_dialog())
             .child(self.preview_dialog())
             .child(self.batch_dialog())
+            .child(self.upgrade_dialog())
+    }
+
+    fn upgrade_dialog(&self) -> impl IntoElement {
+        let me_open = self.clone();
+        let me_close = self.clone();
+        let me_body = self.clone();
+        modal_dialog(
+            move || me_open.upgrade_required.get().is_some(),
+            move || {
+                let _ = me_close.upgrade_required.try_set(None);
+            },
+            move || {
+                let Some((req_ver, _detail)) = me_body.upgrade_required.get() else {
+                    return view().into_element();
+                };
+                let cur_ver = mioclip_core::manifest::CURRENT_APP_VERSION;
+                let me_cancel = me_body.clone();
+                let me_go = me_body.clone();
+                let desc = if english() {
+                    format!(
+                        "This extension requires MioClip v{req_ver} or later, but you are currently running v{cur_ver}. Update MioClip first to install or update it."
+                    )
+                } else {
+                    format!(
+                        "该扩展需要 MioClip v{req_ver} 或更高版本，当前主程序版本为 v{cur_ver}，暂时无法安装或更新。请先更新 MioClip。"
+                    )
+                };
+                view()
+                    .test_id("installer-upgrade-modal")
+                    .w(px(420.0))
+                    .max_w(relative(0.92))
+                    .rounded(px(14.0))
+                    .border_1()
+                    .border_color(AdaptiveColor::new(
+                        rgb(0x000000).opacity(0.10),
+                        rgb(0xFFFFFF).opacity(0.14),
+                    ))
+                    .bg(move || theme().popover)
+                    .shadow_2xl()
+                    .p_5()
+                    .gap(px(14.0))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                view()
+                                    .w(px(32.0))
+                                    .h(px(32.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(8.0))
+                                    .bg(move || theme().primary.opacity(0.12))
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(IconName::CloudDownload, 17.0, 2.0, move || {
+                                        theme().primary
+                                    })),
+                            )
+                            .child(
+                                view()
+                                    .gap(px(2.0))
+                                    .child(
+                                        text(|| {
+                                            SharedString::from(tr(
+                                                "需要更新 MioClip",
+                                                "MioClip Update Required",
+                                            ))
+                                        })
+                                        .text_size(px(15.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(text_primary),
+                                    )
+                                    .child(
+                                        text(SharedString::from(format!(
+                                            "v{cur_ver} → v{req_ver}+"
+                                        )))
+                                        .text_size(px(11.5))
+                                        .font_family("monospace")
+                                        .text_color(text_muted),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        text(SharedString::from(desc))
+                            .text_size(px(13.0))
+                            .text_color(text_muted),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                choice(
+                                    None,
+                                    move || SharedString::from(tr("关闭", "Close")),
+                                    false,
+                                    false,
+                                    move || {
+                                        let _ = me_cancel.upgrade_required.try_set(None);
+                                    },
+                                )
+                                .test_id("installer-upgrade-close"),
+                            )
+                            .child(
+                                choice(
+                                    Some(IconName::ArrowUp),
+                                    move || {
+                                        SharedString::from(tr(
+                                            "前往检查更新",
+                                            "Check for updates",
+                                        ))
+                                    },
+                                    true,
+                                    false,
+                                    move || {
+                                        let _ = me_go.upgrade_required.try_set(None);
+                                        (me_go.on_open_updates)();
+                                    },
+                                )
+                                .test_id("installer-upgrade-go"),
+                            ),
+                    )
+                    .into_element()
+            },
+        )
     }
 
     fn link_dialog(&self) -> impl IntoElement {
@@ -981,5 +1153,21 @@ mod tests {
             format_bilingual_error_for("Error: plain error", true),
             "plain error"
         );
+    }
+
+    #[test]
+    fn extract_required_app_version_parses_zh_and_en() {
+        assert_eq!(
+            extract_required_app_version(
+                "需要 MioClip v0.9.0 或更高版本，请先更新主程序 / Requires MioClip v0.9.0 or later"
+            )
+            .as_deref(),
+            Some("0.9.0")
+        );
+        assert_eq!(
+            extract_required_app_version("Requires MioClip v1.2.3 or later.").as_deref(),
+            Some("1.2.3")
+        );
+        assert_eq!(extract_required_app_version("Download failed (HTTP 404)"), None);
     }
 }

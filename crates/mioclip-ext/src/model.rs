@@ -28,6 +28,8 @@ const CASCADING: &[&str] = &[
     "app",
     "apps",
     "stay visible",
+    "submenu option",
+    "auto unwrap",
     "capture html",
     "capture rtf",
     "restore pasteboard",
@@ -164,6 +166,10 @@ pub struct Action {
     pub from_option: Option<String>,
     pub icon_field: Option<String>,
     pub title_field: Option<String>,
+    /// Optional boolean option ID: `"1"` keeps items inside `submenu`, `"0"` flattens them onto the parent bar.
+    pub submenu_option: Option<String>,
+    /// Whether a pure extension `submenu` with only 1 matched item unwraps into a direct button (default `true`).
+    pub auto_unwrap: bool,
     /// Optional submenu attached alongside a primary action (opened via right-click).
     pub submenu: Vec<Action>,
     pub kind: ActionKind,
@@ -477,6 +483,8 @@ fn build_action_at_depth(value: &Value, depth: usize, warnings: &mut Vec<String>
             from_option: None,
             icon_field: None,
             title_field: None,
+            submenu_option: None,
+            auto_unwrap: true,
             submenu: Vec::new(),
             kind: ActionKind::Separator,
         });
@@ -557,6 +565,15 @@ fn build_action_at_depth(value: &Value, depth: usize, warnings: &mut Vec<String>
             .and_then(as_string)
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty()),
+        submenu_option: value
+            .get("submenu option")
+            .and_then(as_string)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty()),
+        auto_unwrap: value
+            .get("auto unwrap")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
         submenu: attached_submenu,
         kind,
     })

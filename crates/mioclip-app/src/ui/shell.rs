@@ -86,6 +86,7 @@ pub(crate) enum ToolbarEvent {
     Show(ActionBarState),
     Result(ResultBubbleState),
     InstallSnippet(String),
+    OpenSettings(String),
 }
 
 fn localize_menu_entries(entries: &mut [crate::backend::MenuEntry]) {
@@ -110,6 +111,14 @@ pub(crate) fn parse_toolbar_event(raw: &str) -> ToolbarEvent {
     {
         if let Some(snip) = val.get("snippet").and_then(|v| v.as_str()) {
             return ToolbarEvent::InstallSnippet(snip.to_owned());
+        }
+        return ToolbarEvent::Empty;
+    }
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
+        && val.get("kind").and_then(|v| v.as_str()) == Some("open-settings")
+    {
+        if let Some(ext_id) = val.get("extensionId").and_then(|v| v.as_str()) {
+            return ToolbarEvent::OpenSettings(ext_id.to_owned());
         }
         return ToolbarEvent::Empty;
     }
@@ -205,6 +214,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
         "general"
     };
     let tab = signal(cfg.initial_tab.min(PAGES.len() - 1));
+    let open_ext_settings = signal(None::<String>);
     let prefs_tab = signal(SharedString::from(initial_prefs_tab));
     let stats_tick = signal(0_u64);
     let main_open = signal(!silent_launch);
@@ -509,10 +519,18 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
         }
     });
 
-    let installer = InstallerController::new(backend.clone(), {
-        let r = refresh_snapshot.clone();
-        move || r()
-    });
+    let installer = InstallerController::new(
+        backend.clone(),
+        {
+            let r = refresh_snapshot.clone();
+            move || r()
+        },
+        move || {
+            tab.set(4);
+            prefs_tab.set(SharedString::from("about"));
+            updater.check_in_background(true);
+        },
+    );
     let sub_ctrl = RuleSubscriptionController::new(
         backend.clone(),
         {
@@ -718,6 +736,14 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                             installer_ev.prepare_snippet(snippet);
                             return;
                         }
+                        ToolbarEvent::OpenSettings(ext_id) => {
+                            let _ = open_path.try_set(Vec::new());
+                            dismiss_fn();
+                            tab.set(1);
+                            open_ext_settings.set(Some(ext_id));
+                            show_main_ev();
+                            return;
+                        }
                         ToolbarEvent::Hide => {
                             if untracked(|| bar_open.try_get()).unwrap_or(false) {
                                 let cur_rev = bar_state.get_untracked().rev;
@@ -845,6 +871,10 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                     let ctrl_res_copy = ctrl_done.clone();
                                     let close_res_copy = close_in.clone();
                                     let stop_res_copy = stop_in.clone();
+                                    let b_res_paste = b_click.clone();
+                                    let ctrl_res_paste = ctrl_done.clone();
+                                    let close_res_paste = close_in.clone();
+                                    let stop_res_paste = stop_in.clone();
                                     let b_res_close = b_click.clone();
                                     let close_res_dim = close_in.clone();
                                     let ctrl_res_dim = ctrl_done.clone();
@@ -855,6 +885,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                         open_path,
                                         ctrl_content.clone(),
                                         move || snapshot.get().click_feedback,
+                                        move || snapshot.get().tooltip_speed,
                                         move |action_id: u32| {
                                             let cur = bar_state.get_untracked();
                                             let found = find_menu_action(&cur, action_id);
@@ -1010,6 +1041,32 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                                 if english() { "Copied" } else { "已复制" };
                                             let close_done = close_res_copy.clone();
                                             ctrl_res_copy.play_exit(ExitRequest {
+                                                delay_ms: None,
+                                                variant: ExitVariant::Confirm,
+                                                place: place_now,
+                                                confirm_text: Some(msg.to_owned()),
+                                                on_done: Box::new(move || close_done()),
+                                            });
+                                        },
+                                        move |txt| {
+                                            let _ = b_res_paste.paste_text(&txt);
+                                            let res_cur = result_state.get_untracked();
+                                            let rev_now = res_cur
+                                                .as_ref()
+                                                .map(|r| r.rev)
+                                                .unwrap_or_else(|| bar_state.get_untracked().rev);
+                                            let place_now = res_cur
+                                                .as_ref()
+                                                .map(|r| r.place)
+                                                .unwrap_or(BarPlace::Below);
+                                            let _ = pending_action_exit_rev
+                                                .try_with(|r| *r = Some(rev_now));
+                                            stop_res_paste();
+                                            let _ = result_state.try_set(None);
+                                            let msg =
+                                                if english() { "Pasted" } else { "已粘贴" };
+                                            let close_done = close_res_paste.clone();
+                                            ctrl_res_paste.play_exit(ExitRequest {
                                                 delay_ms: None,
                                                 variant: ExitVariant::Confirm,
                                                 place: place_now,
@@ -1329,6 +1386,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                             on_change: chc.clone(),
                                             on_refresh_snapshot: rfc.clone(),
                                             get_extensions: move || snapshot.get().extensions,
+                                            open_settings_id: open_ext_settings,
                                         })
                                     }
                                 }))
@@ -1532,5 +1590,11 @@ mod tests {
         let (wx, wy, tw, th) = result_bubble_frame(&res);
         assert_eq!((wx + tw / 2.0).round(), 960.0);
         assert_eq!((wy + th / 2.0).round(), 540.0);
+
+        let raw_settings = r#"{"kind":"open-settings","extensionId":"com.demo.ext"}"#;
+        assert_eq!(
+            parse_toolbar_event(raw_settings),
+            ToolbarEvent::OpenSettings("com.demo.ext".into())
+        );
     }
 }

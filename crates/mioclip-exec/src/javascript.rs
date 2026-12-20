@@ -372,6 +372,8 @@ pub(super) struct JsOutcome {
     pub explicit_show: bool,
     pub show_large: bool,
     pub show_preview: bool,
+    pub show_settings: bool,
+    pub failure_status: bool,
     pub menu_items: Option<Vec<crate::MenuItem>>,
 }
 
@@ -509,6 +511,7 @@ pub(super) fn run_outcome(
     let explicit_show: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
     let show_large: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
     let show_preview: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
+    let show_settings: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
     let explicit_failure: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let menu_items: Rc<RefCell<Option<Vec<crate::MenuItem>>>> = Rc::new(RefCell::new(None));
 
@@ -917,6 +920,15 @@ pub(super) fn run_outcome(
             .set("__mioclip_native_show_failure", show_failure_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
+        let settings_slot = Rc::clone(&show_settings);
+        let show_settings_fn = Function::new(ctx.clone(), move || {
+            *settings_slot.borrow_mut() = true;
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_show_settings", show_settings_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
         let menu_slot = Rc::clone(&menu_items);
         let show_menu_fn = Function::new(ctx.clone(), move |json_str: String| -> bool {
             let Ok(parsed) = serde_json::from_str::<Vec<crate::MenuItem>>(&json_str) else {
@@ -1114,9 +1126,11 @@ globalThis.mioclip = {{
         }}
     }},
     showFailure: function(text) {{
-        __mioclip_native_show_failure(typeof text !== "undefined" && text !== null ? String(text) : "Action Failed");
+        __mioclip_native_show_failure(typeof text !== "undefined" && text !== null ? String(text) : "");
     }},
-    showSettings: function() {{}},
+    showSettings: function() {{
+        __mioclip_native_show_settings();
+    }},
     sleep: function(ms) {{
         __mioclip_native_sleep(Number(ms) || 0);
     }},
@@ -1271,8 +1285,13 @@ globalThis.sleep = function(ms) {{
         };
 
         // Check if explicit failure was triggered
+        let mut failure_status = false;
         if let Some(err) = explicit_failure.take() {
-            return Err(ExecError::JavaScript(err));
+            if err.trim().is_empty() {
+                failure_status = true;
+            } else {
+                return Err(ExecError::JavaScript(err));
+            }
         }
 
         // Value conversion:
@@ -1296,6 +1315,8 @@ globalThis.sleep = function(ms) {{
             explicit_show: *explicit_show.borrow(),
             show_large: *show_large.borrow(),
             show_preview: *show_preview.borrow(),
+            show_settings: *show_settings.borrow(),
+            failure_status,
             menu_items: menu_items.borrow().clone(),
         })
     })
@@ -1913,5 +1934,57 @@ popclip.showText(JSON.stringify(info), { style: "large", preview: true });
         assert_eq!(parsed["alt"], true);
         assert_eq!(parsed["app"], "Chrome");
         assert_eq!(parsed["fmt"], true);
+    }
+
+    #[test]
+    fn javascript_show_settings_bare_failure_and_preview_pastable() {
+        let options = HashMap::new();
+        let inv = Invocation {
+            can_paste: true,
+            ..test_inv("hello", "hello", &options)
+        };
+        let make_action = |src: &str| mioclip_ext::CompiledAction {
+            identifier: None,
+            title: "Test".into(),
+            icon: None,
+            kind: mioclip_ext::runtime::CompiledKind::JavaScript {
+                source: ScriptSource::Inline(src.into()),
+            },
+            matcher: mioclip_ext::Matcher::default(),
+            before: None,
+            after: None,
+            restore_pasteboard: false,
+            stay_visible: false,
+            capture_html: false,
+            from_option: None,
+            icon_field: None,
+            title_field: None,
+            submenu_option: None,
+            auto_unwrap: true,
+            base: None,
+            submenu: Vec::new(),
+        };
+
+        assert_eq!(
+            crate::run(&make_action("popclip.showSettings();"), &inv).unwrap(),
+            crate::Effect::ShowSettings
+        );
+        assert_eq!(
+            crate::run(&make_action("popclip.showFailure();"), &inv).unwrap(),
+            crate::Effect::ShowStatus { ok: false }
+        );
+        assert_eq!(
+            crate::run(
+                &make_action(r#"popclip.showText("hello", { preview: true });"#),
+                &inv
+            )
+            .unwrap(),
+            crate::Effect::ShowResult {
+                text: "hello".into(),
+                pastable: true,
+                large: false,
+                preview: true,
+            }
+        );
     }
 }

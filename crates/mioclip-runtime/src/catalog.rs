@@ -158,6 +158,130 @@ pub fn compose(
     compose_with_folders(entries, &[], custom_icons, stored_options)
 }
 
+/// Returns true when `offer` is an extension-declared pure `submenu:` action
+/// (as opposed to a user-created toolbar folder or a primary+right-click submenu).
+pub fn is_extension_submenu(offer: &Offer) -> bool {
+    !offer.extension_id.starts_with(FOLDER_ID_PREFIX)
+        && matches!(
+            offer.action.kind,
+            mioclip_ext::runtime::CompiledKind::Submenu { .. }
+        )
+}
+
+/// Returns true when a submenu declares `submenu option: <bool_id>` and that option
+/// is currently off (`!= "1"`), requesting flat expansion on the parent bar.
+pub fn submenu_should_flatten(offer: &Offer, global_options: &HashMap<String, String>) -> bool {
+    let Some(opt_id) = offer.action.submenu_option.as_deref() else {
+        return false;
+    };
+    let effective = if !offer.options.is_empty() {
+        &offer.options
+    } else {
+        global_options
+    };
+    effective.get(opt_id).map(String::as_str).unwrap_or("0") != "1"
+}
+
+fn single_matched_child(children: &[Option<LiveButton>]) -> Option<&LiveButton> {
+    let mut found = None;
+    for btn in children.iter().flatten() {
+        if found.is_some() {
+            return None;
+        }
+        found = Some(btn);
+    }
+    found
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_compiled_action_offers(
+    action: CompiledAction,
+    extension: &Extension,
+    id: &str,
+    ext_options: &Arc<HashMap<String, String>>,
+    bool_options: &Arc<HashSet<String>>,
+    num_options: &Arc<HashSet<String>>,
+    secret_options: &Arc<HashSet<String>>,
+    custom_icon: Option<String>,
+    ext_fallback_icon: Option<&str>,
+    builtin: bool,
+) -> Vec<Offer> {
+    if action.from_option.is_some() {
+        return expand_from_option(
+            action,
+            extension,
+            id,
+            ext_options,
+            bool_options,
+            num_options,
+            secret_options,
+            ext_fallback_icon,
+            builtin,
+        );
+    }
+    if matches!(
+        action.kind,
+        mioclip_ext::runtime::CompiledKind::Submenu { .. }
+    ) {
+        let mut parent = action;
+        let items = match &mut parent.kind {
+            mioclip_ext::runtime::CompiledKind::Submenu { items } => std::mem::take(items),
+            _ => Vec::new(),
+        };
+        let mut child_offers: Vec<Offer> = Vec::new();
+        for child in items {
+            if matches!(child.kind, mioclip_ext::runtime::CompiledKind::Separator) {
+                if child_offers.last().is_some_and(|o| !o.is_separator) {
+                    child_offers.push(separator_offer());
+                }
+                continue;
+            }
+            let expanded = build_compiled_action_offers(
+                child,
+                extension,
+                id,
+                ext_options,
+                bool_options,
+                num_options,
+                secret_options,
+                None,
+                ext_fallback_icon,
+                builtin,
+            );
+            child_offers.extend(expanded);
+        }
+        while child_offers.last().is_some_and(|o| o.is_separator) {
+            child_offers.pop();
+        }
+        return vec![Offer {
+            extension_id: id.to_owned(),
+            action: parent,
+            builtin,
+            is_separator: false,
+            custom_icon,
+            options: Arc::clone(ext_options),
+            boolean_options: Arc::clone(bool_options),
+            number_options: Arc::clone(num_options),
+            secret_options: Arc::clone(secret_options),
+            item: None,
+            folder_children: Some(child_offers),
+        }];
+    }
+    vec![Offer {
+        extension_id: id.to_owned(),
+        action,
+        builtin,
+        is_separator: false,
+        custom_icon,
+        options: Arc::clone(ext_options),
+        boolean_options: Arc::clone(bool_options),
+        number_options: Arc::clone(num_options),
+        secret_options: Arc::clone(secret_options),
+        item: None,
+        folder_children: None,
+    }]
+}
+
 fn compile_entry_offers(
     entry: &ExtensionEntry,
     custom_icons: &HashMap<String, String>,
@@ -182,33 +306,18 @@ fn compile_entry_offers(
             let builtin = is_builtin(entry);
             let ext_fallback_icon = custom_icon.as_deref().or(extension.icon.as_deref());
             for action in compiled.actions {
-                if action.from_option.is_some() {
-                    actions.extend(expand_from_option(
-                        action,
-                        extension,
-                        &id,
-                        &ext_options,
-                        &bool_options,
-                        &num_options,
-                        &secret_options,
-                        ext_fallback_icon,
-                        builtin,
-                    ));
-                } else {
-                    actions.push(Offer {
-                        extension_id: id.clone(),
-                        action,
-                        builtin,
-                        is_separator: false,
-                        custom_icon: custom_icon.clone(),
-                        options: Arc::clone(&ext_options),
-                        boolean_options: Arc::clone(&bool_options),
-                        number_options: Arc::clone(&num_options),
-                        secret_options: Arc::clone(&secret_options),
-                        item: None,
-                        folder_children: None,
-                    });
-                }
+                actions.extend(build_compiled_action_offers(
+                    action,
+                    extension,
+                    &id,
+                    &ext_options,
+                    &bool_options,
+                    &num_options,
+                    &secret_options,
+                    custom_icon.clone(),
+                    ext_fallback_icon,
+                    builtin,
+                ));
             }
         }
         Err(e) => tracing::warn!("{}: {e}", entry.name),
@@ -311,6 +420,8 @@ fn build_folder_offer(
         from_option: None,
         icon_field: None,
         title_field: None,
+        submenu_option: None,
+        auto_unwrap: true,
         submenu: Vec::new(),
         base: None,
     };
@@ -784,24 +895,8 @@ pub fn match_actions(
         for (index, offer) in actions.iter().enumerate() {
             if offer.is_separator {
                 raw_entries.push(None);
-            } else if offer.folder_children.is_some() {
-                let children = match_offer_children(selection, offer, options);
-                if children.iter().any(Option::is_some) {
-                    raw_entries.push(Some(LiveButton {
-                        target: crate::types::LiveAction::Top(index),
-                        text: String::new(),
-                        full_text: String::new(),
-                        html: None,
-                        process: selection.process.clone(),
-                        deferred: Some(selection.process.clone()),
-                        can_paste: selection.can_paste(),
-                        can_cut: selection.can_cut(),
-                    }));
-                }
-            } else if matches!(
-                offer.action.kind,
-                mioclip_ext::runtime::CompiledKind::Submenu { .. }
-            ) && offer.action.matcher.app_allows(&selection.process)
+            } else if offer.extension_id.starts_with(FOLDER_ID_PREFIX)
+                && offer.folder_children.is_some()
             {
                 let children = match_offer_children(selection, offer, options);
                 if children.iter().any(Option::is_some) {
@@ -816,30 +911,75 @@ pub fn match_actions(
                         can_cut: selection.can_cut(),
                     }));
                 }
-            } else if offer.action.matcher.is_unconditional_text()
-                && offer.action.matcher.app_allows(&selection.process)
-                && !matches!(
-                    offer.action.kind,
-                    mioclip_ext::runtime::CompiledKind::Module { .. }
-                )
-            {
-                raw_entries.push(Some(LiveButton {
-                    target: crate::types::LiveAction::Top(index),
-                    text: String::new(),
-                    full_text: String::new(),
-                    html: None,
-                    process: selection.process.clone(),
-                    deferred: Some(selection.process.clone()),
-                    can_paste: selection.can_paste(),
+            } else {
+                let effective_options = if !offer.options.is_empty() {
+                    &offer.options
+                } else {
+                    options
+                };
+                let offer_ctx = Context {
                     can_cut: selection.can_cut(),
-                }));
+                    can_paste: selection.can_paste(),
+                    has_formatting: false,
+                    html: None,
+                    options: effective_options,
+                };
+                if is_extension_submenu(offer) {
+                    if !offer
+                        .action
+                        .matcher
+                        .matches_deferred(&selection.process, &offer_ctx)
+                    {
+                        continue;
+                    }
+                    let children = match_offer_children(selection, offer, options);
+                    if submenu_should_flatten(offer, options) {
+                        raw_entries.extend(children);
+                    } else if offer.action.auto_unwrap
+                        && let Some(only) = single_matched_child(&children)
+                    {
+                        raw_entries.push(Some(only.clone()));
+                    } else if children.iter().any(Option::is_some) {
+                        raw_entries.push(Some(LiveButton {
+                            target: crate::types::LiveAction::Top(index),
+                            text: String::new(),
+                            full_text: String::new(),
+                            html: None,
+                            process: selection.process.clone(),
+                            deferred: Some(selection.process.clone()),
+                            can_paste: selection.can_paste(),
+                            can_cut: selection.can_cut(),
+                        }));
+                    }
+                } else if offer
+                    .action
+                    .matcher
+                    .matches_deferred(&selection.process, &offer_ctx)
+                    && !matches!(
+                        offer.action.kind,
+                        mioclip_ext::runtime::CompiledKind::Module { .. }
+                    )
+                {
+                    raw_entries.push(Some(LiveButton {
+                        target: crate::types::LiveAction::Top(index),
+                        text: String::new(),
+                        full_text: String::new(),
+                        html: None,
+                        process: selection.process.clone(),
+                        deferred: Some(selection.process.clone()),
+                        can_paste: selection.can_paste(),
+                        can_cut: selection.can_cut(),
+                    }));
+                }
             }
         }
     } else {
         for (index, offer) in actions.iter().enumerate() {
             if offer.is_separator {
                 raw_entries.push(None);
-            } else if offer.folder_children.is_some() {
+            } else if offer.extension_id.starts_with(FOLDER_ID_PREFIX)
+                && offer.folder_children.is_some()
+            {
                 let children = match_offer_children(selection, offer, options);
                 if children.iter().any(Option::is_some) {
                     raw_entries.push(Some(LiveButton {
@@ -880,11 +1020,18 @@ pub fn match_actions(
                     }
                     continue;
                 }
-                if matches!(
-                    offer.action.kind,
-                    mioclip_ext::runtime::CompiledKind::Submenu { .. }
-                ) {
+                if is_extension_submenu(offer) {
                     let children = match_offer_children(selection, offer, options);
+                    if submenu_should_flatten(offer, options) {
+                        raw_entries.extend(children);
+                        continue;
+                    }
+                    if offer.action.auto_unwrap
+                        && let Some(only) = single_matched_child(&children)
+                    {
+                        raw_entries.push(Some(only.clone()));
+                        continue;
+                    }
                     if !children.iter().any(Option::is_some) {
                         continue;
                     }
@@ -939,12 +1086,21 @@ pub fn match_offer_children(
                 continue;
             }
             if selection.deferred {
-                let is_submenu = child_offer.folder_children.is_some()
-                    || matches!(
-                        child_offer.action.kind,
-                        mioclip_ext::runtime::CompiledKind::Submenu { .. }
-                    );
-                if is_submenu {
+                let effective_options = if !child_offer.options.is_empty() {
+                    &child_offer.options
+                } else {
+                    global_options
+                };
+                let child_ctx = Context {
+                    can_cut: selection.can_cut(),
+                    can_paste: selection.can_paste(),
+                    has_formatting: false,
+                    html: None,
+                    options: effective_options,
+                };
+                let is_user_folder = child_offer.extension_id.starts_with(FOLDER_ID_PREFIX)
+                    && child_offer.folder_children.is_some();
+                if is_user_folder {
                     let nested = match_offer_children(selection, child_offer, global_options);
                     if nested.iter().any(Option::is_some) {
                         raw_out.push(Some(LiveButton {
@@ -958,8 +1114,37 @@ pub fn match_offer_children(
                             can_cut: selection.can_cut(),
                         }));
                     }
-                } else if child_offer.action.matcher.is_unconditional_text()
-                    && child_offer.action.matcher.app_allows(&selection.process)
+                } else if is_extension_submenu(child_offer) {
+                    if !child_offer
+                        .action
+                        .matcher
+                        .matches_deferred(&selection.process, &child_ctx)
+                    {
+                        continue;
+                    }
+                    let nested = match_offer_children(selection, child_offer, global_options);
+                    if submenu_should_flatten(child_offer, global_options) {
+                        raw_out.extend(nested);
+                    } else if child_offer.action.auto_unwrap
+                        && let Some(only) = single_matched_child(&nested)
+                    {
+                        raw_out.push(Some(only.clone()));
+                    } else if nested.iter().any(Option::is_some) {
+                        raw_out.push(Some(LiveButton {
+                            target: crate::types::LiveAction::Inline(Arc::new(child_offer.clone())),
+                            text: String::new(),
+                            full_text: String::new(),
+                            html: None,
+                            process: selection.process.clone(),
+                            deferred: Some(selection.process.clone()),
+                            can_paste: selection.can_paste(),
+                            can_cut: selection.can_cut(),
+                        }));
+                    }
+                } else if child_offer
+                    .action
+                    .matcher
+                    .matches_deferred(&selection.process, &child_ctx)
                     && !matches!(
                         child_offer.action.kind,
                         mioclip_ext::runtime::CompiledKind::Module { .. }
@@ -1005,12 +1190,22 @@ pub fn match_offer_children(
                     }
                     continue;
                 }
-                if child_offer.folder_children.is_some()
-                    || matches!(
-                        child_offer.action.kind,
-                        mioclip_ext::runtime::CompiledKind::Submenu { .. }
-                    )
-                {
+                if is_extension_submenu(child_offer) {
+                    let nested = match_offer_children(selection, child_offer, global_options);
+                    if submenu_should_flatten(child_offer, global_options) {
+                        raw_out.extend(nested);
+                        continue;
+                    }
+                    if child_offer.action.auto_unwrap
+                        && let Some(only) = single_matched_child(&nested)
+                    {
+                        raw_out.push(Some(only.clone()));
+                        continue;
+                    }
+                    if !nested.iter().any(Option::is_some) {
+                        continue;
+                    }
+                } else if child_offer.folder_children.is_some() {
                     let nested = match_offer_children(selection, child_offer, global_options);
                     if !nested.iter().any(Option::is_some) {
                         continue;
@@ -1040,6 +1235,9 @@ pub fn match_submenu_children(
     parent_offer: &Offer,
     global_options: &HashMap<String, String>,
 ) -> Vec<Option<LiveButton>> {
+    if parent_offer.folder_children.is_some() {
+        return match_offer_children(selection, parent_offer, global_options);
+    }
     let items: &[CompiledAction] = match &parent_offer.action.kind {
         mioclip_ext::runtime::CompiledKind::Submenu { items } => items.as_slice(),
         _ if !parent_offer.action.submenu.is_empty() => parent_offer.action.submenu.as_slice(),
@@ -1389,18 +1587,19 @@ mod tests {
         sel.text = "hello".into();
         sel.is_editable = false;
         let top = match_actions(&sel, &offers, &HashMap::new());
+        // Read-only selection: only "Copy" matches, so the pure extension submenu auto-unwraps.
         assert_eq!(top.iter().filter(|x| x.is_some()).count(), 1);
+        let unwrapped = top[0].as_ref().unwrap();
+        assert!(matches!(unwrapped.target, LiveAction::Inline(_)));
+        assert_eq!(unwrapped.offer(&offers).unwrap().action.title, "Copy");
 
-        // Read-only selection: only "Copy" matches, so redundant separator is omitted.
-        let children_ro = match_submenu_children(&sel, &offers[0], &HashMap::new());
-        assert_eq!(children_ro.len(), 1);
-        assert_eq!(
-            children_ro[0].as_ref().unwrap().offer(&offers).unwrap().action.title,
-            "Copy"
-        );
-
-        // Editable selection: Bold + separator + Copy all appear.
+        // Editable selection: Bold + separator + Copy all appear, so submenu stays wrapped.
         sel.is_editable = true;
+        let top_rw = match_actions(&sel, &offers, &HashMap::new());
+        assert!(matches!(
+            top_rw[0].as_ref().unwrap().target,
+            LiveAction::Top(0)
+        ));
         let children_rw = match_submenu_children(&sel, &offers[0], &HashMap::new());
         assert_eq!(children_rw.len(), 3);
         assert!(children_rw[1].is_none());
@@ -1791,6 +1990,325 @@ exports.actions = (input, options) => {
         );
         assert!(entries[1].extension.is_none());
         assert_eq!(entries[1].action_count, 0);
+    }
+
+    #[test]
+    fn submenu_expands_from_option_and_auto_unwraps_single_item() {
+        let mk_entry = || {
+            let built = Extension::from_value(&serde_json::json!({
+                "name": "Snippets",
+                "identifier": "ext.snippets",
+                "options": [{
+                    "identifier": "snippets",
+                    "type": "list",
+                    "fields": [
+                        { "identifier": "label", "type": "string", "required": true },
+                        { "identifier": "content", "type": "string", "required": true }
+                    ]
+                }],
+                "submenu": [{
+                    "from option": "snippets",
+                    "title field": "label",
+                    "javascript": "return mioclip.item.content;",
+                    "after": "paste-result"
+                }]
+            }))
+            .unwrap();
+            ExtensionEntry {
+                path: PathBuf::from("Snippets.mioclipext"),
+                identifier: Some("ext.snippets".into()),
+                state: ExtensionState::Enabled,
+                warnings: Vec::new(),
+                error: None,
+                name: built.extension.name.clone(),
+                action_count: built.extension.actions.len(),
+                extension: Some(built.extension),
+            }
+        };
+
+        let mut sel = Selection::default();
+        sel.text = "hi".into();
+        sel.is_editable = true;
+
+        // 0 enabled items -> submenu hidden completely.
+        let mut stored_0 = HashMap::new();
+        stored_0.insert(
+            "ext.snippets".to_owned(),
+            HashMap::from([("snippets".to_owned(), "[]".to_owned())]),
+        );
+        let offers_0 = compose(&[mk_entry()], &HashMap::new(), &stored_0);
+        assert!(match_actions(&sel, &offers_0, &HashMap::new()).is_empty());
+
+        // 1 enabled item -> auto-unwraps to Inline button preserving `item`.
+        let mut stored_1 = HashMap::new();
+        stored_1.insert(
+            "ext.snippets".to_owned(),
+            HashMap::from([(
+                "snippets".to_owned(),
+                r#"[{"label":"Greet","content":"Hello"}]"#.to_owned(),
+            )]),
+        );
+        let offers_1 = compose(&[mk_entry()], &HashMap::new(), &stored_1);
+        let matched_1 = match_actions(&sel, &offers_1, &HashMap::new());
+        assert_eq!(matched_1.len(), 1);
+        let btn_1 = matched_1[0].as_ref().unwrap();
+        assert!(matches!(btn_1.target, LiveAction::Inline(_)));
+        let offer_1 = btn_1.offer(&offers_1).unwrap();
+        assert_eq!(offer_1.action.title, "Greet");
+        assert_eq!(offer_1.item.as_ref().unwrap()["content"], "Hello");
+
+        // 2 enabled items -> stays wrapped as submenu with both children.
+        let mut stored_2 = HashMap::new();
+        stored_2.insert(
+            "ext.snippets".to_owned(),
+            HashMap::from([(
+                "snippets".to_owned(),
+                r#"[{"label":"A","content":"1"},{"label":"B","content":"2"}]"#.to_owned(),
+            )]),
+        );
+        let offers_2 = compose(&[mk_entry()], &HashMap::new(), &stored_2);
+        let matched_2 = match_actions(&sel, &offers_2, &HashMap::new());
+        assert_eq!(matched_2.len(), 1);
+        assert!(matches!(matched_2[0].as_ref().unwrap().target, LiveAction::Top(0)));
+        let kids = match_offer_children(&sel, &offers_2[0], &HashMap::new());
+        assert_eq!(kids.len(), 2);
+        assert_eq!(kids[0].as_ref().unwrap().offer(&offers_2).unwrap().action.title, "A");
+        assert_eq!(kids[1].as_ref().unwrap().offer(&offers_2).unwrap().action.title, "B");
+    }
+
+    #[test]
+    fn static_submenu_auto_unwraps_in_deferred_and_option_gates_submenu_vs_flat() {
+        let built = Extension::from_value(&serde_json::json!({
+            "name": "Brackets",
+            "identifier": "ext.brackets",
+            "options": [
+                { "identifier": "use_submenu", "type": "boolean", "default value": true },
+                { "identifier": "round", "type": "boolean", "default value": true },
+                { "identifier": "square", "type": "boolean", "default value": false }
+            ],
+            "actions": [
+                {
+                    "title": "Brackets",
+                    "requirements": ["text", "paste", "option-use_submenu=1"],
+                    "submenu": [
+                        { "title": "(round)", "command": "copy", "requirements": ["text", "option-round=1"] },
+                        { "title": "[square]", "command": "copy", "requirements": ["text", "option-square=1"] }
+                    ]
+                },
+                { "title": "(round)", "command": "copy", "requirements": ["text", "paste", "option-round=1", "!option-use_submenu=1"] },
+                { "title": "[square]", "command": "copy", "requirements": ["text", "paste", "option-square=1", "!option-use_submenu=1"] }
+            ]
+        }))
+        .unwrap();
+        let entry = ExtensionEntry {
+            path: PathBuf::from("Brackets.mioclipext"),
+            identifier: Some("ext.brackets".into()),
+            state: ExtensionState::Enabled,
+            warnings: Vec::new(),
+            error: None,
+            name: built.extension.name.clone(),
+            action_count: built.extension.actions.len(),
+            extension: Some(built.extension),
+        };
+
+        // Deferred editable selection with only `round` enabled -> unwraps to `(round)` directly.
+        let mut sel = Selection::default();
+        sel.deferred = true;
+        sel.is_editable = true;
+        let offers = compose(&[entry.clone()], &HashMap::new(), &HashMap::new());
+        let matched = match_actions(&sel, &offers, &HashMap::new());
+        assert_eq!(matched.len(), 1);
+        assert_eq!(
+            matched[0].as_ref().unwrap().offer(&offers).unwrap().action.title,
+            "(round)"
+        );
+
+        // Read-only deferred selection -> hidden because of `paste`.
+        sel.is_editable = false;
+        assert!(match_actions(&sel, &offers, &HashMap::new()).is_empty());
+
+        // Turn off `use_submenu` and enable both brackets -> flat 2 buttons.
+        sel.is_editable = true;
+        let mut stored_flat = HashMap::new();
+        stored_flat.insert(
+            "ext.brackets".to_owned(),
+            HashMap::from([
+                ("use_submenu".to_owned(), "0".to_owned()),
+                ("round".to_owned(), "1".to_owned()),
+                ("square".to_owned(), "1".to_owned()),
+            ]),
+        );
+        let offers_flat = compose(&[entry], &HashMap::new(), &stored_flat);
+        let matched_flat = match_actions(&sel, &offers_flat, &HashMap::new());
+        assert_eq!(matched_flat.len(), 2);
+        assert!(matches!(matched_flat[0].as_ref().unwrap().target, LiveAction::Top(1)));
+        assert!(matches!(matched_flat[1].as_ref().unwrap().target, LiveAction::Top(2)));
+    }
+
+    #[test]
+    fn user_folder_with_single_child_does_not_auto_unwrap() {
+        let built = Extension::from_value(&serde_json::json!({
+            "name": "Alpha",
+            "identifier": "ext.alpha",
+            "actions": [{ "title": "Alpha", "command": "copy", "requirements": ["text"] }]
+        }))
+        .unwrap();
+        let entries = vec![
+            ExtensionEntry {
+                path: PathBuf::new(),
+                identifier: Some("mioclip.folder.one".into()),
+                state: ExtensionState::Enabled,
+                warnings: Vec::new(),
+                error: None,
+                name: "One".into(),
+                action_count: 1,
+                extension: None,
+            },
+            ExtensionEntry {
+                path: PathBuf::from("Alpha.mioclipext"),
+                identifier: Some("ext.alpha".into()),
+                state: ExtensionState::Enabled,
+                warnings: Vec::new(),
+                error: None,
+                name: built.extension.name.clone(),
+                action_count: 1,
+                extension: Some(built.extension),
+            },
+        ];
+        let folders = vec![settings::ExtensionFolder {
+            id: "mioclip.folder.one".into(),
+            name: "One".into(),
+            icon: None,
+            items: vec!["ext.alpha".into()],
+        }];
+        let offers = compose_with_folders(&entries, &folders, &HashMap::new(), &HashMap::new());
+        let mut sel = Selection::default();
+        sel.text = "hello".into();
+        let matched = match_actions(&sel, &offers, &HashMap::new());
+        assert_eq!(matched.len(), 1);
+        assert!(matches!(matched[0].as_ref().unwrap().target, LiveAction::Top(0)));
+        assert_eq!(matched[0].as_ref().unwrap().offer(&offers).unwrap().action.title, "One");
+    }
+
+    #[test]
+    fn submenu_option_switches_between_collapsed_auto_unwrap_and_flat_without_duplication() {
+        let mk_entry = || {
+            let built = Extension::from_value(&serde_json::json!({
+                "name": "Snippets",
+                "identifier": "ext.snippets",
+                "options": [
+                    { "identifier": "use_submenu", "type": "boolean", "default value": true },
+                    {
+                        "identifier": "snippets",
+                        "type": "list",
+                        "fields": [
+                            { "identifier": "label", "type": "string", "required": true },
+                            { "identifier": "content", "type": "string", "required": true }
+                        ]
+                    }
+                ],
+                "submenu option": "use_submenu",
+                "submenu": [{
+                    "from option": "snippets",
+                    "title field": "label",
+                    "javascript": "return mioclip.item.content;",
+                    "after": "paste-result"
+                }]
+            }))
+            .unwrap();
+            ExtensionEntry {
+                path: PathBuf::from("Snippets.mioclipext"),
+                identifier: Some("ext.snippets".into()),
+                state: ExtensionState::Enabled,
+                warnings: Vec::new(),
+                error: None,
+                name: built.extension.name.clone(),
+                action_count: built.extension.actions.len(),
+                extension: Some(built.extension),
+            }
+        };
+
+        let two_items = r#"[{"label":"A","content":"1"},{"label":"B","content":"2"}]"#;
+        let one_item = r#"[{"label":"Only","content":"1"}]"#;
+        let mut sel = Selection::default();
+        sel.text = "hi".into();
+        sel.is_editable = true;
+
+        // Collapsed + 2 items -> submenu.
+        let mut stored_sub = HashMap::new();
+        stored_sub.insert(
+            "ext.snippets".to_owned(),
+            HashMap::from([
+                ("use_submenu".to_owned(), "1".to_owned()),
+                ("snippets".to_owned(), two_items.to_owned()),
+            ]),
+        );
+        let offers_sub = compose(&[mk_entry()], &HashMap::new(), &stored_sub);
+        let matched_sub = match_actions(&sel, &offers_sub, &HashMap::new());
+        assert_eq!(matched_sub.len(), 1);
+        assert!(matches!(matched_sub[0].as_ref().unwrap().target, LiveAction::Top(0)));
+
+        // Collapsed + 1 item -> auto-unwrap to direct Inline button.
+        let mut stored_one = HashMap::new();
+        stored_one.insert(
+            "ext.snippets".to_owned(),
+            HashMap::from([
+                ("use_submenu".to_owned(), "1".to_owned()),
+                ("snippets".to_owned(), one_item.to_owned()),
+            ]),
+        );
+        let offers_one = compose(&[mk_entry()], &HashMap::new(), &stored_one);
+        let matched_one = match_actions(&sel, &offers_one, &HashMap::new());
+        assert_eq!(matched_one.len(), 1);
+        assert!(matches!(matched_one[0].as_ref().unwrap().target, LiveAction::Inline(_)));
+
+        // Expanded (`use_submenu = 0`) + 2 items -> flat 2 buttons in BOTH normal & deferred modes.
+        let mut stored_flat = HashMap::new();
+        stored_flat.insert(
+            "ext.snippets".to_owned(),
+            HashMap::from([
+                ("use_submenu".to_owned(), "0".to_owned()),
+                ("snippets".to_owned(), two_items.to_owned()),
+            ]),
+        );
+        let offers_flat = compose(&[mk_entry()], &HashMap::new(), &stored_flat);
+        for deferred in [false, true] {
+            let mut s = sel.clone();
+            s.deferred = deferred;
+            let m = match_actions(&s, &offers_flat, &HashMap::new());
+            assert_eq!(m.len(), 2, "deferred={deferred}");
+            assert_eq!(m[0].as_ref().unwrap().offer(&offers_flat).unwrap().action.title, "A");
+            assert_eq!(m[1].as_ref().unwrap().offer(&offers_flat).unwrap().action.title, "B");
+        }
+    }
+
+    #[test]
+    fn submenu_auto_unwrap_false_keeps_single_item_inside_submenu() {
+        let built = Extension::from_value(&serde_json::json!({
+            "name": "LockedMenu",
+            "identifier": "ext.locked",
+            "auto unwrap": false,
+            "submenu": [
+                { "title": "Solo", "command": "copy", "requirements": ["text"] }
+            ]
+        }))
+        .unwrap();
+        let entry = ExtensionEntry {
+            path: PathBuf::from("LockedMenu.mioclipext"),
+            identifier: Some("ext.locked".into()),
+            state: ExtensionState::Enabled,
+            warnings: Vec::new(),
+            error: None,
+            name: built.extension.name.clone(),
+            action_count: built.extension.actions.len(),
+            extension: Some(built.extension),
+        };
+        let offers = compose(&[entry], &HashMap::new(), &HashMap::new());
+        let mut sel = Selection::default();
+        sel.text = "hi".into();
+        let matched = match_actions(&sel, &offers, &HashMap::new());
+        assert_eq!(matched.len(), 1);
+        assert!(matches!(matched[0].as_ref().unwrap().target, LiveAction::Top(0)));
     }
 
     #[test]

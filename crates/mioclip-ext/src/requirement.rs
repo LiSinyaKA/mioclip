@@ -120,6 +120,38 @@ impl Requirements {
         })
     }
 
+    /// Checks only `option-*` requirements against `options`, ignoring selection text
+    /// and runtime context (useful for static previews like the Overview toolbar).
+    pub fn options_allow(&self, options: &HashMap<String, String>) -> bool {
+        self.0.iter().all(|spec| match &spec.requirement {
+            Requirement::Option { id, value } => {
+                let matched = options.get(id).is_some_and(|v| v == value);
+                matched != spec.negated
+            }
+            _ => true,
+        })
+    }
+
+    /// Returns true when this requirement set can match in deferred mode, where
+    /// selected text is not read yet while `options`, `can_paste`, and `can_cut` are known.
+    pub fn matches_deferred(&self, ctx: &Context) -> bool {
+        self.0.iter().all(|spec| match &spec.requirement {
+            Requirement::Text | Requirement::Formatting | Requirement::Html => !spec.negated,
+            Requirement::Paste => ctx.can_paste != spec.negated,
+            Requirement::Cut => ctx.can_cut != spec.negated,
+            Requirement::Option { id, value } => {
+                let matched = ctx.options.get(id).is_some_and(|v| v == value);
+                matched != spec.negated
+            }
+            Requirement::Url
+            | Requirement::Urls
+            | Requirement::IsUrl
+            | Requirement::Email
+            | Requirement::Emails
+            | Requirement::Path => false,
+        })
+    }
+
     /// Parse the raw strings, collecting a warning for anything unrecognised.
     ///
     /// An unknown requirement makes the action never match. Hiding an action is
@@ -458,5 +490,46 @@ mod tests {
         assert_eq!(r.specs()[0].requirement, Requirement::Url);
         assert!(r.specs()[1].negated);
         assert_eq!(r.specs()[1].requirement, Requirement::IsUrl);
+    }
+
+    #[test]
+    fn options_allow_and_matches_deferred_evaluate_context_and_options() {
+        let r = parse(&["text", "paste", "option-mode=1", "!option-hide=1"]);
+        let ok_opts = opts(&[("mode", "1"), ("hide", "0")]);
+        let bad_opts = opts(&[("mode", "0"), ("hide", "0")]);
+        let hidden_opts = opts(&[("mode", "1"), ("hide", "1")]);
+
+        assert!(r.options_allow(&ok_opts));
+        assert!(!r.options_allow(&bad_opts));
+        assert!(!r.options_allow(&hidden_opts));
+
+        let editable_ok = Context {
+            can_paste: true,
+            can_cut: true,
+            options: &ok_opts,
+            ..Context::default()
+        };
+        let readonly_ok = Context {
+            can_paste: false,
+            can_cut: false,
+            options: &ok_opts,
+            ..Context::default()
+        };
+        let editable_bad = Context {
+            can_paste: true,
+            can_cut: true,
+            options: &bad_opts,
+            ..Context::default()
+        };
+        assert!(r.matches_deferred(&editable_ok));
+        assert!(!r.matches_deferred(&readonly_ok));
+        assert!(!r.matches_deferred(&editable_bad));
+
+        // Specialized data requirements cannot match before text is read.
+        assert!(!parse(&["url"]).matches_deferred(&editable_ok));
+        assert!(!parse(&["email"]).matches_deferred(&editable_ok));
+        assert!(!parse(&["path"]).matches_deferred(&editable_ok));
+        assert!(parse(&["cut"]).matches_deferred(&editable_ok));
+        assert!(!parse(&["cut"]).matches_deferred(&readonly_ok));
     }
 }

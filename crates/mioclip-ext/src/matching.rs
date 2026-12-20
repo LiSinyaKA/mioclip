@@ -160,6 +160,20 @@ impl Matcher {
     pub fn is_unconditional_text(&self) -> bool {
         !self.never && self.regex.is_none() && self.requirements.is_unconditional_text()
     }
+
+    /// Checks only `option-*` requirements against `options`.
+    pub fn options_allow(&self, options: &std::collections::HashMap<String, String>) -> bool {
+        !self.never && self.requirements.options_allow(options)
+    }
+
+    /// Returns true when this matcher can appear in deferred mode (text unread,
+    /// while process name, options, `can_paste`, and `can_cut` are known).
+    pub fn matches_deferred(&self, process: &str, ctx: &Context) -> bool {
+        !self.never
+            && self.regex.is_none()
+            && self.app_allows(process)
+            && self.requirements.matches_deferred(ctx)
+    }
 }
 
 /// Match a process name against a config's app list.

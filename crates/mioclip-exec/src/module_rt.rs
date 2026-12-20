@@ -415,6 +415,12 @@ if (typeof __target.keyCombo === "string" && __target.keyCombo.trim()) {{
     );
 
     let outcome = javascript::run_outcome(&ScriptSource::Inline(wrapper), base, None, inv)?;
+    if outcome.show_settings {
+        return Ok(Effect::ShowSettings);
+    }
+    if outcome.failure_status {
+        return Ok(Effect::ShowStatus { ok: false });
+    }
     if let Some(items) = outcome.menu_items
         && !items.is_empty()
     {
@@ -425,7 +431,7 @@ if (typeof __target.keyCombo === "string" && __target.keyCombo.trim()) {{
         None if outcome.explicit_show => {
             Ok(outcome.text.map_or(Effect::None, |text| Effect::ShowResult {
                 text,
-                pastable: false,
+                pastable: outcome.show_preview && inv.can_paste,
                 large: outcome.show_large,
                 preview: outcome.show_preview,
             }))

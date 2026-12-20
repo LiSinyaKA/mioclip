@@ -170,6 +170,7 @@ where
                         untracked(move || {
                             let actions = preview_actions_from(&snap);
                             let cf = snap.click_feedback;
+                            let ts = snap.tooltip_speed;
                             if actions.is_empty() {
                                 return view()
                                     .items_center()
@@ -195,6 +196,7 @@ where
                                 .child(action_toolbar_preview(
                                     actions,
                                     move || cf,
+                                    move || ts,
                                     move |idx| on_act(idx),
                                 ))
                                 .into_element()

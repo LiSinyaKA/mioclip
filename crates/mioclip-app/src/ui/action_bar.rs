@@ -9,7 +9,7 @@ use nsh_core::prelude::*;
 
 use crate::backend::{ActionOffer, DynamicDropdown, MenuEntry};
 use crate::i18n::{english, t_owned};
-use crate::ui::controls::button_tooltip;
+use crate::ui::controls::{button_tooltip, button_tooltip_with_delay};
 use crate::ui::icons::{IconName, icon, resolve_icon_name, svg_icon, valid_inline_svg};
 use crate::ui::surface::text_primary;
 
@@ -549,6 +549,9 @@ fn result_display_text(raw: &str) -> String {
 }
 
 pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
+    if !state.ok && state.text.trim().is_empty() {
+        return (104.0, 35.0);
+    }
     if state.large {
         let display = truncate_result_text(&state.text, 400, 6);
         let mut max_line_px = 0.0_f32;
@@ -562,8 +565,8 @@ pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
             max_line_px = max_line_px.max(lp);
         }
         explicit_lines = explicit_lines.max(1);
-        let card_w = (max_line_px + 96.0).ceil().clamp(260.0, 720.0);
-        let content_w = (card_w - 96.0).max(120.0);
+        let card_w = (max_line_px + 128.0).ceil().clamp(280.0, 740.0);
+        let content_w = (card_w - 128.0).max(120.0);
         let mut wrapped = 0usize;
         for line in display.lines() {
             let lp: f32 = line
@@ -594,7 +597,11 @@ pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
         max_line_px = max_line_px.max(line_px);
     }
     explicit_lines = explicit_lines.max(1);
-    let extra_w = if state.ok { 84.0 } else { 66.0 };
+    let extra_w = if state.ok {
+        if state.pastable { 98.0 } else { 84.0 }
+    } else {
+        84.0
+    };
     let card_w = (max_line_px + extra_w).ceil().clamp(176.0, max_w);
     let content_w = (card_w - extra_w).max(80.0);
     let mut wrapped_lines = 0usize;
@@ -606,12 +613,13 @@ pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
         wrapped_lines += ((line_px / content_w).ceil() as usize).max(1);
     }
     let total_lines = wrapped_lines.max(explicit_lines).clamp(1, max_lines);
-    let card_h = if total_lines == 1 {
+    let base_h = if total_lines == 1 {
         BAR_HEIGHT
     } else {
         (total_lines as f32 * 19.0 + 22.0).max(BAR_HEIGHT)
     };
-    (card_w, card_h)
+    let paste_hint_h = if state.ok && state.pastable { 22.0 } else { 0.0 };
+    (card_w, base_h + paste_hint_h)
 }
 
 fn bubble_icon_btn(
@@ -650,14 +658,17 @@ fn bubble_icon_btn(
 pub fn result_bubble(
     state: ResultBubbleState,
     on_copy: impl Fn(String) + 'static,
+    on_paste: impl Fn(String) + 'static,
     on_close: impl Fn() + 'static,
     anim: Option<&Motion>,
 ) -> View {
     let (card_w, card_h) = result_bubble_size(&state);
     let en = english();
     let copy_tip: SharedString = if en { "Copy" } else { "复制" }.into();
+    let paste_tip: SharedString = if en { "Click to paste" } else { "点击直接粘贴" }.into();
     let close_tip: SharedString = if en { "Close" } else { "关闭" }.into();
-    let is_large = state.large;
+    let is_fail_pill = !state.ok && state.text.trim().is_empty();
+    let is_large = state.large && state.ok;
     let display_text = if is_large {
         truncate_result_text(&state.text, 400, 6)
     } else if state.preview {
@@ -665,9 +676,57 @@ pub fn result_bubble(
     } else {
         result_display_text(&state.text)
     };
-    let text_to_copy = state.text;
+    let text_to_copy = state.text.clone();
+    let text_to_paste = state.text;
 
-    let mut v = if is_large {
+    let shake_motion = motion();
+    if !state.ok && !reduce_motion() {
+        let spec = MotionSpec::new(KeyframeTiming::new(320.0).easing(Easing::EaseOut)).values(
+            MotionChannel::TranslateX,
+            [0.0, -7.0, 7.0, -5.0, 5.0, -2.0, 0.0],
+        );
+        let _ = shake_motion.play(spec);
+    }
+
+    let mut v = if is_fail_pill {
+        let fail_lbl: SharedString = if en { "Failed" } else { "操作失败" }.into();
+        view()
+            .test_id("result-bubble")
+            .h(px(35.0))
+            .px(px(12.0))
+            .rounded_full()
+            .bg(AdaptiveColor::new(
+                rgb(0xFFFFFF).opacity(0.97),
+                rgb(0x242426).opacity(0.96),
+            ))
+            .border_1()
+            .border_color(AdaptiveColor::new(
+                rgb(0xFF3B30).opacity(0.24),
+                rgb(0xFF453A).opacity(0.32),
+            ))
+            .shadow_xl()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .child(
+                view()
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .rounded_full()
+                    .bg(AdaptiveColor::rgb(0xFF3B30, 0xFF453A))
+                    .items_center()
+                    .justify_center()
+                    .child(icon(IconName::X, 11.5, 3.0, rgb(0xFFFFFF))),
+            )
+            .child(
+                text(fail_lbl)
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .letter_spacing(px(-0.13))
+                    .text_color(move || theme().destructive),
+            )
+    } else if is_large {
         view()
             .test_id("result-bubble")
             .w(px(card_w))
@@ -682,16 +741,24 @@ pub fn result_bubble(
             .flex_row()
             .items_center()
             .gap(px(12.0))
+            .child(view().w(px(28.0)).flex_shrink_0())
             .child(
-                text(display_text)
+                view()
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_size(px(34.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(|| AdaptiveColor::from(rgb(0xFFFFFF))),
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        text(display_text)
+                            .text_size(px(34.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(|| AdaptiveColor::from(rgb(0xFFFFFF))),
+                    ),
             )
             .child(
                 view()
+                    .w(px(28.0))
+                    .flex_shrink_0()
                     .gap(px(4.0))
                     .items_center()
                     .child(state.ok.then(|| {
@@ -728,6 +795,75 @@ pub fn result_bubble(
                     ),
             )
     } else {
+        let text_area: AnyElement = if state.ok && state.pastable {
+            let hint_lbl = paste_tip.clone();
+            button()
+                .test_id("result-paste-btn")
+                .accessibility_label(paste_tip.clone())
+                .tooltip(button_tooltip(paste_tip))
+                .flex_1()
+                .min_w(px(0.0))
+                .px(px(6.0))
+                .py(px(4.0))
+                .rounded(px(7.0))
+                .items_start()
+                .justify_center()
+                .hover(|s| {
+                    s.bg(AdaptiveColor::new(
+                        rgb(0x000000).opacity(0.05),
+                        rgb(0xFFFFFF).opacity(0.08),
+                    ))
+                })
+                .active(|s| {
+                    s.bg(AdaptiveColor::new(
+                        rgb(0x000000).opacity(0.09),
+                        rgb(0xFFFFFF).opacity(0.13),
+                    ))
+                })
+                .on_press(move || on_paste(text_to_paste.clone()))
+                .child(
+                    view()
+                        .w_full()
+                        .gap(px(4.0))
+                        .child(
+                            text(display_text)
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(text_primary),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(icon(IconName::Clipboard, 11.0, 2.0, move || {
+                                    theme().primary.opacity(0.88)
+                                }))
+                                .child(
+                                    text(hint_lbl)
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || theme().primary.opacity(0.88)),
+                                ),
+                        ),
+                )
+                .into_element()
+        } else {
+            text(display_text)
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .style_with(move |s| {
+                    if state.ok {
+                        s.text_color(text_primary)
+                    } else {
+                        s.text_color(move || theme().destructive)
+                    }
+                })
+                .into_element()
+        };
+
         view()
             .test_id("result-bubble")
             .w(px(card_w))
@@ -749,24 +885,17 @@ pub fn result_bubble(
             .items_center()
             .gap(px(6.0))
             .child((!state.ok).then(|| {
-                icon(IconName::AlertCircle, 15.0, 2.0, move || {
-                    theme().destructive
-                })
+                view()
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(AdaptiveColor::rgb(0xFF3B30, 0xFF453A))
+                    .items_center()
+                    .justify_center()
+                    .child(icon(IconName::X, 10.0, 2.8, rgb(0xFFFFFF)))
             }))
-            .child(
-                text(display_text)
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .style_with(move |s| {
-                        if state.ok {
-                            s.text_color(text_primary)
-                        } else {
-                            s.text_color(move || theme().destructive)
-                        }
-                    }),
-            )
+            .child(text_area)
             .child(state.ok.then(|| {
                 bubble_icon_btn(IconName::Copy, copy_tip, "result-copy-btn", move || {
                     on_copy(text_to_copy.clone());
@@ -780,7 +909,9 @@ pub fn result_bubble(
             ))
     };
 
-    if let Some(m) = anim {
+    if !state.ok {
+        v = v.bind_motion(&shake_motion);
+    } else if let Some(m) = anim {
         v = v.bind_motion(m);
     }
     v
@@ -843,6 +974,7 @@ pub fn action_button(
     index: usize,
     action: ActionOffer,
     pending_state: Option<PendingActionState>,
+    tooltip_delay_ms: Option<f64>,
     is_open: impl Fn() -> bool + 'static,
     show_confirm: impl Fn() -> bool + 'static,
     on_hover_enter: Option<Rc<dyn Fn()>>,
@@ -1032,8 +1164,10 @@ pub fn action_button(
                 ))
         }));
 
-    if !has_submenu || primary_action {
-        btn = btn.tooltip(button_tooltip(title));
+    if (!has_submenu || primary_action)
+        && let Some(delay_ms) = tooltip_delay_ms
+    {
+        btn = btn.tooltip(button_tooltip_with_delay(title, delay_ms));
     }
     if let Some(cb) = on_context_menu {
         btn = btn.on_context_menu(move |_: &ContextMenuEvent| cb());
@@ -1120,6 +1254,7 @@ pub fn action_toolbar(
                 index,
                 act.clone(),
                 pending_state,
+                Some(550.0),
                 || false,
                 move || cf() != 0,
                 None,
@@ -1209,9 +1344,13 @@ pub fn action_toolbar(
 pub fn action_toolbar_preview(
     actions: Vec<ActionOffer>,
     click_feedback: impl Fn() -> u8 + 'static,
+    tooltip_speed: impl Fn() -> u8 + 'static,
     on_press: impl Fn(usize) + 'static,
 ) -> View {
     let click_feedback: Rc<dyn Fn() -> u8> = Rc::new(click_feedback);
+    let tip_delay_ms = mioclip_runtime::settings::TooltipSpeed::from_u8(tooltip_speed())
+        .unwrap_or_default()
+        .delay_ms();
     let on_press: Rc<dyn Fn(usize)> = Rc::new(on_press);
     let open_path = signal(Vec::<usize>::new());
     let prev_open_path = stored(Vec::<usize>::new());
@@ -1404,6 +1543,7 @@ pub fn action_toolbar_preview(
             index,
             act.clone(),
             None,
+            tip_delay_ms,
             is_open,
             move || cf_b() != 0,
             Some(enter_cb),
@@ -1506,6 +1646,7 @@ pub fn action_toolbar_preview(
                             .child(dropdown_menu_panel(
                                 panel,
                                 open_path,
+                                tip_delay_ms,
                                 cancel_close.clone(),
                                 schedule_close.clone(),
                                 on_menu_action.clone(),
@@ -1625,6 +1766,7 @@ impl SelectionBarController {
 fn dropdown_menu_panel(
     panel: DropdownPanelRect,
     open_path: Signal<Vec<usize>>,
+    tooltip_delay_ms: Option<f64>,
     cancel_close: Rc<dyn Fn()>,
     schedule_close: Rc<dyn Fn()>,
     on_action: Rc<dyn Fn(u32)>,
@@ -1795,8 +1937,10 @@ fn dropdown_menu_panel(
                         rgb(0xFFFFFF).opacity(0.48),
                     ))
             }));
-        if !has_children || is_primary {
-            item_btn = item_btn.tooltip(button_tooltip(title));
+        if (!has_children || is_primary)
+            && let Some(delay_ms) = tooltip_delay_ms
+        {
+            item_btn = item_btn.tooltip(button_tooltip_with_delay(title, delay_ms));
         }
 
         pill = pill.child(
@@ -1827,13 +1971,17 @@ pub fn selection_bar_overlay(
     open_path: Signal<Vec<usize>>,
     controller: SelectionBarController,
     click_feedback: impl Fn() -> u8 + 'static,
+    tooltip_speed: impl Fn() -> u8 + 'static,
     on_action: impl Fn(u32) + 'static,
     on_copy_result: impl Fn(String) + 'static,
+    on_paste_result: impl Fn(String) + 'static,
     on_close_result: impl Fn() + 'static,
 ) -> View {
     let click_feedback: Rc<dyn Fn() -> u8> = Rc::new(click_feedback);
+    let tooltip_speed: Rc<dyn Fn() -> u8> = Rc::new(tooltip_speed);
     let on_action: Rc<dyn Fn(u32)> = Rc::new(on_action);
     let on_copy_result: Rc<dyn Fn(String)> = Rc::new(on_copy_result);
+    let on_paste_result: Rc<dyn Fn(String)> = Rc::new(on_paste_result);
     let on_close_result: Rc<dyn Fn()> = Rc::new(on_close_result);
 
     let overlay_owner = Owner::current();
@@ -2125,14 +2273,17 @@ pub fn selection_bar_overlay(
             )
             .otherwise(move || {
                 let cf = click_feedback.clone();
+                let ts = tooltip_speed.clone();
                 let cb = on_action.clone();
                 let on_cp = on_copy_result.clone();
+                let on_ps = on_paste_result.clone();
                 let on_cl = on_close_result.clone();
                 let cc_dyn = cancel_close.clone();
                 let sc_dyn = schedule_close.clone();
                 dynamic(move || {
                     if let Some(res) = result.get() {
                         let cp = on_cp.clone();
+                        let ps = on_ps.clone();
                         let cl = on_cl.clone();
                         return view()
                             .flex_1()
@@ -2145,12 +2296,17 @@ pub fn selection_bar_overlay(
                             .child(result_bubble(
                                 res,
                                 move |txt| cp(txt),
+                                move |txt| ps(txt),
                                 move || cl(),
                                 Some(&bar_motion),
                             ))
                             .into_element();
                     }
                     let current = actions.get();
+                    let tip_delay_ms =
+                        mioclip_runtime::settings::TooltipSpeed::from_u8(ts())
+                            .unwrap_or_default()
+                            .delay_ms();
                     let _ = crate::i18n::language();
                     let _ = prev_open_path.try_with(|p| p.clear());
                     let cf_inner = cf.clone();
@@ -2250,6 +2406,7 @@ pub fn selection_bar_overlay(
                                 index,
                                 act.clone(),
                                 Some((pending_idx, loading_idx)),
+                                tip_delay_ms,
                                 is_open,
                                 move || cf_b() != 0,
                                 Some(enter_cb),
@@ -2334,6 +2491,7 @@ pub fn selection_bar_overlay(
                                             .child(dropdown_menu_panel(
                                                 panel,
                                                 open_path,
+                                                tip_delay_ms,
                                                 cc_drop.clone(),
                                                 sc_drop.clone(),
                                                 cb_drop.clone(),

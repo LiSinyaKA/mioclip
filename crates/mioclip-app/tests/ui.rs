@@ -88,6 +88,7 @@ fn sample_snapshot() -> AppSnapshot {
         language: 1,
         appearance: 1,
         click_feedback: 1,
+        tooltip_speed: 2,
         cloud_provider: 0,
         offset: 8,
         hotkey: "Ctrl+Alt+Q".to_owned(),
@@ -384,6 +385,7 @@ impl AppBackend for MockBackend {
             "fallback" => st.snapshot.fallback = enabled,
             "silentStart" => st.snapshot.silent_start = enabled,
             "clickFeedback" => st.snapshot.click_feedback = value.parse().unwrap_or(1),
+            "tooltipSpeed" => st.snapshot.tooltip_speed = value.parse().unwrap_or(2),
             "cloudProvider" => st.snapshot.cloud_provider = value.parse().unwrap_or(0),
             "language" => st.snapshot.language = value.parse().unwrap_or(0),
             "appearance" => st.snapshot.appearance = value.parse().unwrap_or(0),
@@ -733,7 +735,15 @@ impl AppBackend for MockBackend {
         _kind: String,
         value: String,
     ) -> LocalBoxFuture<'static, Result<InstallPreview, String>> {
-        self.state.lock().unwrap().installed_urls.push(value);
+        self.state.lock().unwrap().installed_urls.push(value.clone());
+        if value.contains("needs-upgrade") {
+            return Box::pin(async {
+                Err(
+                    "需要 MioClip v0.9.0 或更高版本，请先更新主程序 / Requires MioClip v0.9.0 or later"
+                        .into(),
+                )
+            });
+        }
         Box::pin(async {
             Ok(InstallPreview {
                 ticket: "ticket-1".into(),
@@ -1533,6 +1543,9 @@ fn preferences_and_about_updater_full_flow() -> Result<(), String> {
     app.press("label:点击反馈")?;
     app.wait_for("关闭")?;
     app.press("关闭")?;
+    app.press("label:按钮提示速度")?;
+    app.wait_for("慢速 (1.2s)")?;
+    app.press("慢速 (1.2s)")?;
     app.press("id:accent-purple")?;
     app.press("+ >> nth=0")?;
     app.wait(Duration::from_millis(20))?;
@@ -1542,6 +1555,11 @@ fn preferences_and_about_updater_full_flow() -> Result<(), String> {
             st.changes
                 .iter()
                 .any(|(k, v, _)| k == "clickFeedback" && v == "0")
+        );
+        assert!(
+            st.changes
+                .iter()
+                .any(|(k, v, _)| k == "tooltipSpeed" && v == "3")
         );
         assert!(
             st.changes
@@ -1869,8 +1887,15 @@ fn large_type_and_preview_result_bubbles_render_and_copy() -> Result<(), String>
     app.press("id:show-preview-btn")?;
     app.wait_for("id:result-bubble")?;
     app.wait_for("text:/Line 14/")?;
+    app.wait_for("id:result-paste-btn")?;
+    app.press("id:result-paste-btn")?;
+    app.wait_for("text:/pasted:Line 0/")?;
     app.press("id:result-close-btn")?;
     app.wait_for_gone("id:result-bubble", Duration::from_secs(1))?;
+
+    app.press("id:show-fail-pill-btn")?;
+    app.wait_for("id:result-bubble")?;
+    app.wait_for("操作失败")?;
     Ok(())
 }
 
@@ -2106,5 +2131,35 @@ fn extensions_active_inactive_sections_collapse_toggle_and_version_error() -> Re
     // Enabling LocalHelper moves it up into the active section.
     app.press("label:LocalHelper")?;
     app.wait_for("id:extensions-enabled >> LocalHelper")?;
+    Ok(())
+}
+
+#[test]
+fn installer_shows_upgrade_required_modal_and_jumps_to_updates() -> Result<(), String> {
+    let state = MockBackend::with_sample_data();
+    let mut app = start_app_with(
+        Arc::clone(&state),
+        MockUpdateDriver::with_update("0.9.0"),
+        1,
+    );
+
+    app.wait_for("id:installer-add")?;
+    app.press("id:installer-add")?;
+    app.wait_for("从链接安装")?;
+    app.press("从链接安装")?;
+    app.wait_for("id:installer-url-input")?;
+    app.type_text(
+        "id:installer-url-input",
+        "https://example.com/needs-upgrade.mioclipextz",
+    )?;
+    app.press("检查扩展")?;
+
+    app.wait_for("id:installer-upgrade-modal")?;
+    app.wait_for("需要更新 MioClip")?;
+    app.wait_for("text:/v0\\.9\\.0/")?;
+
+    app.press("id:installer-upgrade-go")?;
+    app.wait_for_gone("id:installer-upgrade-modal", Duration::from_secs(1))?;
+    app.wait_for("关于")?;
     Ok(())
 }
