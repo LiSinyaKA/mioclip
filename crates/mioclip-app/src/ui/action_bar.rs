@@ -21,6 +21,31 @@ pub const CONFIRM_PILL_MIN_WIDTH: f32 = 136.0;
 
 pub const DROP_GAP: f32 = 4.0;
 const SCREEN_MARGIN: f32 = 8.0;
+/// Logical distance (DIP) outside the toolbar's visual AABB beyond which the
+/// bar auto-dismisses after [`BAR_AWAY_DISMISS_MS`].
+pub const BAR_AWAY_DISMISS_DISTANCE_DIP: f32 = 150.0;
+/// Delay before auto-dismissing when the cursor stays beyond
+/// [`BAR_AWAY_DISMISS_DISTANCE_DIP`].
+pub const BAR_AWAY_DISMISS_MS: u64 = 500;
+
+/// Returns the visible bounding box `[left, top, right, bottom]` in logical DIP
+/// covering the main pill and any expanded submenu panels (excluding shadow padding).
+pub fn overlay_visual_aabb(layout: &OverlayLayout) -> [f32; 4] {
+    [
+        layout.win_x + BAR_PAD_X,
+        layout.win_y + BAR_PAD_TOP,
+        layout.win_x + layout.win_w - BAR_PAD_X,
+        layout.win_y + layout.win_h - BAR_PAD_BOTTOM,
+    ]
+}
+
+/// Euclidean distance in logical DIP from `(cx, cy)` to `aabb` (`0.0` when inside).
+pub fn aabb_distance_dip(cx: f32, cy: f32, aabb: [f32; 4]) -> f32 {
+    let [left, top, right, bottom] = aabb;
+    let dx = (left - cx).max(0.0).max(cx - right);
+    let dy = (top - cy).max(0.0).max(cy - bottom);
+    dx.hypot(dy)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarPlace {
@@ -1348,7 +1373,6 @@ pub fn action_toolbar_preview(
     let open_path = signal(Vec::<usize>::new());
     let prev_open_path = stored(Vec::<usize>::new());
     let hover_open_token = stored(0_u64);
-    let hover_close_token = stored(0_u64);
     let preview_confirm = signal(None::<SharedString>);
     let preview_token = stored(0_u64);
     let preview_motion = motion();
@@ -1362,30 +1386,6 @@ pub fn action_toolbar_preview(
         labels: actions.clone(),
         work_area: None,
     };
-
-    let cancel_close: Rc<dyn Fn()> = Rc::new(move || {
-        let _ = hover_close_token.try_with(|t| *t += 1);
-    });
-    let schedule_close: Rc<dyn Fn()> = Rc::new(move || {
-        let Some(tok) = hover_close_token.try_with(|t| {
-            *t += 1;
-            *t
-        }) else {
-            return;
-        };
-        preview_owner.run(|| {
-            spawn(async move {
-                timer(Duration::from_millis(220)).await;
-                if hover_close_token.try_with(|t| *t == tok).unwrap_or(false)
-                    && !untracked(|| open_path.try_get())
-                        .unwrap_or_default()
-                        .is_empty()
-                {
-                    let _ = open_path.try_set(Vec::new());
-                }
-            });
-        });
-    });
 
     let trigger_confirm = {
         let cf = click_feedback.clone();
@@ -1457,8 +1457,6 @@ pub fn action_toolbar_preview(
         })
     };
 
-    let cc_pill = cancel_close.clone();
-    let sc_pill = schedule_close.clone();
     let mut pill = view()
         .flex_row()
         .items_center()
@@ -1477,18 +1475,17 @@ pub fn action_toolbar_preview(
         .px(px(2.0))
         .py(px(2.0))
         .shadow_xl()
-        .on_mouse_enter(move |_: &MouseEvent| cc_pill())
-        .on_mouse_leave(move |_: &MouseEvent| sc_pill());
+        .on_mouse_leave(move |_: &MouseEvent| {
+            let _ = hover_open_token.try_with(|t| *t += 1);
+        });
 
     for (index, act) in actions.iter().enumerate() {
         let cf_b = click_feedback.clone();
         let trig_b = trigger_confirm.clone();
-        let cc_b = cancel_close.clone();
         let has_sub = act.has_submenu;
         let is_primary_sub = act.primary_action && act.has_submenu;
         let title_clone = act.title.clone();
         let enter_cb: Rc<dyn Fn()> = Rc::new(move || {
-            cc_b();
             if has_sub && !is_primary_sub {
                 let existing = untracked(|| open_path.try_get()).unwrap_or_default();
                 if !existing.is_empty() {
@@ -1605,8 +1602,6 @@ pub fn action_toolbar_preview(
                 .pointer_events(PointerEvents::BoxNone);
             for panel in layout.panels {
                 let (bx, by, bw, bh) = panel.bridge;
-                let cc_br = cancel_close.clone();
-                let sc_br = schedule_close.clone();
                 let px_rel = panel.x - layout.win_x - BAR_PAD_X;
                 let py_rel = panel.y - layout.win_y - BAR_PAD_TOP;
                 let should_animate = panel.level >= unchanged_prefix;
@@ -1618,9 +1613,7 @@ pub fn action_toolbar_preview(
                             .top(px(by - layout.win_y - BAR_PAD_TOP))
                             .w(px(bw))
                             .h(px(bh))
-                            .bg(rgb(0x000000).opacity(0.001))
-                            .on_mouse_enter(move |_: &MouseEvent| cc_br())
-                            .on_mouse_leave(move |_: &MouseEvent| sc_br()),
+                            .bg(rgb(0x000000).opacity(0.001)),
                     )
                     .child(
                         view()
@@ -1631,8 +1624,6 @@ pub fn action_toolbar_preview(
                                 panel,
                                 open_path,
                                 tip_delay_ms,
-                                cancel_close.clone(),
-                                schedule_close.clone(),
                                 on_menu_action.clone(),
                                 should_animate,
                             )),
@@ -1746,13 +1737,10 @@ impl SelectionBarController {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn dropdown_menu_panel(
     panel: DropdownPanelRect,
     open_path: Signal<Vec<usize>>,
     tooltip_delay_ms: Option<f64>,
-    cancel_close: Rc<dyn Fn()>,
-    schedule_close: Rc<dyn Fn()>,
     on_action: Rc<dyn Fn(u32)>,
     animate: bool,
 ) -> View {
@@ -1770,8 +1758,6 @@ fn dropdown_menu_panel(
         panel_motion.reset();
     }
 
-    let cc_panel = cancel_close.clone();
-    let sc_panel = schedule_close.clone();
     let mut pill = view()
         .test_id(&format!("dropdown-panel-{level}"))
         .flex_row()
@@ -1791,9 +1777,7 @@ fn dropdown_menu_panel(
             rgb(0xFFFFFF).opacity(0.14),
         ))
         .shadow_xl()
-        .bind_motion(&panel_motion)
-        .on_mouse_enter(move |_: &MouseEvent| cc_panel())
-        .on_mouse_leave(move |_: &MouseEvent| sc_panel());
+        .bind_motion(&panel_motion);
 
     for (item_idx, entry) in panel.items.iter().enumerate() {
         let has_children = !entry.children.is_empty();
@@ -1815,7 +1799,6 @@ fn dropdown_menu_panel(
                 .and_then(|p| p.get(level + 1).copied())
                 == Some(item_idx)
         };
-        let cc_item = cancel_close.clone();
         let on_act_item = on_action.clone();
         let inner: AnyElement = if let Some(svg_str) = inline_svg {
             svg_icon(svg_str, 16.5, move || theme().popover_foreground).into_element()
@@ -1860,7 +1843,6 @@ fn dropdown_menu_panel(
                 ))
             })
             .on_mouse_enter(move |_: &MouseEvent| {
-                cc_item();
                 let prev = untracked(|| open_path.try_get()).unwrap_or_default();
                 let mut path = prev.clone();
                 if path.len() > level + 1 {
@@ -1985,30 +1967,7 @@ pub fn selection_bar_overlay(
     let loading_idx = signal(None::<usize>);
     let pending_token = stored(0_u64);
     let hover_open_token = stored(0_u64);
-    let hover_close_token = stored(0_u64);
     let prev_open_path = stored(Vec::<usize>::new());
-
-    let cancel_close: Rc<dyn Fn()> = Rc::new(move || {
-        let _ = hover_close_token.try_with(|t| *t += 1);
-    });
-    let schedule_close: Rc<dyn Fn()> = Rc::new(move || {
-        let Some(tok) = hover_close_token.try_with(|t| {
-            *t += 1;
-            *t
-        }) else {
-            return;
-        };
-        overlay_owner.run(|| {
-            spawn(async move {
-                timer(Duration::from_millis(220)).await;
-                if hover_close_token.try_with(|t| *t == tok).unwrap_or(false)
-                    && !untracked(|| open_path.try_get()).unwrap_or_default().is_empty()
-                {
-                    let _ = open_path.try_set(Vec::new());
-                }
-            });
-        });
-    });
 
     let clear_pending = move || {
         let _ = pending_token.try_with(|t| *t += 1);
@@ -2040,7 +1999,6 @@ pub fn selection_bar_overlay(
     let play_enter = move |place: BarPlace| {
         clear_pending();
         let _ = hover_open_token.try_with(|t| *t += 1);
-        let _ = hover_close_token.try_with(|t| *t += 1);
         let _ = confirm_label.try_set(None);
         let _ = exiting.try_with(|e| *e = false);
         let _ = exit_variant.try_with(|v| *v = None);
@@ -2069,7 +2027,6 @@ pub fn selection_bar_overlay(
         let _ = prev_open_path.try_with(|p| p.clear());
         let _ = open_path.try_set(Vec::new());
         let _ = hover_open_token.try_with(|t| *t += 1);
-        let _ = hover_close_token.try_with(|t| *t += 1);
         let Some(already) = exiting.try_with(|e| *e) else {
             (req.on_done)();
             return;
@@ -2256,8 +2213,6 @@ pub fn selection_bar_overlay(
                 let on_cp = on_copy_result.clone();
                 let on_ps = on_paste_result.clone();
                 let on_cl = on_close_result.clone();
-                let cc_dyn = cancel_close.clone();
-                let sc_dyn = schedule_close.clone();
                 dynamic(move || {
                     if let Some(res) = result.get() {
                         let cp = on_cp.clone();
@@ -2289,10 +2244,6 @@ pub fn selection_bar_overlay(
                     let _ = prev_open_path.try_with(|p| p.clear());
                     let cf_inner = cf.clone();
                     let cb_inner = cb.clone();
-                    let cc = cc_dyn.clone();
-                    let sc = sc_dyn.clone();
-                    let cc_pill = cc_dyn.clone();
-                    let sc_pill = sc_dyn.clone();
                     let owner_h = overlay_owner;
                     let current_for_pos = current.clone();
                     let current_for_drop = current.clone();
@@ -2316,17 +2267,16 @@ pub fn selection_bar_overlay(
                             .py(px(2.0))
                             .shadow_xl()
                             .bind_motion(&bar_motion)
-                            .on_mouse_enter(move |_: &MouseEvent| cc_pill())
-                            .on_mouse_leave(move |_: &MouseEvent| sc_pill());
+                            .on_mouse_leave(move |_: &MouseEvent| {
+                                let _ = hover_open_token.try_with(|t| *t += 1);
+                            });
 
                         for (index, act) in current.labels.iter().enumerate() {
                             let cf_b = cf_inner.clone();
                             let cb_b = cb_inner.clone();
-                            let cc_b = cc.clone();
                             let has_sub = act.has_submenu;
                             let is_primary_sub = act.primary_action && act.has_submenu;
                             let enter_cb: Rc<dyn Fn()> = Rc::new(move || {
-                                cc_b();
                                 if has_sub && !is_primary_sub {
                                     let existing =
                                         untracked(|| open_path.try_get()).unwrap_or_default();
@@ -2407,8 +2357,6 @@ pub fn selection_bar_overlay(
                             })
                             .child(pill);
 
-                        let cc_drop = cc.clone();
-                        let sc_drop = sc.clone();
                         let cb_drop = cb_inner.clone();
                         let dropdowns_layer = dynamic(move || {
                             let cur_path = open_path.get();
@@ -2431,8 +2379,6 @@ pub fn selection_bar_overlay(
                                 .pointer_events(PointerEvents::BoxNone);
                             for panel in layout.panels {
                                 let (bx, by, bw, bh) = panel.bridge;
-                                let cc_br = cc_drop.clone();
-                                let sc_br = sc_drop.clone();
                                 let px_rel = panel.x - layout.win_x;
                                 let py_rel = panel.y - layout.win_y;
                                 let should_animate = panel.level >= unchanged_prefix;
@@ -2444,9 +2390,7 @@ pub fn selection_bar_overlay(
                                             .top(px(by - layout.win_y))
                                             .w(px(bw))
                                             .h(px(bh))
-                                            .bg(rgb(0x000000).opacity(0.001))
-                                            .on_mouse_enter(move |_: &MouseEvent| cc_br())
-                                            .on_mouse_leave(move |_: &MouseEvent| sc_br()),
+                                            .bg(rgb(0x000000).opacity(0.001)),
                                     )
                                     .child(
                                         view()
@@ -2457,8 +2401,6 @@ pub fn selection_bar_overlay(
                                                 panel,
                                                 open_path,
                                                 tip_delay_ms,
-                                                cc_drop.clone(),
-                                                sc_drop.clone(),
                                                 cb_drop.clone(),
                                                 should_animate,
                                             )),
@@ -2639,5 +2581,13 @@ mod tests {
             primary_action: false,
             children: vec![],
         }), 30.0);
+
+        // Visual AABB excludes shadow padding and expands to include open submenus.
+        let closed_aabb = overlay_visual_aabb(&closed);
+        let open_aabb = overlay_visual_aabb(&open1);
+        assert!(open_aabb[3] > closed_aabb[3]);
+        assert_eq!(aabb_distance_dip(closed_aabb[0] + 10.0, closed_aabb[1] + 10.0, closed_aabb), 0.0);
+        assert_eq!(aabb_distance_dip(closed_aabb[0] - 25.0, closed_aabb[1] + 10.0, closed_aabb), 25.0);
+        assert_eq!(aabb_distance_dip(closed_aabb[2] + 3.0, closed_aabb[3] + 4.0, closed_aabb), 5.0);
     }
 }

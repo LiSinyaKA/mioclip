@@ -28,9 +28,10 @@ use crate::{
     i18n::{english, t, t_owned},
     ui::{
         action_bar::{
-            ActionBarState, BAR_HEIGHT, BAR_PAD_BOTTOM, BAR_PAD_TOP, BAR_PAD_X, BarPlace,
-            CONFIRM_PILL_MIN_WIDTH, ExitRequest, ExitVariant, ResultBubbleState,
-            SelectionBarController, compute_overlay_layout, confirm_label_for, find_menu_action,
+            ActionBarState, BAR_AWAY_DISMISS_DISTANCE_DIP, BAR_AWAY_DISMISS_MS, BAR_HEIGHT,
+            BAR_PAD_BOTTOM, BAR_PAD_TOP, BAR_PAD_X, BarPlace, CONFIRM_PILL_MIN_WIDTH, ExitRequest,
+            ExitVariant, ResultBubbleState, SelectionBarController, aabb_distance_dip,
+            compute_overlay_layout, confirm_label_for, find_menu_action, overlay_visual_aabb,
             result_bubble_size, selection_bar_overlay,
         },
         extensions::{ExtensionListParams, extensions_page},
@@ -1141,8 +1142,12 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
 
                 let b_guard = b_show.clone();
                 let weak_guard = Rc::clone(&weak_for_tasks);
+                let dismiss_guard = dismiss_fn.clone();
                 owner.run(|| {
                     spawn(async move {
+                        let initial_cursor = b_guard.cursor_pos_dip();
+                        let mut armed = false;
+                        let mut far_since: Option<std::time::Instant> = None;
                         loop {
                             timer(Duration::from_millis(100)).await;
                             if !guard_gen.try_with(|g| *g == guard_tok).unwrap_or(false)
@@ -1156,6 +1161,49 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                     weak_guard.borrow().as_ref().and_then(|w| w.upgrade())
                             {
                                 h(raw);
+                                continue;
+                            }
+                            // Auto-dismiss when cursor stays beyond the DPI-scaled distance
+                            // from the visual AABB (pill + open submenus) for 500ms.
+                            if untracked(|| result_state.try_get())
+                                .flatten()
+                                .is_some()
+                                || pending_action_exit_rev
+                                    .try_with(|r| r.is_some())
+                                    .unwrap_or(false)
+                            {
+                                far_since = None;
+                                continue;
+                            }
+                            if let Some((cx, cy)) = b_guard.cursor_pos_dip() {
+                                let st = bar_state.get_untracked();
+                                let path = open_path.get_untracked();
+                                let aabb =
+                                    overlay_visual_aabb(&compute_overlay_layout(&st, &path));
+                                if aabb_distance_dip(cx, cy, aabb) <= BAR_AWAY_DISMISS_DISTANCE_DIP
+                                {
+                                    armed = true;
+                                    far_since = None;
+                                } else {
+                                    if !armed
+                                        && let Some((ix, iy)) = initial_cursor
+                                        && (cx - ix).hypot(cy - iy) >= 8.0
+                                    {
+                                        armed = true;
+                                    }
+                                    if armed {
+                                        let started =
+                                            *far_since.get_or_insert_with(std::time::Instant::now);
+                                        if started.elapsed()
+                                            >= Duration::from_millis(BAR_AWAY_DISMISS_MS)
+                                        {
+                                            let _ = open_path.try_set(Vec::new());
+                                            b_guard.dismiss();
+                                            dismiss_guard();
+                                            break;
+                                        }
+                                    }
+                                }
                             }
                         }
                     });

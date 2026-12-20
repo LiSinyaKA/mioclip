@@ -47,6 +47,11 @@ pub trait AppBackend: Send + Sync + 'static {
     fn trigger(&self) -> bool;
     fn poll(&self) -> String;
     fn dismiss(&self);
+    /// Current mouse cursor position in the active toolbar's logical DIP space.
+    /// Returns `None` in headless tests or unsupported platforms.
+    fn cursor_pos_dip(&self) -> Option<(f32, f32)> {
+        None
+    }
     fn copy_text(&self, text: &str) -> bool {
         let _ = text;
         true
@@ -234,6 +239,7 @@ pub(crate) struct Model {
     pub(crate) current_labels: Vec<serde_json::Value>,
     pub(crate) source: isize,
     pub(crate) last_anchor: Option<PopupAnchor>,
+    pub(crate) last_scale: f64,
     pub(crate) event: String,
     pub(crate) revision: u32,
     pub(crate) started: bool,
@@ -362,6 +368,7 @@ pub(crate) static MODEL: LazyLock<Mutex<Model>> = LazyLock::new(|| {
         current_labels: vec![],
         source: 0,
         last_anchor: None,
+        last_scale: 1.0,
         event: String::new(),
         revision: 0,
         started,
@@ -1622,6 +1629,7 @@ fn deliver(event: Message) {
     let anchor_x = anchor.x as f64 / scale + m.prefs.bar_offset_x as f64;
     let place_str = if placed_above { "above" } else { "below" };
     m.last_anchor = Some((anchor_x, y, place_str, s.hwnd, work_area));
+    m.last_scale = scale;
     m.current_labels = labels.clone();
     m.event = json!({
         "x": anchor_x,
@@ -1778,6 +1786,19 @@ impl AppBackend for LiveBackend {
 
     fn dismiss(&self) {
         MODEL.lock().unwrap().dismiss();
+    }
+
+    fn cursor_pos_dip(&self) -> Option<(f32, f32)> {
+        #[cfg(windows)]
+        {
+            let pt = win::cursor_pos();
+            let scale = MODEL.lock().unwrap().last_scale.max(1.0);
+            Some(((pt.x as f64 / scale) as f32, (pt.y as f64 / scale) as f32))
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
     }
 
     fn copy_text(&self, text: &str) -> bool {
