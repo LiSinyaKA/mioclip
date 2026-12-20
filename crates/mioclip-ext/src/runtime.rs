@@ -448,7 +448,10 @@ mod tests {
         };
         assert_eq!(items.len(), 3);
         assert_eq!(items[0].title, "Bold");
-        assert_eq!(items[0].base.as_deref(), Some(std::path::Path::new("C:\\ext\\md")));
+        assert_eq!(
+            items[0].base.as_deref(),
+            Some(std::path::Path::new("C:\\ext\\md"))
+        );
         assert!(matches!(items[1].kind, CompiledKind::Separator));
         assert_eq!(items[2].title, "Italic");
     }

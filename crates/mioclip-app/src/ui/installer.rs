@@ -665,10 +665,7 @@ impl InstallerController {
                                 choice(
                                     Some(IconName::ArrowUp),
                                     move || {
-                                        SharedString::from(tr(
-                                            "前往检查更新",
-                                            "Check for updates",
-                                        ))
+                                        SharedString::from(tr("前往检查更新", "Check for updates"))
                                     },
                                     true,
                                     false,
@@ -1168,6 +1165,9 @@ mod tests {
             extract_required_app_version("Requires MioClip v1.2.3 or later.").as_deref(),
             Some("1.2.3")
         );
-        assert_eq!(extract_required_app_version("Download failed (HTTP 404)"), None);
+        assert_eq!(
+            extract_required_app_version("Download failed (HTTP 404)"),
+            None
+        );
     }
 }

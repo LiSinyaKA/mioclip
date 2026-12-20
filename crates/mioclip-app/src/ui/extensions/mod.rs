@@ -13,7 +13,9 @@ use crate::{
     i18n::{english, t_owned, tr},
     ui::{
         action_bar::custom_text_caption,
-        controls::{button_tooltip, choice, modal_dialog, style_toolbar_button, toolbar_icon_button},
+        controls::{
+            button_tooltip, choice, modal_dialog, style_toolbar_button, toolbar_icon_button,
+        },
         icon_picker::{IconPickerState, icon_picker_dialog},
         icons::{IconName, icon, resolve_icon_name, svg_icon, valid_inline_svg},
         installer::{InstallerController, format_bilingual_error},
@@ -64,7 +66,6 @@ fn flatten_roots<'a>(
     collapsed: &HashSet<String>,
 ) -> Vec<TreeRow> {
     fn push_subtree(
-        all: &[ExtensionItem],
         by_id: &HashMap<&str, &ExtensionItem>,
         item: &ExtensionItem,
         depth: usize,
@@ -84,19 +85,18 @@ fn flatten_roots<'a>(
         if item.folder && !is_collapsed {
             for cid in &item.folder_items {
                 if let Some(child) = by_id.get(cid.as_str()) {
-                    push_subtree(all, by_id, child, depth + 1, collapsed, visiting, out);
+                    push_subtree(by_id, child, depth + 1, collapsed, visiting, out);
                 }
             }
         }
         visiting.remove(&item.id);
     }
 
-    let by_id: HashMap<&str, &ExtensionItem> =
-        all.iter().map(|e| (e.id.as_str(), e)).collect();
+    let by_id: HashMap<&str, &ExtensionItem> = all.iter().map(|e| (e.id.as_str(), e)).collect();
     let mut out = Vec::with_capacity(all.len());
     let mut visiting = HashSet::new();
     for item in roots {
-        push_subtree(all, &by_id, item, 0, collapsed, &mut visiting, &mut out);
+        push_subtree(&by_id, item, 0, collapsed, &mut visiting, &mut out);
     }
     out
 }
@@ -458,7 +458,9 @@ where
                 .gap(px(2.0))
                 .px_2()
                 .accessibility_label(move || Some(SharedString::from(tr("新建", "New"))))
-                .tooltip(button_tooltip(move || SharedString::from(tr("新建", "New"))))
+                .tooltip(button_tooltip(move || {
+                    SharedString::from(tr("新建", "New"))
+                }))
                 .child(icon(IconName::Plus, 15.0, 2.0, move || theme().foreground))
                 .child(icon(IconName::ChevronDown, 11.0, 1.8, move || {
                     theme().muted_foreground
@@ -482,9 +484,10 @@ where
                                 .map(|e| e.id.clone())
                                 .collect();
                             let anchor = selected_id.get_untracked().filter(|sid| {
-                                before_list
-                                    .iter()
-                                    .any(|e| &e.id == sid && (e.separator || (e.enabled && e.error.is_none())))
+                                before_list.iter().any(|e| {
+                                    &e.id == sid
+                                        && (e.separator || (e.enabled && e.error.is_none()))
+                                })
                             });
                             let payload = anchor
                                 .map(|a| serde_json::json!({ "after": a }).to_string())
@@ -518,9 +521,10 @@ where
                                 .map(|e| e.id.clone())
                                 .collect();
                             let anchor = selected_id.get_untracked().filter(|sid| {
-                                before_list
-                                    .iter()
-                                    .any(|e| &e.id == sid && (e.separator || (e.enabled && e.error.is_none())))
+                                before_list.iter().any(|e| {
+                                    &e.id == sid
+                                        && (e.separator || (e.enabled && e.error.is_none()))
+                                })
                             });
                             on_change_sep("separator", anchor.as_deref().unwrap_or(""), true);
                             search.set(String::new());
@@ -892,9 +896,9 @@ where
                             .text_color(move || theme().muted_foreground),
                         );
 
-                    let mut inactive_section = view().gap(px(6.0)).child(
-                        view().flex_row().items_center().child(toggle_btn),
-                    );
+                    let mut inactive_section = view()
+                        .gap(px(6.0))
+                        .child(view().flex_row().items_center().child(toggle_btn));
                     if !inactive_collapsed {
                         let mut inactive_card = style_card_surface(view())
                             .test_id("extensions-disabled")

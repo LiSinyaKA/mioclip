@@ -32,8 +32,8 @@ mod backup;
 mod session;
 
 pub use backup::ClipboardBackup;
-pub(crate) use session::{holder_name, holder_window, note_slow_holder};
 pub use session::{extract_cf_html_fragment, read_html, read_text, write_text};
+pub(crate) use session::{holder_name, holder_window, note_slow_holder};
 
 static LAST_CAPTURED_HTML: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 

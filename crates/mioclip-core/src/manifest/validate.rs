@@ -67,7 +67,10 @@ pub fn is_newer_manifest_version(candidate: &str, current: &str) -> bool {
     )
 }
 
-pub fn app_upgrade_needed(min_app_version: Option<&str>, current_app_version: &str) -> Option<String> {
+pub fn app_upgrade_needed(
+    min_app_version: Option<&str>,
+    current_app_version: &str,
+) -> Option<String> {
     let req_raw = min_app_version?.trim();
     if req_raw.is_empty() {
         return None;

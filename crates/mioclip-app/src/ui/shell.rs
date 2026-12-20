@@ -162,17 +162,17 @@ pub(crate) fn result_bubble_frame_for(
     let (card_w, card_h) = result_bubble_size(state);
     let total_w = (card_w + BAR_PAD_X * 2.0).max(CONFIRM_PILL_MIN_WIDTH + BAR_PAD_X * 2.0);
     let total_h = card_h + BAR_PAD_TOP + BAR_PAD_BOTTOM;
-    if state.large {
-        if let Some([wl, wt, wr, wb]) = state.work_area {
-            let cx = (wl + wr) / 2.0;
-            let cy = (wt + wb) / 2.0;
-            return (
-                (cx - total_w / 2.0).round(),
-                (cy - total_h / 2.0).round(),
-                total_w,
-                total_h,
-            );
-        }
+    if state.large
+        && let Some([wl, wt, wr, wb]) = state.work_area
+    {
+        let cx = (wl + wr) / 2.0;
+        let cy = (wt + wb) / 2.0;
+        return (
+            (cx - total_w / 2.0).round(),
+            (cy - total_h / 2.0).round(),
+            total_w,
+            total_h,
+        );
     }
     let bar_h = BarMetrics::for_size(bar_size).bar_h;
     let win_x = (state.x - (total_w as f64 / 2.0)).round() as f32;
@@ -950,16 +950,16 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                                 return;
                                             }
 
-                                            let spin_idx = if (action_id as usize) < cur.labels.len()
-                                            {
-                                                action_id as usize
-                                            } else {
-                                                open_path
-                                                    .get_untracked()
-                                                    .first()
-                                                    .copied()
-                                                    .unwrap_or(0)
-                                            };
+                                            let spin_idx =
+                                                if (action_id as usize) < cur.labels.len() {
+                                                    action_id as usize
+                                                } else {
+                                                    open_path
+                                                        .get_untracked()
+                                                        .first()
+                                                        .copied()
+                                                        .unwrap_or(0)
+                                                };
                                             ctrl_done_in.begin_pending(spin_idx);
                                             let _ = pending_action_exit_rev
                                                 .try_with(|r| *r = Some(cur.rev));
@@ -971,9 +971,8 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                             let ref_async = ref_inner.clone();
                                             owner_click.run(|| {
                                                 spawn(async move {
-                                                    let outcome = b_async
-                                                        .run_async(cur.rev, action_id)
-                                                        .await;
+                                                    let outcome =
+                                                        b_async.run_async(cur.rev, action_id).await;
                                                     if untracked(|| main_open.try_get())
                                                         .unwrap_or(false)
                                                     {
@@ -1037,11 +1036,8 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                                 .try_with(|r| *r = Some(cur.rev));
                                             stop_cancel();
                                             ctrl_cancel.clear_pending();
-                                            let msg = if english() {
-                                                "Cancelled"
-                                            } else {
-                                                "已取消"
-                                            };
+                                            let msg =
+                                                if english() { "Cancelled" } else { "已取消" };
                                             let close_done = close_cancel.clone();
                                             ctrl_cancel.play_exit(ExitRequest {
                                                 delay_ms: None,
@@ -1203,9 +1199,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                             }
                             // Auto-dismiss when cursor stays beyond the DPI-scaled distance
                             // from the visual AABB (pill + open submenus) for 500ms.
-                            if untracked(|| result_state.try_get())
-                                .flatten()
-                                .is_some()
+                            if untracked(|| result_state.try_get()).flatten().is_some()
                                 || pending_action_exit_rev
                                     .try_with(|r| r.is_some())
                                     .unwrap_or(false)
@@ -1543,10 +1537,11 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                         if snapshot.get_untracked().can_redo_layout {
                             ch_root_key("redoLayout", "", true);
                         }
-                    } else if is_z && !ev.modifiers.shift {
-                        if snapshot.get_untracked().can_undo_layout {
-                            ch_root_key("undoLayout", "", true);
-                        }
+                    } else if is_z
+                        && !ev.modifiers.shift
+                        && snapshot.get_untracked().can_undo_layout
+                    {
+                        ch_root_key("undoLayout", "", true);
                     }
                 })
                 .bg(
@@ -1657,7 +1652,10 @@ mod tests {
 
         let (win_x, win_y, total_w, total_h) = selection_bar_frame(&state);
         assert!(total_w >= CONFIRM_PILL_MIN_WIDTH + BAR_PAD_X * 2.0);
-        assert_eq!(total_h, crate::ui::action_bar::BAR_HEIGHT + BAR_PAD_TOP + BAR_PAD_BOTTOM);
+        assert_eq!(
+            total_h,
+            crate::ui::action_bar::BAR_HEIGHT + BAR_PAD_TOP + BAR_PAD_BOTTOM
+        );
         assert_eq!(win_x, (320.0 - f64::from(total_w) / 2.0).round() as f32);
         assert_eq!(win_y, (180.0 - f64::from(BAR_PAD_TOP)).round() as f32);
     }

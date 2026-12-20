@@ -544,13 +544,10 @@ fn folder_depth(folders: &[ExtensionFolder], id: &str) -> usize {
     let mut cur = id;
     let mut seen = std::collections::HashSet::new();
     while seen.insert(cur) {
-        if let Some(parent) = folders
-            .iter()
-            .find(|f| f.items.iter().any(|c| c == cur))
-        {
+        if let Some(parent) = folders.iter().find(|f| f.items.iter().any(|c| c == cur)) {
             depth += 1;
             cur = parent.id.as_str();
-            if depth >= catalog::MAX_FOLDER_DEPTH + 1 {
+            if depth > catalog::MAX_FOLDER_DEPTH {
                 break;
             }
         } else {
@@ -588,11 +585,7 @@ fn subtree_height(folders: &[ExtensionFolder], id: &str) -> usize {
     inner(folders, id, &mut seen)
 }
 
-fn would_create_cycle(
-    folders: &[ExtensionFolder],
-    target_folder_id: &str,
-    child_id: &str,
-) -> bool {
+fn would_create_cycle(folders: &[ExtensionFolder], target_folder_id: &str, child_id: &str) -> bool {
     if target_folder_id == child_id {
         return true;
     }
@@ -895,8 +888,7 @@ pub fn tree_move(
     prefs: &mut Settings,
     payload: &str,
 ) -> Result<(), String> {
-    let req: TreeMovePayload =
-        serde_json::from_str(payload).map_err(|_| "移动参数无效")?;
+    let req: TreeMovePayload = serde_json::from_str(payload).map_err(|_| "移动参数无效")?;
     if !entries.iter().any(|e| entry_id(e) == req.id) {
         return Err("找不到目标项目".into());
     }
@@ -945,8 +937,7 @@ pub fn tree_move(
 
         // Rebuild extension_order keeping hidden/nested/unavailable IDs preserved at the end.
         let mut new_order = root_ids.clone();
-        let placed: std::collections::HashSet<&str> =
-            root_ids.iter().map(String::as_str).collect();
+        let placed: std::collections::HashSet<&str> = root_ids.iter().map(String::as_str).collect();
         for old_id in &prefs.extension_order {
             if !placed.contains(old_id.as_str()) {
                 new_order.push(old_id.clone());
@@ -998,7 +989,9 @@ pub fn read_extension_source(
             .file_name()
             .and_then(|s| s.to_str())
             .is_some_and(|n| n.to_ascii_lowercase().starts_with("config."));
-        b_cfg.cmp(&a_cfg).then_with(|| a.file_name().cmp(&b.file_name()))
+        b_cfg
+            .cmp(&a_cfg)
+            .then_with(|| a.file_name().cmp(&b.file_name()))
     });
     const MAX_FILE_BYTES: u64 = 64 * 1024;
     for path in candidates.into_iter().take(12) {
@@ -1068,7 +1061,10 @@ pub fn duplicate_extension_bundle(
     let stem = src
         .file_name()
         .and_then(|s| s.to_str())
-        .and_then(|n| n.strip_suffix(".mioclipext").or_else(|| n.strip_suffix(".popclipext")))
+        .and_then(|n| {
+            n.strip_suffix(".mioclipext")
+                .or_else(|| n.strip_suffix(".popclipext"))
+        })
         .unwrap_or("extension");
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1090,7 +1086,14 @@ pub fn duplicate_extension_bundle(
     copy_dir_recursive(src, &dst).map_err(|e| e.to_string())?;
 
     let old_id = entry_id(entry);
-    let new_id = format!("{old_id}.copy.{stamp}{}", if seq == 0 { String::new() } else { format!(".{seq}") });
+    let new_id = format!(
+        "{old_id}.copy.{stamp}{}",
+        if seq == 0 {
+            String::new()
+        } else {
+            format!(".{seq}")
+        }
+    );
     let copy_label = if english { " (Copy)" } else { " (副本)" };
 
     for cfg_name in ["Config.yaml", "Config.yml", "Config.json"] {

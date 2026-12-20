@@ -398,11 +398,18 @@ pub(crate) fn build_input_json(inv: &Invocation<'_>) -> serde_json::Value {
         .full_text
         .split_whitespace()
         .filter_map(|tok| {
-            let clean = tok.trim_matches(|c: char| matches!(c, '(' | ')' | '<' | '>' | '"' | '\'' | ',' | ';'));
+            let clean = tok.trim_matches(|c: char| {
+                matches!(c, '(' | ')' | '<' | '>' | '"' | '\'' | ',' | ';')
+            });
             let (scheme, rest) = clean.split_once(':')?;
             if scheme.len() >= 2
-                && scheme.chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.')
-                && !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "c" | "d" | "e" | "f")
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.')
+                && !matches!(
+                    scheme.to_ascii_lowercase().as_str(),
+                    "http" | "https" | "c" | "d" | "e" | "f"
+                )
                 && (rest.starts_with("//") || scheme.eq_ignore_ascii_case("mailto"))
             {
                 Some(clean.to_owned())

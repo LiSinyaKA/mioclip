@@ -440,10 +440,7 @@ fn folder_lifecycle_create_rename_items_delete_and_persist() {
             extension: Some(built.extension),
         }
     };
-    let entries = vec![
-        mk_entry("ext.alpha", "Alpha"),
-        mk_entry("ext.beta", "Beta"),
-    ];
+    let entries = vec![mk_entry("ext.alpha", "Alpha"), mk_entry("ext.beta", "Beta")];
     let mut prefs = Settings::default();
     let fid = create_folder(&entries, &mut prefs, "新建文件夹", None).unwrap();
     assert_eq!(prefs.extension_order[0], fid);
@@ -459,7 +456,11 @@ fn folder_lifecycle_create_rename_items_delete_and_persist() {
     assert_eq!(reloaded.extension_order[0], fid);
 
     prefs = reloaded;
-    rename_folder(&mut prefs, &serde_json::to_string(&(fid.clone(), "常用工具")).unwrap()).unwrap();
+    rename_folder(
+        &mut prefs,
+        &serde_json::to_string(&(fid.clone(), "常用工具")).unwrap(),
+    )
+    .unwrap();
     assert_eq!(prefs.extension_folders[0].name, "常用工具");
 
     set_folder_items(
@@ -510,10 +511,7 @@ fn nested_folders_tree_move_cycle_guard_and_promote_on_delete() {
         extension: None,
     };
 
-    let mut entries = vec![
-        mk_entry("ext.a", "Alpha"),
-        mk_entry("ext.b", "Beta"),
-    ];
+    let mut entries = vec![mk_entry("ext.a", "Alpha"), mk_entry("ext.b", "Beta")];
     let mut prefs = Settings::default();
 
     let f1 = create_folder(&entries, &mut prefs, "Root", None).unwrap();
@@ -546,14 +544,24 @@ fn nested_folders_tree_move_cycle_guard_and_promote_on_delete() {
     )
     .unwrap();
     assert_eq!(
-        prefs.extension_folders.iter().find(|f| f.id == f2).unwrap().items,
+        prefs
+            .extension_folders
+            .iter()
+            .find(|f| f.id == f2)
+            .unwrap()
+            .items,
         vec![f3.clone(), "ext.a".to_owned()]
     );
 
     // Delete Mid -> its children (Leaf, ext.a) are promoted directly into Root.
     delete_folder(&mut prefs, &f2).unwrap();
     assert_eq!(
-        prefs.extension_folders.iter().find(|f| f.id == f1).unwrap().items,
+        prefs
+            .extension_folders
+            .iter()
+            .find(|f| f.id == f1)
+            .unwrap()
+            .items,
         vec![f3.clone(), "ext.a".to_owned()]
     );
 
@@ -597,8 +605,9 @@ fn source_viewer_and_duplicate_extension_bundle_work() {
         "com.test.demo".into(),
         [("mode".into(), "paste".into())].into(),
     );
-    let new_id = duplicate_extension_bundle(&entry, &[entry.clone()], &mut prefs, false)
-        .expect("duplicate");
+    let new_id =
+        duplicate_extension_bundle(&entry, std::slice::from_ref(&entry), &mut prefs, false)
+            .expect("duplicate");
     assert!(new_id.starts_with("com.test.demo.copy."));
     assert_eq!(prefs.extension_options[&new_id]["mode"], "paste");
     let copied_dirs: Vec<_> = std::fs::read_dir(dir.path())
@@ -630,8 +639,10 @@ fn create_folder_and_separator_after_selection_and_top_fallback() {
         mk_entry("ext.b", "Beta"),
         mk_entry("ext.c", "Gamma"),
     ];
-    let mut prefs = Settings::default();
-    prefs.extension_order = vec!["ext.a".into(), "ext.b".into(), "ext.c".into()];
+    let mut prefs = Settings {
+        extension_order: vec!["ext.a".into(), "ext.b".into(), "ext.c".into()],
+        ..Default::default()
+    };
 
     // No selection -> inserts at top (index 0).
     let top_sep = create_separator_after(&entries, &mut prefs, None).unwrap();
@@ -639,7 +650,11 @@ fn create_folder_and_separator_after_selection_and_top_fallback() {
 
     // Selected root item ext.b -> inserts right after ext.b.
     let mid_folder = create_folder_after(&entries, &mut prefs, "Mid", Some("ext.b")).unwrap();
-    let pos_b = prefs.extension_order.iter().position(|x| x == "ext.b").unwrap();
+    let pos_b = prefs
+        .extension_order
+        .iter()
+        .position(|x| x == "ext.b")
+        .unwrap();
     assert_eq!(prefs.extension_order[pos_b + 1], mid_folder);
 
     // Selected child inside folder -> inserts right after child inside folder.items.
@@ -656,7 +671,10 @@ fn create_folder_and_separator_after_selection_and_top_fallback() {
         .find(|f| f.id == mid_folder)
         .unwrap()
         .items;
-    assert_eq!(items, &vec!["ext.a".to_owned(), inner_sep.clone(), "ext.c".to_owned()]);
+    assert_eq!(
+        items,
+        &vec!["ext.a".to_owned(), inner_sep.clone(), "ext.c".to_owned()]
+    );
     assert!(prefs.extension_order.contains(&inner_sep));
 
     // Disabled selection falls back to index 0.

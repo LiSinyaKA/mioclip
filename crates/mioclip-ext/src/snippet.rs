@@ -36,10 +36,8 @@ pub fn parse_snippet(raw: &str) -> Option<ParsedSnippet> {
 }
 
 fn is_yaml_marker(low: &str) -> bool {
-    matches!(
-        low,
-        "# popclip" | "#popclip" | "# mioclip" | "#mioclip"
-    ) || low.starts_with("# popclip ")
+    matches!(low, "# popclip" | "#popclip" | "# mioclip" | "#mioclip")
+        || low.starts_with("# popclip ")
         || low.starts_with("#popclip ")
         || low.starts_with("# mioclip ")
         || low.starts_with("#mioclip ")
@@ -48,7 +46,12 @@ fn is_yaml_marker(low: &str) -> bool {
 fn is_js_marker(low: &str) -> bool {
     matches!(
         low,
-        "// #popclip" | "// # popclip" | "//#popclip" | "// #mioclip" | "// # mioclip" | "//#mioclip"
+        "// #popclip"
+            | "// # popclip"
+            | "//#popclip"
+            | "// #mioclip"
+            | "// # mioclip"
+            | "//#mioclip"
     ) || low.starts_with("// #popclip ")
         || low.starts_with("// # popclip ")
         || low.starts_with("// #mioclip ")
@@ -115,9 +118,7 @@ fn parse_js_snippet(trimmed: &str) -> Option<ParsedSnippet> {
         Value::Object(serde_json::Map::new())
     };
 
-    let Some(obj) = config_val.as_object_mut() else {
-        return None;
-    };
+    let obj = config_val.as_object_mut()?;
     if !obj.contains_key("name")
         && let Some(inferred) = infer_js_name(&js_body)
     {

@@ -266,8 +266,7 @@ fn menu_entry_caption(entry: &MenuEntry) -> String {
 }
 
 fn entry_has_vector_icon(raw: Option<&str>) -> bool {
-    valid_inline_svg(raw).is_some()
-        || (!is_text_forced(raw) && resolve_icon_name(raw).is_some())
+    valid_inline_svg(raw).is_some() || (!is_text_forced(raw) && resolve_icon_name(raw).is_some())
 }
 
 pub fn menu_entry_width_for(entry: &MenuEntry, m: BarMetrics) -> f32 {
@@ -692,9 +691,9 @@ pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
     }
 
     let (max_chars, max_lines, max_w) = if state.preview {
-        (PREVIEW_MAX_DISPLAY_CHARS, PREVIEW_MAX_DISPLAY_LINES, 460.0)
+        (PREVIEW_MAX_DISPLAY_CHARS, PREVIEW_MAX_DISPLAY_LINES, 480.0)
     } else {
-        (RESULT_MAX_DISPLAY_CHARS, RESULT_MAX_DISPLAY_LINES, 380.0)
+        (RESULT_MAX_DISPLAY_CHARS, RESULT_MAX_DISPLAY_LINES, 400.0)
     };
     let display = truncate_result_text(&state.text, max_chars, max_lines);
     let mut max_line_px = 0.0_f32;
@@ -703,7 +702,7 @@ pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
         explicit_lines += 1;
         let line_px: f32 = line
             .chars()
-            .map(|c| if (c as u32) > 127 { 13.0 } else { 7.6 })
+            .map(|c| if (c as u32) > 127 { 14.0 } else { 8.2 })
             .sum();
         max_line_px = max_line_px.max(line_px);
     }
@@ -719,7 +718,7 @@ pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
     for line in display.lines() {
         let line_px: f32 = line
             .chars()
-            .map(|c| if (c as u32) > 127 { 13.0 } else { 7.6 })
+            .map(|c| if (c as u32) > 127 { 14.0 } else { 8.2 })
             .sum();
         wrapped_lines += ((line_px / content_w).ceil() as usize).max(1);
     }
@@ -727,9 +726,13 @@ pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
     let base_h = if total_lines == 1 {
         BAR_HEIGHT
     } else {
-        (total_lines as f32 * 19.0 + 22.0).max(BAR_HEIGHT)
+        (total_lines as f32 * 21.0 + 22.0).max(BAR_HEIGHT)
     };
-    let paste_hint_h = if state.ok && state.pastable { 22.0 } else { 0.0 };
+    let paste_hint_h = if state.ok && state.pastable {
+        22.0
+    } else {
+        0.0
+    };
     (card_w, base_h + paste_hint_h)
 }
 
@@ -776,14 +779,23 @@ pub fn result_bubble(
     let (card_w, card_h) = result_bubble_size(&state);
     let en = english();
     let copy_tip: SharedString = if en { "Copy" } else { "复制" }.into();
-    let paste_tip: SharedString = if en { "Click to paste" } else { "点击直接粘贴" }.into();
+    let paste_tip: SharedString = if en {
+        "Click to paste"
+    } else {
+        "点击直接粘贴"
+    }
+    .into();
     let close_tip: SharedString = if en { "Close" } else { "关闭" }.into();
     let is_fail_pill = !state.ok && state.text.trim().is_empty();
     let is_large = state.large && state.ok;
     let display_text = if is_large {
         truncate_result_text(&state.text, 400, 6)
     } else if state.preview {
-        truncate_result_text(&state.text, PREVIEW_MAX_DISPLAY_CHARS, PREVIEW_MAX_DISPLAY_LINES)
+        truncate_result_text(
+            &state.text,
+            PREVIEW_MAX_DISPLAY_CHARS,
+            PREVIEW_MAX_DISPLAY_LINES,
+        )
     } else {
         result_display_text(&state.text)
     };
@@ -938,7 +950,7 @@ pub fn result_bubble(
                         .gap(px(4.0))
                         .child(
                             text(display_text)
-                                .text_size(px(13.0))
+                                .text_size(px(14.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(text_primary),
                         )
@@ -963,7 +975,7 @@ pub fn result_bubble(
             text(display_text)
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(13.0))
+                .text_size(px(14.0))
                 .font_weight(FontWeight::MEDIUM)
                 .style_with(move |s| {
                     if state.ok {
@@ -1736,20 +1748,16 @@ pub fn action_toolbar_preview(
                             .h(px(bh))
                             .bg(rgb(0x000000).opacity(0.001)),
                     )
-                    .child(
-                        view()
-                            .absolute()
-                            .left(px(px_rel))
-                            .top(px(py_rel))
-                            .child(dropdown_menu_panel(
-                                panel,
-                                metrics,
-                                open_path,
-                                tip_delay_ms,
-                                on_menu_action.clone(),
-                                should_animate,
-                            )),
-                    );
+                    .child(view().absolute().left(px(px_rel)).top(px(py_rel)).child(
+                        dropdown_menu_panel(
+                            panel,
+                            metrics,
+                            open_path,
+                            tip_delay_ms,
+                            on_menu_action.clone(),
+                            should_animate,
+                        ),
+                    ));
             }
             layer.into_element()
         }));
@@ -1916,19 +1924,19 @@ fn dropdown_menu_panel(
             resolve_icon_name(entry.icon.as_deref())
         };
         let cap = menu_entry_caption(entry);
-        let is_item_active = move || {
-            open_path
-                .try_get()
-                .and_then(|p| p.get(level + 1).copied())
-                == Some(item_idx)
-        };
+        let is_item_active =
+            move || open_path.try_get().and_then(|p| p.get(level + 1).copied()) == Some(item_idx);
         let on_act_item = on_action.clone();
         let inner: AnyElement = if let Some(svg_str) = inline_svg {
-            svg_icon(svg_str, metrics.icon_size, move || theme().popover_foreground)
-                .into_element()
+            svg_icon(svg_str, metrics.icon_size, move || {
+                theme().popover_foreground
+            })
+            .into_element()
         } else if let Some(name) = resolved_ic {
-            icon(name, metrics.icon_size, 2.0, move || theme().popover_foreground)
-                .into_element()
+            icon(name, metrics.icon_size, 2.0, move || {
+                theme().popover_foreground
+            })
+            .into_element()
         } else {
             text(cap)
                 .text_size(px(metrics.font_size))
@@ -2002,13 +2010,7 @@ fn dropdown_menu_panel(
                     }
                 }
             })
-            .child(
-                view()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .child(inner),
-            )
+            .child(view().flex_1().items_center().justify_center().child(inner))
             .child(has_children.then(|| {
                 view()
                     .absolute()
@@ -2369,10 +2371,9 @@ pub fn selection_bar_overlay(
                     let current = actions.get();
                     let cur_bar_size = bs();
                     let metrics = BarMetrics::for_size(cur_bar_size);
-                    let tip_delay_ms =
-                        mioclip_runtime::settings::TooltipSpeed::from_u8(ts())
-                            .unwrap_or_default()
-                            .delay_ms();
+                    let tip_delay_ms = mioclip_runtime::settings::TooltipSpeed::from_u8(ts())
+                        .unwrap_or_default()
+                        .delay_ms();
                     let _ = crate::i18n::language();
                     let _ = prev_open_path.try_with(|p| p.clear());
                     let cf_inner = cf.clone();
@@ -2492,8 +2493,7 @@ pub fn selection_bar_overlay(
                             .absolute()
                             .style_with(move |s| {
                                 let p = open_path.get();
-                                let lo =
-                                    compute_overlay_layout_for(&pos_x_state, &p, cur_bar_size);
+                                let lo = compute_overlay_layout_for(&pos_x_state, &p, cur_bar_size);
                                 let _ = &pos_y_state;
                                 s.left(px(lo.pill_x)).top(px(lo.pill_y))
                             })
@@ -2539,18 +2539,16 @@ pub fn selection_bar_overlay(
                                             .bg(rgb(0x000000).opacity(0.001)),
                                     )
                                     .child(
-                                        view()
-                                            .absolute()
-                                            .left(px(px_rel))
-                                            .top(px(py_rel))
-                                            .child(dropdown_menu_panel(
+                                        view().absolute().left(px(px_rel)).top(px(py_rel)).child(
+                                            dropdown_menu_panel(
                                                 panel,
                                                 metrics,
                                                 open_path,
                                                 tip_delay_ms,
                                                 cb_drop.clone(),
                                                 should_animate,
-                                            )),
+                                            ),
+                                        ),
                                     );
                             }
                             layer.into_element()
@@ -2678,7 +2676,10 @@ mod tests {
         let pill_left = open1.win_x + open1.pill_x;
         assert_eq!(open1.panels[0].x, (pill_left + btn_off_x - 3.0).round());
         let (sub_off_x, _) = menu_entry_x_range(&open2.panels[0].items, 0);
-        assert_eq!(open2.panels[1].x, (open2.panels[0].x + sub_off_x - 3.0).round());
+        assert_eq!(
+            open2.panels[1].x,
+            (open2.panels[0].x + sub_off_x - 3.0).round()
+        );
 
         // Near the right edge, dropdown shifts left to stay within work_area.
         let mut near_right = state.clone();
@@ -2703,39 +2704,51 @@ mod tests {
         let flipped = compute_overlay_layout(&near_bottom, &[1]);
         assert!(flipped.panels[0].opens_upward);
         assert!(flipped.panels[0].y + flipped.panels[0].h <= near_bottom.y as f32);
-        assert_eq!(
-            flipped.win_y + flipped.pill_y,
-            near_bottom.y.round() as f32
-        );
+        assert_eq!(flipped.win_y + flipped.pill_y, near_bottom.y.round() as f32);
         assert_eq!(find_menu_action(&state, 3).unwrap().0, "Bold");
 
         // Single-character text buttons keep a minimum 32px width across all presets.
-        assert_eq!(action_width(&ActionOffer {
-            title: "B".into(),
-            icon: Some("text:B".into()),
-            separator: false,
-            deferred_wait: false,
-            has_submenu: false,
-            primary_action: false,
-            submenu: vec![],
-        }), 32.0);
-        assert_eq!(menu_entry_width(&MenuEntry {
-            id: 9,
-            title: ">".into(),
-            icon: Some("text:>".into()),
-            separator: false,
-            deferred_wait: false,
-            primary_action: false,
-            children: vec![],
-        }), 32.0);
+        assert_eq!(
+            action_width(&ActionOffer {
+                title: "B".into(),
+                icon: Some("text:B".into()),
+                separator: false,
+                deferred_wait: false,
+                has_submenu: false,
+                primary_action: false,
+                submenu: vec![],
+            }),
+            32.0
+        );
+        assert_eq!(
+            menu_entry_width(&MenuEntry {
+                id: 9,
+                title: ">".into(),
+                icon: Some("text:>".into()),
+                separator: false,
+                deferred_wait: false,
+                primary_action: false,
+                children: vec![],
+            }),
+            32.0
+        );
 
         // Visual AABB excludes shadow padding and expands to include open submenus.
         let closed_aabb = overlay_visual_aabb(&closed);
         let open_aabb = overlay_visual_aabb(&open1);
         assert!(open_aabb[3] > closed_aabb[3]);
-        assert_eq!(aabb_distance_dip(closed_aabb[0] + 10.0, closed_aabb[1] + 10.0, closed_aabb), 0.0);
-        assert_eq!(aabb_distance_dip(closed_aabb[0] - 25.0, closed_aabb[1] + 10.0, closed_aabb), 25.0);
-        assert_eq!(aabb_distance_dip(closed_aabb[2] + 3.0, closed_aabb[3] + 4.0, closed_aabb), 5.0);
+        assert_eq!(
+            aabb_distance_dip(closed_aabb[0] + 10.0, closed_aabb[1] + 10.0, closed_aabb),
+            0.0
+        );
+        assert_eq!(
+            aabb_distance_dip(closed_aabb[0] - 25.0, closed_aabb[1] + 10.0, closed_aabb),
+            25.0
+        );
+        assert_eq!(
+            aabb_distance_dip(closed_aabb[2] + 3.0, closed_aabb[3] + 4.0, closed_aabb),
+            5.0
+        );
 
         // BarMetrics presets keep icon-to-icon spacing fixed at 12.0 and min_text_btn_w at 32.0.
         assert_eq!(BAR_HEIGHT, 40.0);

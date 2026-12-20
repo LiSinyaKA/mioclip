@@ -203,14 +203,21 @@ pub fn run(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Effect, Exec
         return Ok(Effect::ShowStatus { ok: false });
     }
     match action.after {
-        Some(step) => steps::after(step, outcome.text.as_deref(), inv, action.restore_pasteboard),
+        Some(step) => steps::after(
+            step,
+            outcome.text.as_deref(),
+            inv,
+            action.restore_pasteboard,
+        ),
         None if outcome.explicit_show => {
-            Ok(outcome.text.map_or(Effect::None, |text| Effect::ShowResult {
-                text,
-                pastable: outcome.show_preview && inv.can_paste,
-                large: outcome.show_large,
-                preview: outcome.show_preview,
-            }))
+            Ok(outcome
+                .text
+                .map_or(Effect::None, |text| Effect::ShowResult {
+                    text,
+                    pastable: outcome.show_preview && inv.can_paste,
+                    large: outcome.show_large,
+                    preview: outcome.show_preview,
+                }))
         }
         None => Ok(Effect::None),
     }

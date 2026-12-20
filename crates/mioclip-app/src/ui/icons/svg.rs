@@ -245,9 +245,10 @@ pub fn valid_inline_svg(raw: Option<&str>) -> Option<String> {
     // Strip PopClip `preserve-color` and `svg:` modifiers.
     loop {
         let low = s.to_ascii_lowercase();
-        if low.starts_with("preserve-color ") || low.starts_with("preserve-color=1 ") {
-            s = s.split_once(' ')?.1.trim();
-        } else if low.starts_with("preserve-color=0 ") {
+        if low.starts_with("preserve-color ")
+            || low.starts_with("preserve-color=1 ")
+            || low.starts_with("preserve-color=0 ")
+        {
             s = s.split_once(' ')?.1.trim();
         } else if low.starts_with("svg:") {
             s = s[4..].trim();
@@ -285,11 +286,10 @@ fn synthesize_popclip_shape_icon(raw: &str) -> Option<String> {
     } else if let Some(rest) = low.strip_prefix("circle ") {
         let text = raw[raw.len() - rest.len()..].trim();
         ("circle", false, false, text)
-    } else if let Some(rest) = low.strip_prefix("monospaced ") {
+    } else {
+        let rest = low.strip_prefix("monospaced ")?;
         let text = raw[raw.len() - rest.len()..].trim();
         ("none", false, true, text)
-    } else {
-        return None;
     };
     if label.is_empty() || label.chars().count() > 6 || label.starts_with('<') {
         return None;
@@ -302,7 +302,11 @@ fn synthesize_popclip_shape_icon(raw: &str) -> Option<String> {
         3 => "8",
         _ => "6.5",
     };
-    let family = if mono { " font-family=\"monospace\"" } else { "" };
+    let family = if mono {
+        " font-family=\"monospace\""
+    } else {
+        ""
+    };
     let text_el = |fill_attr: &str| {
         format!(
             r#"<text x="12" y="12.5" text-anchor="middle" dominant-baseline="central" font-size="{font_size}" font-weight="700"{family} fill="{fill_attr}">{esc}</text>"#

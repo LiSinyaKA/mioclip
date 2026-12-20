@@ -299,9 +299,7 @@ impl Selection {
         let line_h = self.line_height_scaled(scale);
         let text_gap = ((BAR_GAP_TEXT_DIP + extra_gap_dip as f64) * scale).round() as i32;
         let mouse_gap = ((BAR_GAP_MOUSE_DIP + extra_gap_dip as f64) * scale).round() as i32;
-        let place = self
-            .prefer_place
-            .unwrap_or_else(|| self.auto_place(line_h));
+        let place = self.prefer_place.unwrap_or_else(|| self.auto_place(line_h));
 
         match self.pos_level {
             PosLevel::None => None,

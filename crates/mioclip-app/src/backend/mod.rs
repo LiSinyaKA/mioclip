@@ -557,7 +557,8 @@ impl Model {
             "refresh" => {}
             "undoLayout" => {
                 if let Some(prev) = self.undo_stack.pop() {
-                    self.redo_stack.push(LayoutSnapshot::from_prefs(&self.prefs));
+                    self.redo_stack
+                        .push(LayoutSnapshot::from_prefs(&self.prefs));
                     prev.apply_to(&mut next);
                 } else {
                     return Ok(());
@@ -565,7 +566,8 @@ impl Model {
             }
             "redoLayout" => {
                 if let Some(fwd) = self.redo_stack.pop() {
-                    self.undo_stack.push(LayoutSnapshot::from_prefs(&self.prefs));
+                    self.undo_stack
+                        .push(LayoutSnapshot::from_prefs(&self.prefs));
                     fwd.apply_to(&mut next);
                 } else {
                     return Ok(());
@@ -623,12 +625,7 @@ impl Model {
                     let parsed: serde_json::Value =
                         serde_json::from_str(value).map_err(|_| "Invalid folder payload")?;
                     let after = parsed.get("after").and_then(|v| v.as_str());
-                    extensions::create_folder_after(
-                        &self.entries,
-                        &mut next,
-                        default_name,
-                        after,
-                    )?;
+                    extensions::create_folder_after(&self.entries, &mut next, default_name, after)?;
                 } else {
                     let parent = (!value.is_empty()).then_some(value);
                     extensions::create_folder(&self.entries, &mut next, default_name, parent)?;
@@ -1231,8 +1228,7 @@ fn monitor_scale(point_px: (i32, i32), hwnd: isize) -> f64 {
         if !mon.is_invalid() {
             let mut dpi_x = 0_u32;
             let mut dpi_y = 0_u32;
-            if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
-                && dpi_x > 0
+            if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok() && dpi_x > 0
             {
                 return dpi_x.max(96) as f64 / 96.0;
             }
@@ -1295,10 +1291,7 @@ fn preview_compiled_submenu(
     let mut out = Vec::new();
     let mut pending_sep = false;
     for child in items {
-        if matches!(
-            child.kind,
-            mioclip_ext::runtime::CompiledKind::Separator
-        ) {
+        if matches!(child.kind, mioclip_ext::runtime::CompiledKind::Separator) {
             pending_sep = !out.is_empty();
             continue;
         }
@@ -1404,11 +1397,7 @@ fn preview_resolve_offers(
     vec![(offer.clone(), submenu)]
 }
 
-fn preview_offer_submenu(
-    offer: &Offer,
-    next_id: &mut u32,
-    depth: usize,
-) -> Vec<serde_json::Value> {
+fn preview_offer_submenu(offer: &Offer, next_id: &mut u32, depth: usize) -> Vec<serde_json::Value> {
     if depth >= 4 {
         return Vec::new();
     }
@@ -1501,7 +1490,7 @@ fn deliver(event: Message) {
     let matched_top: Vec<Option<LiveButton>> = catalog::match_actions(&s, &m.actions, &m.options);
     enum TopMeta {
         Offer {
-            offer: Offer,
+            offer: Box<Offer>,
             separator: bool,
             deferred_wait: bool,
         },
@@ -1573,7 +1562,7 @@ fn deliver(event: Message) {
                 .as_ref()
                 .is_some_and(|p| !action_runner::is_direct_keystroke_builtin(&offer.action, p));
         top_meta.push(TopMeta::Offer {
-            offer,
+            offer: Box::new(offer),
             separator,
             deferred_wait,
         });

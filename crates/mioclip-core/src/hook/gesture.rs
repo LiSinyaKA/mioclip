@@ -893,7 +893,10 @@ mod tests {
     #[test]
     fn key_down_dismisses_without_disturbing_gesture_state() {
         let mut d = detector();
-        assert_eq!(d.on_event(RawMouseEvent::key_down(1000)), Some(Event::Dismiss));
+        assert_eq!(
+            d.on_event(RawMouseEvent::key_down(1000)),
+            Some(Event::Dismiss)
+        );
 
         // Subsequent drag still classifies normally.
         assert_eq!(
@@ -908,7 +911,10 @@ mod tests {
 
         // KeyDown mid-press dismisses without wiping button_down / history.
         d.on_event(ev(MouseEventKind::LeftDown, 100, 100, 1400));
-        assert_eq!(d.on_event(RawMouseEvent::key_down(1420)), Some(Event::Dismiss));
+        assert_eq!(
+            d.on_event(RawMouseEvent::key_down(1420)),
+            Some(Event::Dismiss)
+        );
         assert_eq!(
             trigger(d.on_event(ev(MouseEventKind::LeftUp, 220, 100, 1550))).map(|t| t.kind),
             Some(TriggerKind::Drag)

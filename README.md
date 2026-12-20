@@ -84,9 +84,11 @@ User settings are stored under `%LOCALAPPDATA%\com.unifan.mioclip\` (with syncab
 - Subscribe to the [Official MioClip Ruleset](https://github.com/mioclip/mioclip-rules) or third-party HTTP/local `.json` manifests for per-app strategies (Pure UIA, Clipboard Fallback, Disabled), Office/WPS adapters, terminal auto-copy adapters (`Ctrl+Insert` / `Shift+Insert`), browser URL filters (`!` whitelist, `*` wildcards, `regex:`), and automatic mirror failover.
 - User-defined local rules always override subscribed rules cleanly.
 
-### 🧩 PopClip-Compatible Extensions & Embedded QuickJS
-- Supports `.mioclipextz` / `.popclipextz` packages (YAML / JSON configs), URL templates, keystroke sequences, Shell/PowerShell actions, and sandboxed JavaScript powered by **QuickJS** (`mioclip.fetch`, clipboard helpers, multi-step chains).
-- Drag-to-reorder extensions, toggle per-action dividers, and configure extension options right inside the Extension Center.
+### 🧩 PopClip-Compatible Extensions, Folders & Embedded QuickJS (v0.2.0)
+- **151 Official Extensions**: Supports `.mioclipextz` / `.popclipextz` packages (YAML / JSON configs), URL templates, keystroke sequences, Shell/PowerShell actions, JS Modules (`module: main.js`), and sandboxed QuickJS (`mioclip.fetch`, `XMLHttpRequest`, `mioclip.openHtml`, `capture html` + GFM table Markdown conversion, cooperative spinner-click cancel).
+- **Cascading Horizontal Submenus & Nested Folders**: Up to 4 levels deep with hover expansion, single-item `auto unwrap`, user-toggleable `submenu option`, and popclip-style icon modifiers (`preserve-color`, `svg:`, `file:<rel>.svg`, `square`/`circle`/`monospaced`).
+- **Streamlined Extension Center**: Built-in **Cut** extension, direct drag-and-drop reordering & nesting, keyboard layout undo/redo (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`), empty folders without disclosure chevrons, smart insert near selection with auto-scroll, source viewer (`Copy as Snippet`), duplicate extension, clickable links in option descriptions, and `mioclip version` upgrade prompts.
+- **Tuned Floating Bar Ergonomics**: Default `40px` height with synced integer-enum size presets (`Compact` / `Standard` / `Large`, min `32px` text button width), standalone **Trigger & Position** settings tab, HiDPI DIP-consistent placement & edge flipping, synced Tooltip Speed, keyboard input auto-dismiss, and `150 DIP` dynamic AABB away auto-dismiss.
 
 ### 📊 Local Usage Analytics & Native System Tray
 - Lightweight hourly/daily local usage storage (`today`, `7 days`, `30 days`, `6 months` with automatic rolling retention past 6 months).

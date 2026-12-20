@@ -674,10 +674,13 @@ exports.actions = (input) => {
         let (_tmp1, entry1) = stage(&js_bytes, dir.path()).unwrap();
         assert_eq!(entry1.name, "Quick Calc");
         assert!(entry1.path.join("module.js").is_file());
-        let compiled1 =
-            mioclip_ext::compile_extension_in(entry1.extension.as_ref().unwrap(), Some(&entry1.path))
-                .unwrap();
-        let mioclip_ext::runtime::CompiledKind::Module { source } = &compiled1.actions[0].kind else {
+        let compiled1 = mioclip_ext::compile_extension_in(
+            entry1.extension.as_ref().unwrap(),
+            Some(&entry1.path),
+        )
+        .unwrap();
+        let mioclip_ext::runtime::CompiledKind::Module { source } = &compiled1.actions[0].kind
+        else {
             panic!("expected CompiledKind::Module");
         };
         let opts = std::collections::HashMap::new();
@@ -717,9 +720,11 @@ submenu:
         let yaml_bytes = build_snippet_archive(yaml_snippet).unwrap();
         let (_tmp2, entry2) = stage(&yaml_bytes, dir.path()).unwrap();
         assert_eq!(entry2.name, "Quick Search");
-        let compiled2 =
-            mioclip_ext::compile_extension_in(entry2.extension.as_ref().unwrap(), Some(&entry2.path))
-                .unwrap();
+        let compiled2 = mioclip_ext::compile_extension_in(
+            entry2.extension.as_ref().unwrap(),
+            Some(&entry2.path),
+        )
+        .unwrap();
         assert!(matches!(
             compiled2.actions[0].kind,
             mioclip_ext::runtime::CompiledKind::Url { .. }

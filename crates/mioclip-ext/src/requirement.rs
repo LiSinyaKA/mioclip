@@ -115,7 +115,10 @@ impl Requirements {
             !spec.negated
                 && matches!(
                     spec.requirement,
-                    Requirement::Text | Requirement::Cut | Requirement::Formatting | Requirement::Html
+                    Requirement::Text
+                        | Requirement::Cut
+                        | Requirement::Formatting
+                        | Requirement::Html
                 )
         })
     }

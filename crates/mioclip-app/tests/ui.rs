@@ -471,13 +471,7 @@ impl AppBackend for MockBackend {
                 }
             }
             "folderCreate" => {
-                let next_num = st
-                    .snapshot
-                    .extensions
-                    .iter()
-                    .filter(|e| e.folder)
-                    .count()
-                    + 1;
+                let next_num = st.snapshot.extensions.iter().filter(|e| e.folder).count() + 1;
                 let fid = format!("mioclip.folder.{next_num}");
                 let parent = (!value.is_empty()).then(|| value.to_owned());
                 st.snapshot.extensions.insert(
@@ -539,14 +533,11 @@ impl AppBackend for MockBackend {
                     let parent_id = rem.parent_folder.clone();
                     if let Some(pid) = parent_id.as_deref()
                         && let Some(p) = st.snapshot.extensions.iter_mut().find(|e| e.id == pid)
+                        && let Some(pos) = p.folder_items.iter().position(|x| x == value)
                     {
-                        if let Some(pos) = p.folder_items.iter().position(|x| x == value) {
-                            p.folder_items.remove(pos);
-                            let mut ins = pos;
-                            for c in &rem.folder_items {
-                                p.folder_items.insert(ins, c.clone());
-                                ins += 1;
-                            }
+                        p.folder_items.remove(pos);
+                        for (ins, c) in (pos..).zip(rem.folder_items.iter()) {
+                            p.folder_items.insert(ins, c.clone());
                         }
                     }
                     for ext in &mut st.snapshot.extensions {
@@ -568,16 +559,15 @@ impl AppBackend for MockBackend {
                     for ext in &mut st.snapshot.extensions {
                         ext.folder_items.retain(|c| c != id);
                     }
-                    if let Some(target_pid) = pid.as_deref() {
-                        if let Some(p) = st
+                    if let Some(target_pid) = pid.as_deref()
+                        && let Some(p) = st
                             .snapshot
                             .extensions
                             .iter_mut()
                             .find(|e| e.id == target_pid)
-                        {
-                            let pos = idx.min(p.folder_items.len());
-                            p.folder_items.insert(pos, id.to_owned());
-                        }
+                    {
+                        let pos = idx.min(p.folder_items.len());
+                        p.folder_items.insert(pos, id.to_owned());
                     }
                     if let Some(ext) = st.snapshot.extensions.iter_mut().find(|e| e.id == id) {
                         ext.parent_folder = pid;
@@ -745,7 +735,11 @@ impl AppBackend for MockBackend {
         _kind: String,
         value: String,
     ) -> LocalBoxFuture<'static, Result<InstallPreview, String>> {
-        self.state.lock().unwrap().installed_urls.push(value.clone());
+        self.state
+            .lock()
+            .unwrap()
+            .installed_urls
+            .push(value.clone());
         if value.contains("needs-upgrade") {
             return Box::pin(async {
                 Err(
@@ -1333,7 +1327,10 @@ fn extensions_search_toggle_options_separator_icon_picker_install_and_delete() -
 
     app.wait_for("id:extensions-enabled")?;
     assert!(app.screen().matches("id:extensions-enabled >> Translate")?);
-    assert!(app.screen().matches("id:extensions-disabled >> LocalHelper")?);
+    assert!(
+        app.screen()
+            .matches("id:extensions-disabled >> LocalHelper")?
+    );
 
     // Search filter & empty search state
     app.type_text("id:ext-search", "no-such-ext")?;
@@ -1611,7 +1608,11 @@ fn preferences_and_about_updater_full_flow() -> Result<(), String> {
                 .any(|(k, v, _)| k == "tooltipSpeed" && v == "3")
         );
         assert!(st.changes.iter().any(|(k, v, _)| k == "offset" && v == "9"));
-        assert!(st.changes.iter().any(|(k, v, _)| k == "offsetX" && v == "1"));
+        assert!(
+            st.changes
+                .iter()
+                .any(|(k, v, _)| k == "offsetX" && v == "1")
+        );
     }
 
     // Switch to About & run full check -> download -> install update lifecycle
@@ -1972,9 +1973,21 @@ fn extensions_nested_folders_tree_and_settings_modal_work() -> Result<(), String
     app.wait_for_gone("工具箱", Duration::from_secs(1))?;
 
     let changes = state.lock().unwrap().changes.clone();
-    assert!(changes.iter().any(|(k, v, _)| k == "folderCreate" && v.is_empty()));
-    assert!(changes.iter().any(|(k, v, _)| k == "folderRename" && v.contains("工具箱")));
-    assert!(changes.iter().any(|(k, v, _)| k == "folderDelete" && v == "mioclip.folder.1"));
+    assert!(
+        changes
+            .iter()
+            .any(|(k, v, _)| k == "folderCreate" && v.is_empty())
+    );
+    assert!(
+        changes
+            .iter()
+            .any(|(k, v, _)| k == "folderRename" && v.contains("工具箱"))
+    );
+    assert!(
+        changes
+            .iter()
+            .any(|(k, v, _)| k == "folderDelete" && v == "mioclip.folder.1")
+    );
     Ok(())
 }
 
@@ -2092,24 +2105,29 @@ fn overview_preview_expands_nested_folder_and_right_click_submenu() -> Result<()
 #[test]
 fn extensions_active_inactive_sections_collapse_toggle_and_version_error() -> Result<(), String> {
     let state = MockBackend::with_sample_data();
-    state.lock().unwrap().snapshot.extensions.push(ExtensionItem {
-        version: Some("1.0.0".into()),
-        online: false,
-        id: "cloud.future".into(),
-        name: "FutureExt".into(),
-        separator: false,
-        folder: false,
-        folder_items: Vec::new(),
-        parent_folder: None,
-        enabled: false,
-        builtin: false,
-        error: Some("需要 MioClip v0.9.0 或更高版本 / Requires MioClip v0.9.0 or later".into()),
-        icon: Some("sparkles".into()),
-        custom_icon: None,
-        default_icon: Some("sparkles".into()),
-        description: None,
-        fields: Vec::new(),
-    });
+    state
+        .lock()
+        .unwrap()
+        .snapshot
+        .extensions
+        .push(ExtensionItem {
+            version: Some("1.0.0".into()),
+            online: false,
+            id: "cloud.future".into(),
+            name: "FutureExt".into(),
+            separator: false,
+            folder: false,
+            folder_items: Vec::new(),
+            parent_folder: None,
+            enabled: false,
+            builtin: false,
+            error: Some("需要 MioClip v0.9.0 或更高版本 / Requires MioClip v0.9.0 or later".into()),
+            icon: Some("sparkles".into()),
+            custom_icon: None,
+            default_icon: Some("sparkles".into()),
+            description: None,
+            fields: Vec::new(),
+        });
     let mut app = start_app_with(
         Arc::clone(&state),
         MockUpdateDriver::with_update("0.2.0"),
@@ -2118,8 +2136,14 @@ fn extensions_active_inactive_sections_collapse_toggle_and_version_error() -> Re
 
     app.wait_for("id:extensions-enabled")?;
     assert!(app.screen().matches("id:extensions-enabled >> Translate")?);
-    assert!(app.screen().matches("id:extensions-disabled >> LocalHelper")?);
-    assert!(app.screen().matches("id:extensions-disabled >> FutureExt")?);
+    assert!(
+        app.screen()
+            .matches("id:extensions-disabled >> LocalHelper")?
+    );
+    assert!(
+        app.screen()
+            .matches("id:extensions-disabled >> FutureExt")?
+    );
     assert!(
         app.screen()
             .matches("id:extensions-disabled >> text:/v0\\.9\\.0/")?

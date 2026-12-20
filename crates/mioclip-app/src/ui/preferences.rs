@@ -15,8 +15,7 @@ use crate::{
         about::about_page,
         backup::backup_sync_section,
         controls::{
-            SegmentedOption, apple_number_input, apple_segmented, apple_select, choice,
-            setting_row,
+            SegmentedOption, apple_number_input, apple_segmented, apple_select, choice, setting_row,
         },
         icons::IconName,
         shortcut_dialog::{keycap_badges, shortcut_recorder_dialog},

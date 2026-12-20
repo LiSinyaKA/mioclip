@@ -164,11 +164,7 @@ fn render_description_with_links(raw: &str) -> View {
         .iter()
         .any(|s| matches!(s, DescSegment::Link { .. }))
     {
-        return view().child(
-            text(localized)
-                .text_size(px(12.0))
-                .text_color(text_muted),
-        );
+        return view().child(text(localized).text_size(px(12.0)).text_color(text_muted));
     }
     let mut row = view().flex_row().flex_wrap().items_center().gap_x(px(3.0));
     for seg in segments {
@@ -184,7 +180,7 @@ fn render_description_with_links(raw: &str) -> View {
                     nsh_base::button()
                         .cursor_pointer()
                         .on_press(move || {
-                            let _ = open_url(&open_target);
+                            drop(open_url(&open_target));
                         })
                         .child(
                             text(label)
@@ -689,7 +685,9 @@ mod tests {
 
     #[test]
     fn parses_markdown_and_bare_links_in_option_descriptions() {
-        let segs = parse_description_segments("Get a key at [OpenAI](https://platform.openai.com) or https://example.com.");
+        let segs = parse_description_segments(
+            "Get a key at [OpenAI](https://platform.openai.com) or https://example.com.",
+        );
         assert_eq!(
             segs,
             vec![

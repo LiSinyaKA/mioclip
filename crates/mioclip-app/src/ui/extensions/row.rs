@@ -123,7 +123,9 @@ fn compute_drop_target(
     }
 
     let parent_depth = target.depth;
-    if dragging_is_folder && parent_depth + folder_subtree_height(all, dragging_id) >= MAX_FOLDER_DEPTH {
+    if dragging_is_folder
+        && parent_depth + folder_subtree_height(all, dragging_id) >= MAX_FOLDER_DEPTH
+    {
         return None;
     }
 
@@ -217,7 +219,7 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
     let row_ref = should_reveal.then(element_ref);
     if should_reveal {
         ctx.reveal_id.set(None);
-        if let Some(rr) = row_ref.clone() {
+        if let Some(rr) = row_ref {
             spawn(async move {
                 timer(Duration::from_millis(20)).await;
                 rr.reveal(
@@ -273,17 +275,13 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
 
     if ctx.draggable {
         inner = inner
-            .claim_touches(
-                TouchClaim::on_move()
-                    .capture()
-                    .ask(|req: &ClaimRequest| {
-                        if req.event.gesture.delta.y.0.abs() > 5.0
-                            || req.event.gesture.delta.x.0.abs() > 5.0
-                        {
-                            req.claim();
-                        }
-                    }),
-            )
+            .claim_touches(TouchClaim::on_move().capture().ask(|req: &ClaimRequest| {
+                if req.event.gesture.delta.y.0.abs() > 5.0
+                    || req.event.gesture.delta.x.0.abs() > 5.0
+                {
+                    req.claim();
+                }
+            }))
             .on_responder_grant(move |_: &ResponderEvent| {
                 drag_g.dragging_id.set(Some(id_g.clone()));
                 drag_g.drop_target.set(None);
@@ -334,11 +332,7 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
         let sel_sep_sig = ctx.selected_id;
         let on_sep_rm = on_change.clone();
         inner = inner
-            .child(
-                view()
-                    .w(px(18.0))
-                    .flex_shrink_0(),
-            )
+            .child(view().w(px(18.0)).flex_shrink_0())
             .child(
                 button()
                     .flex_1()
@@ -349,23 +343,13 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
                     .gap(px(8.0))
                     .bg(rgb(0x000000).opacity(0.0))
                     .on_press(move || sel_sep_sig.set(Some(id_sep_sel.clone())))
-                    .child(
-                        view()
-                            .flex_1()
-                            .h(px(1.0))
-                            .bg(move || theme().border),
-                    )
+                    .child(view().flex_1().h(px(1.0)).bg(move || theme().border))
                     .child(
                         text(|| t_owned("分隔线"))
                             .text_size(px(10.5))
                             .text_color(text_muted),
                     )
-                    .child(
-                        view()
-                            .flex_1()
-                            .h(px(1.0))
-                            .bg(move || theme().border),
-                    ),
+                    .child(view().flex_1().h(px(1.0)).bg(move || theme().border)),
             )
             .child(
                 icon_button(
@@ -482,10 +466,7 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
         } else {
             t_owned(&ext.name)
         };
-        let err_msg = ext
-            .error
-            .as_deref()
-            .map(format_bilingual_error);
+        let err_msg = ext.error.as_deref().map(format_bilingual_error);
         let err_tip = err_msg.clone();
         let title_btn = button()
             .flex_1()

@@ -54,8 +54,13 @@ where
             let on_change = on_change.clone();
             dynamic(move || {
                 if let Some(src) = source_view.get() {
-                    return render_source_viewer_card(src, backend.clone(), installer.clone(), source_view)
-                        .into_element();
+                    return render_source_viewer_card(
+                        src,
+                        backend.clone(),
+                        installer.clone(),
+                        source_view,
+                    )
+                    .into_element();
                 }
                 let Some(target_id) = settings_modal_id.get() else {
                     return view().into_element();
@@ -265,20 +270,18 @@ fn render_extension_modal_card(
                 )),
         );
 
-    let body = scroll()
-        .max_h(px(400.0))
-        .child(
-            view().p_4().gap_3().child(super::options::render_options_panel(
-                ext,
-                backend,
-                installer,
-                picker_state,
-                settings_modal_id,
-                drafts,
-                option_error,
-                on_change,
-            )),
-        );
+    let body = scroll().max_h(px(400.0)).child(view().p_4().gap_3().child(
+        super::options::render_options_panel(
+            ext,
+            backend,
+            installer,
+            picker_state,
+            settings_modal_id,
+            drafts,
+            option_error,
+            on_change,
+        ),
+    ));
 
     let footer = view()
         .flex_row()
@@ -341,13 +344,9 @@ fn render_source_viewer_card(
     for (idx, f) in files.iter().enumerate() {
         let fname = f.name.clone();
         tabs_row = tabs_row.child(
-            choice(
-                None,
-                SharedString::from(fname),
-                false,
-                false,
-                move || active_idx.set(idx),
-            )
+            choice(None, SharedString::from(fname), false, false, move || {
+                active_idx.set(idx)
+            })
             .style_when(
                 move || active_idx.get() == idx,
                 |s| s.border_color(move || theme().primary),
@@ -394,35 +393,34 @@ fn render_source_viewer_card(
                             .text_color(text_primary),
                         ),
                 )
-                .child(choice(None, || t_owned("返回"), false, false, move || {
-                    source_view.set(None);
-                })),
+                .child(choice(
+                    None,
+                    || t_owned("返回"),
+                    false,
+                    false,
+                    move || {
+                        source_view.set(None);
+                    },
+                )),
         )
         .child(
-            view()
-                .p_4()
-                .gap_3()
-                .child(tabs_row)
-                .child(
-                    scroll()
-                        .max_h(px(360.0))
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(move || theme().border)
-                        .bg(AdaptiveColor::new(rgb(0xF6F6F8), rgb(0x161618)))
-                        .p_3()
-                        .child(
-                            text(move || {
-                                let i = active_idx.get();
-                                files
-                                    .get(i)
-                                    .map(|f| f.content.clone())
-                                    .unwrap_or_default()
-                            })
-                            .text_size(px(11.5))
-                            .text_color(text_primary),
-                        ),
-                ),
+            view().p_4().gap_3().child(tabs_row).child(
+                scroll()
+                    .max_h(px(360.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .bg(AdaptiveColor::new(rgb(0xF6F6F8), rgb(0x161618)))
+                    .p_3()
+                    .child(
+                        text(move || {
+                            let i = active_idx.get();
+                            files.get(i).map(|f| f.content.clone()).unwrap_or_default()
+                        })
+                        .text_size(px(11.5))
+                        .text_color(text_primary),
+                    ),
+            ),
         )
         .child(
             view()
@@ -487,7 +485,10 @@ fn render_folder_modal_card(
     let id_del = folder_id.clone();
     let on_del = on_change.clone();
     let count_lbl = if english() {
-        format!("{item_count} item{}", if item_count == 1 { "" } else { "s" })
+        format!(
+            "{item_count} item{}",
+            if item_count == 1 { "" } else { "s" }
+        )
     } else {
         format!("{item_count} 项")
     };

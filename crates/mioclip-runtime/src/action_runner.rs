@@ -277,6 +277,7 @@ where
 }
 
 /// Runs a dynamically populated action or submenu item from a PopClip JS module.
+#[allow(clippy::too_many_arguments)]
 pub fn run_module_action_with_callbacks<E>(
     target: &crate::types::ModuleLiveTarget,
     full_text: &str,

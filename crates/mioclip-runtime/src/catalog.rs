@@ -841,7 +841,10 @@ fn populate_module_buttons(
         .filter(|(k, _)| !offer.secret_options.contains(*k))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    let md = selection.html.as_deref().map(mioclip_core::html_to_markdown);
+    let md = selection
+        .html
+        .as_deref()
+        .map(mioclip_core::html_to_markdown);
     let app_name = selection
         .process
         .strip_suffix(".exe")
@@ -1217,7 +1220,8 @@ pub fn match_offer_children(
                 if let mioclip_ext::runtime::CompiledKind::Module { source } =
                     &child_offer.action.kind
                 {
-                    for btn in populate_module_buttons(selection, child_offer, source, global_options)
+                    for btn in
+                        populate_module_buttons(selection, child_offer, source, global_options)
                     {
                         raw_out.push(Some(btn));
                     }
@@ -1448,6 +1452,7 @@ pub fn flatten_options(
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     use mioclip_ext::registry::ExtensionState;
@@ -1694,7 +1699,13 @@ mod tests {
         let children = match_offer_children(&sel, &offers[0], &HashMap::new());
         assert_eq!(children.len(), 2);
         assert_eq!(
-            children[0].as_ref().unwrap().offer(&offers).unwrap().action.title,
+            children[0]
+                .as_ref()
+                .unwrap()
+                .offer(&offers)
+                .unwrap()
+                .action
+                .title,
             "Alpha"
         );
 
@@ -1766,7 +1777,12 @@ exports.actions = (input, options) => {
 
         let scanned = mioclip_ext::registry::scan_directory(&root).unwrap();
         assert_eq!(scanned.len(), 1);
-        assert_eq!(scanned[0].state, ExtensionState::Enabled, "{:?}", scanned[0].error);
+        assert_eq!(
+            scanned[0].state,
+            ExtensionState::Enabled,
+            "{:?}",
+            scanned[0].error
+        );
 
         let mut ext_opts = HashMap::new();
         let mut inner = HashMap::new();
@@ -1858,11 +1874,23 @@ exports.actions = (input, options) => {
         let children = match_offer_children(&sel, &offers[0], &HashMap::new());
         assert_eq!(children.len(), 2);
         assert_eq!(
-            children[0].as_ref().unwrap().offer(&offers).unwrap().action.title,
+            children[0]
+                .as_ref()
+                .unwrap()
+                .offer(&offers)
+                .unwrap()
+                .action
+                .title,
             "Bing"
         );
         assert_eq!(
-            children[1].as_ref().unwrap().offer(&offers).unwrap().action.title,
+            children[1]
+                .as_ref()
+                .unwrap()
+                .offer(&offers)
+                .unwrap()
+                .action
+                .title,
             "GitHub"
         );
     }
@@ -1925,11 +1953,7 @@ exports.actions = (input, options) => {
                 id: "mioclip.folder.sub".into(),
                 name: "SubFolder".into(),
                 icon: Some("folder".into()),
-                items: vec![
-                    "ext.a".into(),
-                    "mioclip.separator.1".into(),
-                    "ext.b".into(),
-                ],
+                items: vec!["ext.a".into(), "mioclip.separator.1".into(), "ext.b".into()],
             },
         ];
 
@@ -1955,8 +1979,14 @@ exports.actions = (input, options) => {
         sel.deferred = true;
         sel.text.clear();
         assert_eq!(match_actions(&sel, &offers, &HashMap::new()).len(), 1);
-        assert_eq!(match_offer_children(&sel, &offers[0], &HashMap::new()).len(), 1);
-        assert_eq!(match_offer_children(&sel, &sub_offer, &HashMap::new()).len(), 3);
+        assert_eq!(
+            match_offer_children(&sel, &offers[0], &HashMap::new()).len(),
+            1
+        );
+        assert_eq!(
+            match_offer_children(&sel, &sub_offer, &HashMap::new()).len(),
+            3
+        );
 
         // Cycle A -> B -> A terminates safely without panic or stack overflow.
         let cyclic_folders = vec![
@@ -2010,11 +2040,17 @@ exports.actions = (input, options) => {
         let mut entries = vec![mk("ext.ok", "0.2.0"), mk("ext.future", "9.9.0")];
         apply_version_gate(&mut entries, "0.2.0");
 
-        assert_eq!(entries[0].state, mioclip_ext::registry::ExtensionState::Enabled);
+        assert_eq!(
+            entries[0].state,
+            mioclip_ext::registry::ExtensionState::Enabled
+        );
         assert!(entries[0].error.is_none());
         assert!(entries[0].extension.is_some());
 
-        assert_eq!(entries[1].state, mioclip_ext::registry::ExtensionState::Failed);
+        assert_eq!(
+            entries[1].state,
+            mioclip_ext::registry::ExtensionState::Failed
+        );
         assert!(
             entries[1]
                 .error
@@ -2102,11 +2138,32 @@ exports.actions = (input, options) => {
         let offers_2 = compose(&[mk_entry()], &HashMap::new(), &stored_2);
         let matched_2 = match_actions(&sel, &offers_2, &HashMap::new());
         assert_eq!(matched_2.len(), 1);
-        assert!(matches!(matched_2[0].as_ref().unwrap().target, LiveAction::Top(0)));
+        assert!(matches!(
+            matched_2[0].as_ref().unwrap().target,
+            LiveAction::Top(0)
+        ));
         let kids = match_offer_children(&sel, &offers_2[0], &HashMap::new());
         assert_eq!(kids.len(), 2);
-        assert_eq!(kids[0].as_ref().unwrap().offer(&offers_2).unwrap().action.title, "A");
-        assert_eq!(kids[1].as_ref().unwrap().offer(&offers_2).unwrap().action.title, "B");
+        assert_eq!(
+            kids[0]
+                .as_ref()
+                .unwrap()
+                .offer(&offers_2)
+                .unwrap()
+                .action
+                .title,
+            "A"
+        );
+        assert_eq!(
+            kids[1]
+                .as_ref()
+                .unwrap()
+                .offer(&offers_2)
+                .unwrap()
+                .action
+                .title,
+            "B"
+        );
     }
 
     #[test]
@@ -2148,11 +2205,21 @@ exports.actions = (input, options) => {
         let mut sel = Selection::default();
         sel.deferred = true;
         sel.is_editable = true;
-        let offers = compose(&[entry.clone()], &HashMap::new(), &HashMap::new());
+        let offers = compose(
+            std::slice::from_ref(&entry),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
         let matched = match_actions(&sel, &offers, &HashMap::new());
         assert_eq!(matched.len(), 1);
         assert_eq!(
-            matched[0].as_ref().unwrap().offer(&offers).unwrap().action.title,
+            matched[0]
+                .as_ref()
+                .unwrap()
+                .offer(&offers)
+                .unwrap()
+                .action
+                .title,
             "(round)"
         );
 
@@ -2174,8 +2241,14 @@ exports.actions = (input, options) => {
         let offers_flat = compose(&[entry], &HashMap::new(), &stored_flat);
         let matched_flat = match_actions(&sel, &offers_flat, &HashMap::new());
         assert_eq!(matched_flat.len(), 2);
-        assert!(matches!(matched_flat[0].as_ref().unwrap().target, LiveAction::Top(1)));
-        assert!(matches!(matched_flat[1].as_ref().unwrap().target, LiveAction::Top(2)));
+        assert!(matches!(
+            matched_flat[0].as_ref().unwrap().target,
+            LiveAction::Top(1)
+        ));
+        assert!(matches!(
+            matched_flat[1].as_ref().unwrap().target,
+            LiveAction::Top(2)
+        ));
     }
 
     #[test]
@@ -2219,8 +2292,20 @@ exports.actions = (input, options) => {
         sel.text = "hello".into();
         let matched = match_actions(&sel, &offers, &HashMap::new());
         assert_eq!(matched.len(), 1);
-        assert!(matches!(matched[0].as_ref().unwrap().target, LiveAction::Top(0)));
-        assert_eq!(matched[0].as_ref().unwrap().offer(&offers).unwrap().action.title, "One");
+        assert!(matches!(
+            matched[0].as_ref().unwrap().target,
+            LiveAction::Top(0)
+        ));
+        assert_eq!(
+            matched[0]
+                .as_ref()
+                .unwrap()
+                .offer(&offers)
+                .unwrap()
+                .action
+                .title,
+            "One"
+        );
     }
 
     #[test]
@@ -2279,7 +2364,10 @@ exports.actions = (input, options) => {
         let offers_sub = compose(&[mk_entry()], &HashMap::new(), &stored_sub);
         let matched_sub = match_actions(&sel, &offers_sub, &HashMap::new());
         assert_eq!(matched_sub.len(), 1);
-        assert!(matches!(matched_sub[0].as_ref().unwrap().target, LiveAction::Top(0)));
+        assert!(matches!(
+            matched_sub[0].as_ref().unwrap().target,
+            LiveAction::Top(0)
+        ));
 
         // Collapsed + 1 item -> auto-unwrap to direct Inline button.
         let mut stored_one = HashMap::new();
@@ -2293,7 +2381,10 @@ exports.actions = (input, options) => {
         let offers_one = compose(&[mk_entry()], &HashMap::new(), &stored_one);
         let matched_one = match_actions(&sel, &offers_one, &HashMap::new());
         assert_eq!(matched_one.len(), 1);
-        assert!(matches!(matched_one[0].as_ref().unwrap().target, LiveAction::Inline(_)));
+        assert!(matches!(
+            matched_one[0].as_ref().unwrap().target,
+            LiveAction::Inline(_)
+        ));
 
         // Expanded (`use_submenu = 0`) + 2 items -> flat 2 buttons in BOTH normal & deferred modes.
         let mut stored_flat = HashMap::new();
@@ -2310,8 +2401,24 @@ exports.actions = (input, options) => {
             s.deferred = deferred;
             let m = match_actions(&s, &offers_flat, &HashMap::new());
             assert_eq!(m.len(), 2, "deferred={deferred}");
-            assert_eq!(m[0].as_ref().unwrap().offer(&offers_flat).unwrap().action.title, "A");
-            assert_eq!(m[1].as_ref().unwrap().offer(&offers_flat).unwrap().action.title, "B");
+            assert_eq!(
+                m[0].as_ref()
+                    .unwrap()
+                    .offer(&offers_flat)
+                    .unwrap()
+                    .action
+                    .title,
+                "A"
+            );
+            assert_eq!(
+                m[1].as_ref()
+                    .unwrap()
+                    .offer(&offers_flat)
+                    .unwrap()
+                    .action
+                    .title,
+                "B"
+            );
         }
     }
 
@@ -2341,7 +2448,10 @@ exports.actions = (input, options) => {
         sel.text = "hi".into();
         let matched = match_actions(&sel, &offers, &HashMap::new());
         assert_eq!(matched.len(), 1);
-        assert!(matches!(matched[0].as_ref().unwrap().target, LiveAction::Top(0)));
+        assert!(matches!(
+            matched[0].as_ref().unwrap().target,
+            LiveAction::Top(0)
+        ));
     }
 
     #[test]

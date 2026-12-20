@@ -190,14 +190,14 @@ pub fn populate_module(
     })));
 
     let context = Context::full(&runtime).map_err(|e| ExecError::JavaScript(e.to_string()))?;
-    let input_json = serde_json::to_string(&javascript::build_input_json(inv))
-        .unwrap_or_else(|_| "{}".into());
-    let context_json = serde_json::to_string(&javascript::build_context_json(inv))
-        .unwrap_or_else(|_| "{}".into());
+    let input_json =
+        serde_json::to_string(&javascript::build_input_json(inv)).unwrap_or_else(|_| "{}".into());
+    let context_json =
+        serde_json::to_string(&javascript::build_context_json(inv)).unwrap_or_else(|_| "{}".into());
     let modifiers_json = serde_json::to_string(&javascript::build_modifiers_json(inv))
         .unwrap_or_else(|_| "{}".into());
-    let options_json = serde_json::to_string(&build_typed_options_value(inv))
-        .unwrap_or_else(|_| "{}".into());
+    let options_json =
+        serde_json::to_string(&build_typed_options_value(inv)).unwrap_or_else(|_| "{}".into());
     let module_json = serde_json::to_string(&transformed).unwrap_or_else(|_| "\"\"".into());
 
     let runner = format!(
@@ -424,12 +424,14 @@ if (typeof __target.keyCombo === "string" && __target.keyCombo.trim()) {{
     match fallback_after {
         Some(step) => steps::after(step, outcome.text.as_deref(), inv, restore_pasteboard),
         None if outcome.explicit_show => {
-            Ok(outcome.text.map_or(Effect::None, |text| Effect::ShowResult {
-                text,
-                pastable: outcome.show_preview && inv.can_paste,
-                large: outcome.show_large,
-                preview: outcome.show_preview,
-            }))
+            Ok(outcome
+                .text
+                .map_or(Effect::None, |text| Effect::ShowResult {
+                    text,
+                    pastable: outcome.show_preview && inv.can_paste,
+                    large: outcome.show_large,
+                    preview: outcome.show_preview,
+                }))
         }
         None => Ok(Effect::None),
     }
@@ -487,7 +489,11 @@ defineExtension({
         );
         let opts = HashMap::new();
         let non_math = test_inv("hello world", &opts);
-        assert!(populate_module(&src, None, &non_math, 50).unwrap().is_empty());
+        assert!(
+            populate_module(&src, None, &non_math, 50)
+                .unwrap()
+                .is_empty()
+        );
 
         let math = test_inv("12 * 34", &opts);
         let actions = populate_module(&src, None, &math, 50).unwrap();
@@ -495,7 +501,8 @@ defineExtension({
         assert_eq!(actions[0].title, "= 408");
         assert!(actions[0].has_primary);
 
-        let eff = execute_module_action(&src, None, &actions[0].path, None, false, None, &math).unwrap();
+        let eff =
+            execute_module_action(&src, None, &actions[0].path, None, false, None, &math).unwrap();
         assert_eq!(
             eff,
             Effect::ShowResult {

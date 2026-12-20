@@ -463,10 +463,12 @@ fn collect_action_values(root: &Value) -> Vec<Value> {
 
 const MAX_SUBMENU_DEPTH: usize = 4;
 
-fn build_action_at_depth(value: &Value, depth: usize, warnings: &mut Vec<String>) -> Option<Action> {
-    if depth > 0
-        && value.get("separator").and_then(Value::as_bool) == Some(true)
-    {
+fn build_action_at_depth(
+    value: &Value,
+    depth: usize,
+    warnings: &mut Vec<String>,
+) -> Option<Action> {
+    if depth > 0 && value.get("separator").and_then(Value::as_bool) == Some(true) {
         return Some(Action {
             title: None,
             icon: None,
@@ -498,7 +500,11 @@ fn build_action_at_depth(value: &Value, depth: usize, warnings: &mut Vec<String>
                 items: parsed_submenu.clone(),
             })
         })
-        .or_else(|| (!has_submenu_key).then(|| value.get("title").map(|_| ActionKind::Display)).flatten())?;
+        .or_else(|| {
+            (!has_submenu_key)
+                .then(|| value.get("title").map(|_| ActionKind::Display))
+                .flatten()
+        })?;
     let attached_submenu = if matches!(kind, ActionKind::Submenu { .. }) {
         Vec::new()
     } else {
@@ -579,11 +585,7 @@ fn build_action_at_depth(value: &Value, depth: usize, warnings: &mut Vec<String>
     })
 }
 
-fn parse_submenu_items(
-    value: &Value,
-    depth: usize,
-    warnings: &mut Vec<String>,
-) -> Vec<Action> {
+fn parse_submenu_items(value: &Value, depth: usize, warnings: &mut Vec<String>) -> Vec<Action> {
     let Some(Value::Array(sub_items)) = value.get("submenu") else {
         return Vec::new();
     };
@@ -1725,7 +1727,10 @@ mod tests {
             ]
         }));
         assert_eq!(built.extension.actions.len(), 1);
-        assert_eq!(built.extension.actions[0].title.as_deref(), Some("Format Menu"));
+        assert_eq!(
+            built.extension.actions[0].title.as_deref(),
+            Some("Format Menu")
+        );
         assert_eq!(built.extension.actions[0].icon.as_deref(), Some("text:F"));
         let ActionKind::Submenu { items } = &built.extension.actions[0].kind else {
             panic!("expected submenu action");
@@ -1749,7 +1754,10 @@ mod tests {
             "mioclip version": "0.2.0",
             "url": "https://example.com/***"
         }));
-        assert_eq!(gated.extension.min_mioclip_version.as_deref(), Some("0.2.0"));
+        assert_eq!(
+            gated.extension.min_mioclip_version.as_deref(),
+            Some("0.2.0")
+        );
         assert_eq!(
             gated.extension.required_app_upgrade("0.1.6").as_deref(),
             Some("0.2.0")
@@ -1767,7 +1775,10 @@ mod tests {
             Some("0.2")
         );
         assert_eq!(
-            unquoted_num.extension.required_app_upgrade("0.1.6").as_deref(),
+            unquoted_num
+                .extension
+                .required_app_upgrade("0.1.6")
+                .as_deref(),
             Some("0.2.0")
         );
         assert_eq!(unquoted_num.extension.required_app_upgrade("0.2.0"), None);

@@ -84,9 +84,11 @@ https://github.com/user-attachments/assets/214e61ce-216a-46f3-bc83-5e834202355a
 - 默认内置并自动同步 [MioClip 官方规则集](https://github.com/mioclip/mioclip-rules)，支持远程 HTTPS / `mioclip://` 一键订阅与本地 JSON 规则导入。
 - 深度覆盖 Office / WPS、Herdr 与 SSH 终端（自动复制 + `Ctrl+Insert`/`Shift+Insert`）、UU 远程静默、浏览器网址规则（`!` 白名单 / 通配符 / `regex:`）；**用户本地手写规则优先级始终高于订阅规则**。
 
-### 🧩 PopClip 扩展生态与内置 QuickJS
-- 兼容 `.mioclipextz` / `.popclipextz` 扩展包（YAML / JSON），支持 URL 模板、模拟组合键、Shell / PowerShell 脚本及内置 **QuickJS** 异步脚本引擎（`mioclip.fetch`、剪贴板 API、多步动作编排）。
-- 支持扩展中心一键开关、拖拽排序、插入分隔线与参数面板实时配置。
+### 🧩 PopClip 扩展生态、文件夹子菜单与内置 QuickJS（v0.2.0）
+- **151 款官方扩展**：兼容 `.mioclipextz` / `.popclipextz` 扩展包（YAML / JSON）、URL 模板、模拟组合键、Shell / PowerShell 脚本、JS Module（`module: main.js`）以及内置 **QuickJS** 异步脚本引擎（`mioclip.fetch`、`XMLHttpRequest` 垫片、`mioclip.openHtml` 离线 HTML 预览、`capture html` + GFM 表格转 Markdown、点击加载图标协作取消）。
+- **多层横向子菜单与嵌套文件夹**：最多支持 4 层悬停展开（移到空白处保持展开），支持 `submenu option` 折叠/平铺切换、单子项 `auto unwrap` 自动直出，以及 `preserve-color` / `svg:` / `file:<rel>.svg` / `square` / `circle` / `monospaced` 图标修饰。
+- **高效扩展中心**：内置**剪切（Cut）**动作、列表项直接拖拽排序与入组、纯快捷键撤销/重做排序（`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`）、空文件夹自动隐藏箭头、新建文件夹/分隔符优先插在选中项后并自动滚入视野、精简文件夹弹窗、查看源码（支持复制为 Snippet）、创建副本、选项描述可点击链接以及 `mioclip version` 最低版本升级提示。
+- **工具条交互打磨**：默认 `40px` 高度并支持可同步的三档 **工具条大小**（`紧凑` / `标准` / `舒适`，最小文字宽度统一 `32px`）；独立 **触发与位置** 设置页签（含水平/垂直偏移与按钮提示速度）；HiDPI 自适应翻转定位、键盘输入自动隐藏及动态 AABB 离开 `150 DIP` 自动隐藏。
 
 ### 📊 轻量本地用量统计与原生系统托盘
 - 按小时/天轻量存储弹出次数、调用转化率与扩展排行，支持 **今天 / 近 7 天 / 近 30 天 / 近 6 个月** 查看并自动低开销滚动清理超过 6 个月的历史记录。

@@ -118,10 +118,12 @@ pub fn html_to_markdown(html: &str) -> String {
                 }
                 "p" | "div" | "section" | "article" | "header" | "footer" => {
                     if table.as_ref().is_some_and(|t| t.in_cell) {
-                        if is_close && let Some(t) = table.as_mut() {
-                            if !t.current_cell.is_empty() && !t.current_cell.ends_with(' ') {
-                                t.current_cell.push(' ');
-                            }
+                        if is_close
+                            && let Some(t) = table.as_mut()
+                            && !t.current_cell.is_empty()
+                            && !t.current_cell.ends_with(' ')
+                        {
+                            t.current_cell.push(' ');
                         }
                     } else if is_close {
                         ensure_block_break(&mut out);
@@ -210,12 +212,12 @@ pub fn html_to_markdown(html: &str) -> String {
                 "a" => {
                     let target = table_or_out(table.as_mut(), &mut out);
                     if is_close {
-                        if let Some(href) = link_hrefs.pop() {
-                            if !href.is_empty() {
-                                target.push_str("](");
-                                target.push_str(&href);
-                                target.push(')');
-                            }
+                        if let Some(href) = link_hrefs.pop()
+                            && !href.is_empty()
+                        {
+                            target.push_str("](");
+                            target.push_str(&href);
+                            target.push(')');
                         }
                     } else {
                         let href = attr_value(attrs, "href").unwrap_or_default();
@@ -523,7 +525,8 @@ mod tests {
             "| Name | Rule |\n| --- | --- |\n| **A** | x \\| y |\n| [B](https://e.test) | `z` |"
         );
 
-        let headerless = r#"<table><tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr></table>"#;
+        let headerless =
+            r#"<table><tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr></table>"#;
         assert_eq!(
             html_to_markdown(headerless),
             "| 1 | 2 |\n| --- | --- |\n| 3 | 4 |"
