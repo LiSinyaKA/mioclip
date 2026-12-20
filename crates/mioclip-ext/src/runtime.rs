@@ -28,10 +28,13 @@ pub struct CompiledAction {
     pub before: Option<Step>,
     pub after: Option<Step>,
     pub stay_visible: bool,
+    pub capture_html: bool,
     pub restore_pasteboard: bool,
     pub from_option: Option<String>,
     pub icon_field: Option<String>,
     pub title_field: Option<String>,
+    /// Optional submenu attached alongside a primary action (opened via right-click).
+    pub submenu: Vec<CompiledAction>,
     /// The package directory the action's config came from. Script *file*
     /// references resolve against it at run time; `None` for built-ins, whose
     /// scripts are mioclip's own.
@@ -49,10 +52,12 @@ impl CompiledAction {
             before: None,
             after: None,
             stay_visible: false,
+            capture_html: false,
             restore_pasteboard: false,
             from_option: None,
             icon_field: None,
             title_field: None,
+            submenu: Vec::new(),
             base: None,
         }
     }
@@ -82,7 +87,7 @@ pub enum CompiledKind {
         source: ScriptSource,
     },
     Module {
-        path: String,
+        source: ScriptSource,
     },
     Display,
     Submenu {
@@ -196,38 +201,21 @@ fn compile_action_in(
         ActionKind::JavaScript { source } => CompiledKind::JavaScript {
             source: source.clone(),
         },
-        ActionKind::Module { path } => CompiledKind::Module { path: path.clone() },
+        ActionKind::Module { source } => CompiledKind::Module {
+            source: source.clone(),
+        },
         ActionKind::Display => CompiledKind::Display,
         ActionKind::Separator => CompiledKind::Separator,
-        ActionKind::Submenu { items } => {
-            let mut compiled_items = Vec::with_capacity(items.len());
-            for child in items {
-                let (c, mut cw) = compile_action_in(child, base)?;
-                warnings.append(&mut cw);
-                if matches!(c.kind, CompiledKind::Separator) {
-                    if !compiled_items.is_empty()
-                        && !matches!(
-                            compiled_items.last().map(|a: &CompiledAction| &a.kind),
-                            Some(CompiledKind::Separator)
-                        )
-                    {
-                        compiled_items.push(c);
-                    }
-                } else {
-                    compiled_items.push(c);
-                }
-            }
-            while matches!(
-                compiled_items.last().map(|a| &a.kind),
-                Some(CompiledKind::Separator)
-            ) {
-                compiled_items.pop();
-            }
-            CompiledKind::Submenu {
-                items: compiled_items,
-            }
-        }
+        ActionKind::Submenu { items } => CompiledKind::Submenu {
+            items: compile_submenu_items(items, base, &mut warnings)?,
+        },
         ActionKind::Unsupported { kind, reason } => CompiledKind::Unsupported { kind, reason },
+    };
+
+    let compiled_submenu = if action.submenu.is_empty() {
+        Vec::new()
+    } else {
+        compile_submenu_items(&action.submenu, base, &mut warnings)?
     };
 
     Ok((
@@ -240,14 +228,47 @@ fn compile_action_in(
             before: action.before,
             after: action.after,
             stay_visible: action.stay_visible,
+            capture_html: action.capture_html,
             restore_pasteboard: action.restore_pasteboard,
             from_option: action.from_option.clone(),
             icon_field: action.icon_field.clone(),
             title_field: action.title_field.clone(),
+            submenu: compiled_submenu,
             base: base.map(std::path::Path::to_path_buf),
         },
         warnings,
     ))
+}
+
+fn compile_submenu_items(
+    items: &[Action],
+    base: Option<&std::path::Path>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<CompiledAction>, CompileError> {
+    let mut compiled_items = Vec::with_capacity(items.len());
+    for child in items {
+        let (c, mut cw) = compile_action_in(child, base)?;
+        warnings.append(&mut cw);
+        if matches!(c.kind, CompiledKind::Separator) {
+            if !compiled_items.is_empty()
+                && !matches!(
+                    compiled_items.last().map(|a: &CompiledAction| &a.kind),
+                    Some(CompiledKind::Separator)
+                )
+            {
+                compiled_items.push(c);
+            }
+        } else {
+            compiled_items.push(c);
+        }
+    }
+    while matches!(
+        compiled_items.last().map(|a| &a.kind),
+        Some(CompiledKind::Separator)
+    ) {
+        compiled_items.pop();
+    }
+    Ok(compiled_items)
 }
 
 fn default_title(kind: &ActionKind) -> String {

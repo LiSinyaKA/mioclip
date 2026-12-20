@@ -48,6 +48,7 @@ pub enum IconName {
     WifiOff,
     RotateCcw,
     Folder,
+    FolderPlus,
     File,
     AlertCircle,
     Grip,
@@ -180,6 +181,7 @@ impl IconName {
             Self::WifiOff => "wifiOff",
             Self::RotateCcw => "rotateCcw",
             Self::Folder => "folder",
+            Self::FolderPlus => "folderPlus",
             Self::File => "file",
             Self::AlertCircle => "alertCircle",
             Self::Grip => "grip",
@@ -359,6 +361,7 @@ impl IconName {
             Self::Package => "扩展 包 插件",
             Self::Box => "盒子 容器",
             Self::Folder => "文件夹 目录",
+            Self::FolderPlus => "新建文件夹 文件夹 目录 folder plus",
             Self::File => "文件",
             Self::Archive => "归档 压缩包",
             Self::Clipboard => "剪贴板",
@@ -508,6 +511,7 @@ pub const ICON_CATEGORIES: &[IconCategory] = &[
             IconName::Package,
             IconName::Box,
             IconName::Folder,
+            IconName::FolderPlus,
             IconName::File,
             IconName::Archive,
             IconName::Clipboard,
@@ -612,6 +616,9 @@ fn icon_body(name: IconName) -> &'static str {
         IconName::RotateCcw => r##"<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>"##,
         IconName::Folder => {
             r##"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"##
+        }
+        IconName::FolderPlus => {
+            r##"<path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"##
         }
         IconName::File => {
             r##"<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>"##
@@ -951,6 +958,7 @@ pub fn lookup_exact_icon(lower: &str) -> Option<IconName> {
         "wifioff" | "wifi-off" => IconName::WifiOff,
         "rotateccw" | "rotate-ccw" => IconName::RotateCcw,
         "folder" => IconName::Folder,
+        "folderplus" | "folder-plus" => IconName::FolderPlus,
         "file" => IconName::File,
         "alertcircle" | "alert-circle" => IconName::AlertCircle,
         "grip" => IconName::Grip,

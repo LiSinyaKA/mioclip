@@ -30,8 +30,8 @@ use crate::{
         action_bar::{
             ActionBarState, BAR_HEIGHT, BAR_PAD_BOTTOM, BAR_PAD_TOP, BAR_PAD_X, BarPlace,
             CONFIRM_PILL_MIN_WIDTH, ExitRequest, ExitVariant, ResultBubbleState,
-            SelectionBarController, bar_width, confirm_label_for, result_bubble_size,
-            selection_bar_overlay,
+            SelectionBarController, compute_overlay_layout, confirm_label_for, find_menu_action,
+            result_bubble_size, selection_bar_overlay,
         },
         extensions::{ExtensionListParams, extensions_page},
         installer::InstallerController,
@@ -85,6 +85,16 @@ pub(crate) enum ToolbarEvent {
     Hide,
     Show(ActionBarState),
     Result(ResultBubbleState),
+    InstallSnippet(String),
+}
+
+fn localize_menu_entries(entries: &mut [crate::backend::MenuEntry]) {
+    for entry in entries {
+        entry.title = t(&entry.title).to_owned();
+        if !entry.children.is_empty() {
+            localize_menu_entries(&mut entry.children);
+        }
+    }
 }
 
 pub(crate) fn parse_toolbar_event(raw: &str) -> ToolbarEvent {
@@ -94,6 +104,14 @@ pub(crate) fn parse_toolbar_event(raw: &str) -> ToolbarEvent {
     }
     if trimmed == "hide" || trimmed == "null" || trimmed == "\"hide\"" {
         return ToolbarEvent::Hide;
+    }
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
+        && val.get("kind").and_then(|v| v.as_str()) == Some("installSnippet")
+    {
+        if let Some(snip) = val.get("snippet").and_then(|v| v.as_str()) {
+            return ToolbarEvent::InstallSnippet(snip.to_owned());
+        }
+        return ToolbarEvent::Empty;
     }
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
         && val.get("kind").and_then(|v| v.as_str()) == Some("result")
@@ -107,6 +125,9 @@ pub(crate) fn parse_toolbar_event(raw: &str) -> ToolbarEvent {
                 text: res.text,
                 ok: res.ok,
                 pastable: res.pastable,
+                large: res.large,
+                preview: res.preview,
+                work_area: res.work_area,
             });
         }
         return ToolbarEvent::Empty;
@@ -120,6 +141,8 @@ pub(crate) fn parse_toolbar_event(raw: &str) -> ToolbarEvent {
         rev: payload.rev,
         place: BarPlace::parse(payload.place.as_deref()),
         labels: payload.labels,
+        work_area: payload.work_area,
+        dynamic_dropdown: payload.dynamic_dropdown,
     })
 }
 
@@ -127,6 +150,18 @@ pub(crate) fn result_bubble_frame(state: &ResultBubbleState) -> (f32, f32, f32, 
     let (card_w, card_h) = result_bubble_size(state);
     let total_w = (card_w + BAR_PAD_X * 2.0).max(CONFIRM_PILL_MIN_WIDTH + BAR_PAD_X * 2.0);
     let total_h = card_h + BAR_PAD_TOP + BAR_PAD_BOTTOM;
+    if state.large {
+        if let Some([wl, wt, wr, wb]) = state.work_area {
+            let cx = (wl + wr) / 2.0;
+            let cy = (wt + wb) / 2.0;
+            return (
+                (cx - total_w / 2.0).round(),
+                (cy - total_h / 2.0).round(),
+                total_w,
+                total_h,
+            );
+        }
+    }
     let win_x = (state.x - (total_w as f64 / 2.0)).round() as f32;
     let anchor_y = if state.place == BarPlace::Above {
         state.y - (card_h - BAR_HEIGHT) as f64
@@ -137,9 +172,10 @@ pub(crate) fn result_bubble_frame(state: &ResultBubbleState) -> (f32, f32, f32, 
     (win_x, win_y, total_w, total_h)
 }
 
+#[cfg(test)]
 pub(crate) fn selection_bar_frame(state: &ActionBarState) -> (f32, f32, f32, f32) {
-    let total_w =
-        (bar_width(&state.labels) + BAR_PAD_X * 2.0).max(CONFIRM_PILL_MIN_WIDTH + BAR_PAD_X * 2.0);
+    let total_w = (crate::ui::action_bar::bar_width(&state.labels) + BAR_PAD_X * 2.0)
+        .max(CONFIRM_PILL_MIN_WIDTH + BAR_PAD_X * 2.0);
     let total_h = BAR_HEIGHT + BAR_PAD_TOP + BAR_PAD_BOTTOM;
     let win_x = (state.x - (total_w as f64 / 2.0)).round() as f32;
     let win_y = (state.y - BAR_PAD_TOP as f64).round() as f32;
@@ -178,11 +214,35 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
     let bar_open = signal(false);
     let bar_state = signal(ActionBarState::default());
     let result_state = signal(None::<ResultBubbleState>);
+    let open_path = signal(Vec::<usize>::new());
     let bar_ctrl = SelectionBarController::new();
     let bar_win: Stored<Option<WindowRef>> = stored(None);
     let pending_action_exit_rev: Stored<Option<u32>> = stored(None);
     let guard_gen: Stored<u64> = stored(0);
     let hwnd_sync_gen: Stored<u64> = stored(0);
+
+    // Keep the overlay window resized smoothly when hover dropdowns open/cascade/close.
+    effect(move || {
+        let is_open = bar_open.get();
+        let st = bar_state.get();
+        let res = result_state.get();
+        let path = open_path.get();
+        if !is_open || res.is_some() {
+            return;
+        }
+        let layout = compute_overlay_layout(&st, &path);
+        let _ = bar_win.try_with(|slot| {
+            if let Some(wr) = slot {
+                wr.set_bounds(WindowFrame {
+                    x: Some(px(layout.win_x)),
+                    y: Some(px(layout.win_y)),
+                    width: Some(px(layout.win_w)),
+                    height: Some(px(layout.win_h)),
+                    animated: Some(false),
+                });
+            }
+        });
+    });
 
     let hud = StartupHudState::new();
     let owner = Owner::current();
@@ -643,11 +703,21 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
             let stop_guard = stop_active_bar_guard.clone();
             let ref_act = refresh_snapshot.clone();
             let weak_for_tasks = Rc::clone(&weak_slot);
+            let show_main_ev = Rc::clone(&show_main);
+            let installer_ev = installer.clone();
 
             Rc::new(move |raw: String| {
-                let (win_x, win_y, total_w, total_h, next_place, err_rev) =
+                let (win_x, win_y, total_w, total_h, next_place, err_rev, replay_enter) =
                     match parse_toolbar_event(&raw) {
                         ToolbarEvent::Empty => return,
+                        ToolbarEvent::InstallSnippet(snippet) => {
+                            let _ = open_path.try_set(Vec::new());
+                            dismiss_fn();
+                            tab.set(1);
+                            show_main_ev();
+                            installer_ev.prepare_snippet(snippet);
+                            return;
+                        }
                         ToolbarEvent::Hide => {
                             if untracked(|| bar_open.try_get()).unwrap_or(false) {
                                 let cur_rev = bar_state.get_untracked().rev;
@@ -658,25 +728,46 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                     return;
                                 }
                             }
+                            let _ = open_path.try_set(Vec::new());
                             dismiss_fn();
                             return;
                         }
                         ToolbarEvent::Show(mut next_st) => {
                             for label in &mut next_st.labels {
                                 label.title = t(&label.title).to_owned();
+                                localize_menu_entries(&mut label.submenu);
                             }
+                            if let Some(dd) = &mut next_st.dynamic_dropdown {
+                                localize_menu_entries(&mut dd.items);
+                            }
+                            let next_path = next_st
+                                .dynamic_dropdown
+                                .as_ref()
+                                .map(|dd| vec![dd.parent_index])
+                                .unwrap_or_default();
+                            let is_dyn_update = next_st.dynamic_dropdown.is_some();
                             let _ = pending_action_exit_rev.try_with(|r| *r = None);
-                            let (wx, wy, tw, th) = selection_bar_frame(&next_st);
+                            let layout = compute_overlay_layout(&next_st, &next_path);
                             let pl = next_st.place;
 
                             ctrl_bar.cancel_exit();
                             let _ = result_state.try_set(None);
                             bar_state.set(next_st);
+                            let _ = open_path.try_set(next_path);
                             bar_open.set(true);
-                            (wx, wy, tw, th, pl, None)
+                            (
+                                layout.win_x,
+                                layout.win_y,
+                                layout.win_w,
+                                layout.win_h,
+                                pl,
+                                None,
+                                !is_dyn_update,
+                            )
                         }
                         ToolbarEvent::Result(res) => {
                             let _ = pending_action_exit_rev.try_with(|r| *r = None);
+                            let _ = open_path.try_set(Vec::new());
                             let (wx, wy, tw, th) = result_bubble_frame(&res);
                             let pl = res.place;
                             let res_rev = res.rev;
@@ -689,7 +780,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                             });
                             let _ = result_state.try_set(Some(res));
                             bar_open.set(true);
-                            (wx, wy, tw, th, pl, is_err.then_some(res_rev))
+                            (wx, wy, tw, th, pl, is_err.then_some(res_rev), true)
                         }
                     };
 
@@ -702,7 +793,9 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                         height: Some(px(total_h)),
                         animated: Some(false),
                     });
-                    ctrl_bar.play_enter(next_place);
+                    if replay_enter {
+                        ctrl_bar.play_enter(next_place);
+                    }
                 } else {
                     let mut bar_attrs = WindowAttributes::for_kind(WindowKind::Overlay);
                     bar_attrs.transparent = Some(true);
@@ -759,16 +852,27 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                     selection_bar_overlay(
                                         bar_state,
                                         result_state,
+                                        open_path,
                                         ctrl_content.clone(),
                                         move || snapshot.get().click_feedback,
-                                        move |idx| {
+                                        move |action_id: u32| {
                                             let cur = bar_state.get_untracked();
-                                            let is_deferred_wait = cur
-                                                .labels
-                                                .get(idx)
-                                                .is_some_and(|a| a.deferred_wait);
+                                            let found = find_menu_action(&cur, action_id);
+                                            let is_deferred_wait =
+                                                found.as_ref().is_some_and(|(_, _, dw)| *dw);
+                                            let fake_offer = found.as_ref().map(|(t, ic, dw)| {
+                                                crate::backend::ActionOffer {
+                                                    title: t.clone(),
+                                                    icon: ic.clone(),
+                                                    separator: false,
+                                                    deferred_wait: *dw,
+                                                    has_submenu: false,
+                                                    primary_action: false,
+                                                    submenu: Vec::new(),
+                                                }
+                                            });
                                             if !is_deferred_wait {
-                                                let outcome = b_click_in.run(cur.rev, idx as u32);
+                                                let outcome = b_click_in.run(cur.rev, action_id);
                                                 if untracked(|| main_open.try_get())
                                                     .unwrap_or(false)
                                                 {
@@ -785,7 +889,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                                             .try_with(|r| *r = Some(cur.rev));
                                                         stop_in();
                                                         let confirm_txt =
-                                                            confirm_label_for(cur.labels.get(idx));
+                                                            confirm_label_for(fake_offer.as_ref());
                                                         let close_done = close_in.clone();
                                                         ctrl_done_in.play_exit(ExitRequest {
                                                             delay_ms: None,
@@ -807,7 +911,17 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                                 return;
                                             }
 
-                                            ctrl_done_in.begin_pending(idx);
+                                            let spin_idx = if (action_id as usize) < cur.labels.len()
+                                            {
+                                                action_id as usize
+                                            } else {
+                                                open_path
+                                                    .get_untracked()
+                                                    .first()
+                                                    .copied()
+                                                    .unwrap_or(0)
+                                            };
+                                            ctrl_done_in.begin_pending(spin_idx);
                                             let _ = pending_action_exit_rev
                                                 .try_with(|r| *r = Some(cur.rev));
                                             stop_in();
@@ -819,7 +933,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                             owner_click.run(|| {
                                                 spawn(async move {
                                                     let outcome = b_async
-                                                        .run_async(cur.rev, idx as u32)
+                                                        .run_async(cur.rev, action_id)
                                                         .await;
                                                     if untracked(|| main_open.try_get())
                                                         .unwrap_or(false)
@@ -844,7 +958,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                                             == 1
                                                         {
                                                             let confirm_txt = confirm_label_for(
-                                                                cur.labels.get(idx),
+                                                                fake_offer.as_ref(),
                                                             );
                                                             let close_done = close_async.clone();
                                                             ctrl_async.play_exit(ExitRequest {
@@ -1396,5 +1510,27 @@ mod tests {
         assert_eq!(res.text, "wén běn");
         assert!(res.ok);
         assert_eq!(res.place, BarPlace::Above);
+    }
+
+    #[test]
+    fn parse_toolbar_event_handles_install_snippet_and_centers_large_type() {
+        let raw_snip =
+            r##"{"kind":"installSnippet","snippet":"# popclip\nname: X\nurl: https://a.com"}"##;
+        let ToolbarEvent::InstallSnippet(snip) = parse_toolbar_event(raw_snip) else {
+            panic!("expected InstallSnippet");
+        };
+        assert!(snip.contains("name: X"));
+
+        let raw_large = r#"{"kind":"result","x":100.0,"y":100.0,"place":"below","rev":11,"text":"408","ok":true,"pastable":false,"large":true,"preview":true,"workArea":[0.0,0.0,1920.0,1080.0]}"#;
+        let ToolbarEvent::Result(res) = parse_toolbar_event(raw_large) else {
+            panic!("expected Result");
+        };
+        assert!(res.large);
+        assert!(res.preview);
+        assert_eq!(res.work_area, Some([0.0, 0.0, 1920.0, 1080.0]));
+
+        let (wx, wy, tw, th) = result_bubble_frame(&res);
+        assert_eq!((wx + tw / 2.0).round(), 960.0);
+        assert_eq!((wy + th / 2.0).round(), 540.0);
     }
 }

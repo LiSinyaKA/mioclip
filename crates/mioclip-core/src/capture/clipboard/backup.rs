@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_RENDERFORMAT,
 };
 
-use super::session::{ClipboardSession, read_text_locked};
+use super::session::{ClipboardSession, read_html_locked, read_text_locked};
 use super::{
     LOST_RESTORES, MAX_LOST_RESTORES, OPEN_ATTEMPTS, RESTORE_INTERVAL_MS, RESTORE_ROUND_ATTEMPTS,
     RESTORE_ROUNDS, TAKE_RESULT_ATTEMPTS, holder_name, sleep_ms,
@@ -177,6 +177,11 @@ impl ClipboardBackup {
             "OLE clipboard read"
         );
         if via_ole.is_some() {
+            if let Some(_s) = ClipboardSession::open_with(1) {
+                super::set_last_captured_html(read_html_locked());
+            } else {
+                super::set_last_captured_html(None);
+            }
             self.restore(via_ole.as_deref());
             return via_ole;
         }
@@ -191,6 +196,7 @@ impl ClipboardBackup {
                 "acquired the clipboard to read the result"
             );
             let text = read_text_locked();
+            super::set_last_captured_html(read_html_locked());
             tracing::debug!(
                 chars = text.as_ref().map_or(0, |t| t.chars().count()),
                 "read back what the app copied"

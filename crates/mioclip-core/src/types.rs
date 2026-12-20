@@ -133,6 +133,8 @@ const TYPICAL_LINE_HEIGHT: i32 = 20;
 #[derive(Debug, Clone, Default)]
 pub struct Selection {
     pub text: String,
+    /// Optional rich HTML fragment captured alongside `text` (from Windows `CF_HTML`).
+    pub html: Option<String>,
     /// Whether `text` is still unread.
     ///
     /// There is a selection — the cursor was over text and the app is one we

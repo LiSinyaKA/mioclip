@@ -66,6 +66,7 @@ fn translate_en(key: &str) -> Option<&'static str> {
         "本地" => "Local",
         "选择要启用的扩展" => "Choose extensions",
         "搜索名称或扩展 ID" => "Search by name or ID",
+        "安装扩展" => "Install extension",
         "应用规则" => "Apps",
         "网址规则" => "Websites",
         "在匹配的网页中暂停划词。使用 *.example.com 包含子域名。" => {
@@ -102,6 +103,7 @@ fn translate_en(key: &str) -> Option<&'static str> {
         "取消更改" => "Cancel",
         "打开链接" => "Open link",
         "搜索" => "Search",
+        "剪切" => "Cut",
         "复制" => "Copy",
         "粘贴" => "Paste",
         "大写" => "Uppercase",
@@ -112,6 +114,7 @@ fn translate_en(key: &str) -> Option<&'static str> {
         "使用自选搜索引擎搜索所选文本" => {
             "Search selected text with your chosen engine"
         }
+        "剪切所选文本到剪贴板" => "Cut selected text",
         "复制所选文本到剪贴板" => "Copy selected text",
         "粘贴剪贴板文本" => "Paste clipboard text",
         "将选中文本转换为大写" => "Convert to uppercase",

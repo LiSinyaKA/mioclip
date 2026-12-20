@@ -416,3 +416,153 @@ fn path_option_is_stored_in_local_extension_options_only() {
     assert_eq!(desc["fields"][0]["value"], r"C:\Tools\app.exe");
     assert_eq!(desc["fields"][1]["value"], "Demo");
 }
+
+#[test]
+fn folder_lifecycle_create_rename_items_delete_and_persist() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings_path = dir.path().join("settings.json");
+
+    let mk_entry = |id: &str, name: &str| {
+        let built = mioclip_ext::Extension::from_value(&json!({
+            "name": name,
+            "identifier": id,
+            "actions": [{ "title": name, "command": "copy" }]
+        }))
+        .unwrap();
+        ExtensionEntry {
+            path: std::path::PathBuf::from(format!("{name}.mioclipext")),
+            identifier: Some(id.into()),
+            state: mioclip_ext::registry::ExtensionState::Enabled,
+            warnings: Vec::new(),
+            error: None,
+            name: built.extension.name.clone(),
+            action_count: built.extension.actions.len(),
+            extension: Some(built.extension),
+        }
+    };
+    let entries = vec![
+        mk_entry("ext.alpha", "Alpha"),
+        mk_entry("ext.beta", "Beta"),
+    ];
+    let mut prefs = Settings::default();
+    let fid = create_folder(&entries, &mut prefs, "新建文件夹", None).unwrap();
+    assert_eq!(prefs.extension_order[0], fid);
+
+    prefs.save(&settings_path).unwrap();
+    let raw = std::fs::read_to_string(&settings_path).unwrap();
+    assert!(raw.contains("\"extension folders\""));
+
+    let (reloaded, warnings) = Settings::load(&settings_path);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(reloaded.extension_folders.len(), 1);
+    assert_eq!(reloaded.extension_folders[0].id, fid);
+    assert_eq!(reloaded.extension_order[0], fid);
+
+    prefs = reloaded;
+    rename_folder(&mut prefs, &serde_json::to_string(&(fid.clone(), "常用工具")).unwrap()).unwrap();
+    assert_eq!(prefs.extension_folders[0].name, "常用工具");
+
+    set_folder_items(
+        &entries,
+        &mut prefs,
+        &serde_json::to_string(&(fid.clone(), vec!["ext.alpha", "ext.beta"])).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        prefs.extension_folders[0].items,
+        vec!["ext.alpha".to_owned(), "ext.beta".to_owned()]
+    );
+
+    delete_folder(&mut prefs, &fid).unwrap();
+    assert!(prefs.extension_folders.is_empty());
+    assert!(prefs.extension_order.contains(&"ext.alpha".to_owned()));
+    assert!(prefs.extension_order.contains(&"ext.beta".to_owned()));
+}
+
+#[test]
+fn nested_folders_tree_move_cycle_guard_and_promote_on_delete() {
+    let mk_entry = |id: &str, name: &str| {
+        let built = mioclip_ext::Extension::from_value(&json!({
+            "name": name,
+            "identifier": id,
+            "actions": [{ "title": name, "command": "copy" }]
+        }))
+        .unwrap();
+        ExtensionEntry {
+            path: std::path::PathBuf::from(format!("{name}.mioclipext")),
+            identifier: Some(id.into()),
+            state: mioclip_ext::registry::ExtensionState::Enabled,
+            warnings: Vec::new(),
+            error: None,
+            name: built.extension.name.clone(),
+            action_count: built.extension.actions.len(),
+            extension: Some(built.extension),
+        }
+    };
+    let mk_folder_entry = |id: &str, name: &str| ExtensionEntry {
+        path: std::path::PathBuf::new(),
+        identifier: Some(id.into()),
+        state: mioclip_ext::registry::ExtensionState::Enabled,
+        warnings: Vec::new(),
+        error: None,
+        name: name.into(),
+        action_count: 0,
+        extension: None,
+    };
+
+    let mut entries = vec![
+        mk_entry("ext.a", "Alpha"),
+        mk_entry("ext.b", "Beta"),
+    ];
+    let mut prefs = Settings::default();
+
+    let f1 = create_folder(&entries, &mut prefs, "Root", None).unwrap();
+    entries.push(mk_folder_entry(&f1, "Root"));
+    let f2 = create_folder(&entries, &mut prefs, "Mid", Some(&f1)).unwrap();
+    entries.push(mk_folder_entry(&f2, "Mid"));
+    let f3 = create_folder(&entries, &mut prefs, "Leaf", Some(&f2)).unwrap();
+    entries.push(mk_folder_entry(&f3, "Leaf"));
+    let f4 = create_folder(&entries, &mut prefs, "Deep", Some(&f3)).unwrap();
+    entries.push(mk_folder_entry(&f4, "Deep"));
+
+    // Depth 5 (index 4) must be rejected.
+    assert!(create_folder(&entries, &mut prefs, "TooDeep", Some(&f4)).is_err());
+
+    // Moving Root into its descendant Leaf must be rejected (cycle guard).
+    assert!(
+        tree_move(
+            &entries,
+            &mut prefs,
+            &json!({ "id": f1, "parentId": f3, "index": 0 }).to_string(),
+        )
+        .is_err()
+    );
+
+    // Move ext.a into Mid, then reorder inside Mid.
+    tree_move(
+        &entries,
+        &mut prefs,
+        &json!({ "id": "ext.a", "parentId": f2, "index": 1 }).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        prefs.extension_folders.iter().find(|f| f.id == f2).unwrap().items,
+        vec![f3.clone(), "ext.a".to_owned()]
+    );
+
+    // Delete Mid -> its children (Leaf, ext.a) are promoted directly into Root.
+    delete_folder(&mut prefs, &f2).unwrap();
+    assert_eq!(
+        prefs.extension_folders.iter().find(|f| f.id == f1).unwrap().items,
+        vec![f3.clone(), "ext.a".to_owned()]
+    );
+
+    // Move ext.a back to root at index 0.
+    tree_move(
+        &entries,
+        &mut prefs,
+        &json!({ "id": "ext.a", "parentId": null, "index": 0 }).to_string(),
+    )
+    .unwrap();
+    assert_eq!(prefs.extension_order[0], "ext.a");
+}

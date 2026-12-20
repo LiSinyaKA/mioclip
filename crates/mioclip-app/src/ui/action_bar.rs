@@ -7,7 +7,7 @@ use nsh_core::canvas::LineCap;
 use nsh_core::element::{AnimatedValue, Painter, Radians};
 use nsh_core::prelude::*;
 
-use crate::backend::ActionOffer;
+use crate::backend::{ActionOffer, DynamicDropdown, MenuEntry};
 use crate::i18n::{english, t_owned};
 use crate::ui::controls::button_tooltip;
 use crate::ui::icons::{IconName, icon, resolve_icon_name, svg_icon, valid_inline_svg};
@@ -18,6 +18,9 @@ pub const BAR_PAD_X: f32 = 16.0;
 pub const BAR_PAD_TOP: f32 = 12.0;
 pub const BAR_PAD_BOTTOM: f32 = 18.0;
 pub const CONFIRM_PILL_MIN_WIDTH: f32 = 136.0;
+
+pub const DROP_GAP: f32 = 4.0;
+const SCREEN_MARGIN: f32 = 8.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarPlace {
@@ -42,6 +45,8 @@ pub struct ActionBarState {
     pub rev: u32,
     pub place: BarPlace,
     pub labels: Vec<ActionOffer>,
+    pub work_area: Option<[f32; 4]>,
+    pub dynamic_dropdown: Option<DynamicDropdown>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +58,9 @@ pub struct ResultBubbleState {
     pub text: String,
     pub ok: bool,
     pub pastable: bool,
+    pub large: bool,
+    pub preview: bool,
+    pub work_area: Option<[f32; 4]>,
 }
 
 impl Default for ActionBarState {
@@ -63,6 +71,8 @@ impl Default for ActionBarState {
             rev: 0,
             place: BarPlace::Below,
             labels: Vec::new(),
+            work_area: None,
+            dynamic_dropdown: None,
         }
     }
 }
@@ -113,9 +123,7 @@ fn action_caption(action: &ActionOffer) -> String {
 }
 
 pub fn action_width(action: &ActionOffer) -> f32 {
-    if action.is_back {
-        24.0
-    } else if has_vector_icon(action) {
+    if has_vector_icon(action) {
         28.0
     } else {
         let cap = action_caption(action);
@@ -123,7 +131,7 @@ pub fn action_width(action: &ActionOffer) -> f32 {
             .chars()
             .map(|c| if (c as u32) > 127 { 13.5 } else { 7.8 })
             .sum();
-        (10.0 + text_w).round().min(132.0)
+        (10.0 + text_w).round().clamp(30.0, 132.0)
     }
 }
 
@@ -131,6 +139,301 @@ pub fn bar_width(items: &[ActionOffer]) -> f32 {
     items.iter().fold(6.0, |w, a| {
         w + action_width(a) + if a.separator { 5.0 } else { 0.0 }
     })
+}
+
+/// Returns `(offset_x, width)` of button `idx` inside the main pill.
+pub fn button_x_range(items: &[ActionOffer], idx: usize) -> (f32, f32) {
+    let mut x = 3.0_f32; // 1px border + 2px px
+    for (i, a) in items.iter().enumerate() {
+        if a.separator {
+            x += 5.0;
+        }
+        let w = action_width(a);
+        if i == idx {
+            return (x, w);
+        }
+        x += w;
+    }
+    (3.0, 28.0)
+}
+
+fn menu_entry_caption(entry: &MenuEntry) -> String {
+    if let Some(cap) = custom_text_caption(entry.icon.as_deref()) {
+        return cap;
+    }
+    match entry.icon.as_deref().map(str::trim) {
+        Some("upper") => "AB".into(),
+        Some("lower") => "ab".into(),
+        _ => entry.title.clone(),
+    }
+}
+
+fn entry_has_vector_icon(raw: Option<&str>) -> bool {
+    valid_inline_svg(raw).is_some()
+        || (!is_text_forced(raw) && resolve_icon_name(raw).is_some())
+}
+
+pub fn menu_entry_width(entry: &MenuEntry) -> f32 {
+    if entry_has_vector_icon(entry.icon.as_deref()) {
+        28.0
+    } else {
+        let cap = menu_entry_caption(entry);
+        let text_w: f32 = cap
+            .chars()
+            .map(|c| if (c as u32) > 127 { 13.5 } else { 7.8 })
+            .sum();
+        (10.0 + text_w).round().clamp(30.0, 132.0)
+    }
+}
+
+pub fn menu_bar_width(items: &[MenuEntry]) -> f32 {
+    items.iter().fold(6.0, |w, a| {
+        w + menu_entry_width(a) + if a.separator { 5.0 } else { 0.0 }
+    })
+}
+
+/// Returns `(offset_x, width)` of entry `idx` inside a horizontal dropdown pill.
+pub fn menu_entry_x_range(items: &[MenuEntry], idx: usize) -> (f32, f32) {
+    let mut x = 3.0_f32; // 1px border + 2px px
+    for (i, a) in items.iter().enumerate() {
+        if a.separator {
+            x += 5.0;
+        }
+        let w = menu_entry_width(a);
+        if i == idx {
+            return (x, w);
+        }
+        x += w;
+    }
+    (3.0, 28.0)
+}
+
+pub fn dropdown_size(items: &[MenuEntry]) -> (f32, f32) {
+    (menu_bar_width(items), BAR_HEIGHT)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DropdownPanelRect {
+    pub level: usize,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub opens_upward: bool,
+    pub bridge: (f32, f32, f32, f32),
+    pub items: Vec<MenuEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OverlayLayout {
+    pub win_x: f32,
+    pub win_y: f32,
+    pub win_w: f32,
+    pub win_h: f32,
+    pub pill_x: f32,
+    pub pill_y: f32,
+    pub pill_w: f32,
+    pub panels: Vec<DropdownPanelRect>,
+}
+
+fn level1_items(state: &ActionBarState, top_idx: usize) -> Vec<MenuEntry> {
+    if let Some(dd) = &state.dynamic_dropdown
+        && dd.parent_index == top_idx
+        && !dd.items.is_empty()
+    {
+        return dd.items.clone();
+    }
+    state
+        .labels
+        .get(top_idx)
+        .map(|a| a.submenu.clone())
+        .unwrap_or_default()
+}
+
+/// Computes exact screen coordinates for the stationary main pill and all open
+/// PopClip-style horizontal dropdown pill bars stacked downward (auto-flipping
+/// upward against `work_area`).
+pub fn compute_overlay_layout(state: &ActionBarState, open_path: &[usize]) -> OverlayLayout {
+    let pill_w = bar_width(&state.labels);
+    let pill_left = (state.x - f64::from(pill_w) / 2.0).round() as f32;
+    let pill_top = state.y.round() as f32;
+    let pill_right = pill_left + pill_w;
+    let pill_bottom = pill_top + BAR_HEIGHT;
+
+    let min_left = (state.x - f64::from(CONFIRM_PILL_MIN_WIDTH) / 2.0).round() as f32;
+    let min_right = min_left + CONFIRM_PILL_MIN_WIDTH;
+
+    let mut min_x = pill_left.min(min_left);
+    let mut max_x = pill_right.max(min_right);
+    let mut min_y = pill_top;
+    let mut max_y = pill_bottom;
+
+    let mut panels: Vec<DropdownPanelRect> = Vec::new();
+    if let Some(&top_idx) = open_path.first() {
+        let mut chain: Vec<(usize, Vec<MenuEntry>)> = Vec::new();
+        let lvl0 = level1_items(state, top_idx);
+        if !lvl0.is_empty() {
+            chain.push((top_idx, lvl0));
+            for &child_idx in open_path.iter().skip(1).take(3) {
+                let Some(parent_entry) = chain.last().and_then(|(_, items)| items.get(child_idx))
+                else {
+                    break;
+                };
+                if parent_entry.children.is_empty() {
+                    break;
+                }
+                chain.push((child_idx, parent_entry.children.clone()));
+            }
+        }
+
+        if !chain.is_empty() {
+            // Choose a single coherent vertical direction for the entire cascade so a deeper
+            // level never flips back over its parent bar or the main toolbar.
+            let total_stack_h = chain.len() as f32 * (DROP_GAP + BAR_HEIGHT);
+            let stack_upward = match state.work_area {
+                Some([_wl, wt, _wr, wb]) => {
+                    let space_below = (wb - SCREEN_MARGIN) - pill_bottom;
+                    let space_above = pill_top - (wt + SCREEN_MARGIN);
+                    if space_below >= total_stack_h {
+                        false
+                    } else if space_above >= total_stack_h {
+                        true
+                    } else {
+                        space_above > space_below
+                    }
+                }
+                None => state.place == BarPlace::Above,
+            };
+
+            let (first_idx, first_items) = chain[0].clone();
+            let (drop_w, drop_h) = dropdown_size(&first_items);
+            let (btn_off_x, btn_w) = button_x_range(&state.labels, first_idx);
+            // Left-align dropdown with the triggering button (offset 3px for 1px border + 2px padding);
+            // only shift left when the right edge of the work area lacks space.
+            let mut drop_x = (pill_left + btn_off_x - 3.0).round();
+            if let Some([wl, _wt, wr, _wb]) = state.work_area {
+                drop_x = drop_x.clamp(wl + SCREEN_MARGIN, (wr - SCREEN_MARGIN - drop_w).max(wl));
+            }
+            let mut drop_y = if stack_upward {
+                (pill_top - DROP_GAP - drop_h).round()
+            } else {
+                (pill_bottom + DROP_GAP).round()
+            };
+            if let Some([_wl, wt, _wr, wb]) = state.work_area {
+                drop_y = drop_y.clamp(wt + SCREEN_MARGIN, (wb - SCREEN_MARGIN - drop_h).max(wt));
+            }
+            let bx = drop_x.max(pill_left);
+            let bw = ((drop_x + drop_w).min(pill_right) - bx).max(btn_w);
+            let bridge = if stack_upward {
+                (bx, drop_y + drop_h - 1.0, bw, DROP_GAP + 2.0)
+            } else {
+                (bx, pill_bottom - 1.0, bw, DROP_GAP + 2.0)
+            };
+            min_x = min_x.min(drop_x);
+            max_x = max_x.max(drop_x + drop_w);
+            min_y = min_y.min(drop_y);
+            max_y = max_y.max(drop_y + drop_h);
+            panels.push(DropdownPanelRect {
+                level: 0,
+                x: drop_x,
+                y: drop_y,
+                w: drop_w,
+                h: drop_h,
+                opens_upward: stack_upward,
+                bridge,
+                items: first_items,
+            });
+
+            // Deeper cascades (levels 1..=3): horizontal pill bars continuing monotonically.
+            for (child_idx, child_items) in chain.into_iter().skip(1) {
+                let Some(parent) = panels.last() else {
+                    break;
+                };
+                let (cw, ch) = dropdown_size(&child_items);
+                let (c_off_x, c_btn_w) = menu_entry_x_range(&parent.items, child_idx);
+                // Left-align nested dropdown with its parent folder button (shift left only near right edge).
+                let mut cx = (parent.x + c_off_x - 3.0).round();
+                if let Some([wl, _wt, wr, _wb]) = state.work_area {
+                    cx = cx.clamp(wl + SCREEN_MARGIN, (wr - SCREEN_MARGIN - cw).max(wl));
+                }
+                let mut cy = if stack_upward {
+                    (parent.y - DROP_GAP - ch).round()
+                } else {
+                    (parent.y + parent.h + DROP_GAP).round()
+                };
+                if let Some([_wl, wt, _wr, wb]) = state.work_area {
+                    cy = cy.clamp(wt + SCREEN_MARGIN, (wb - SCREEN_MARGIN - ch).max(wt));
+                }
+                let p_right = parent.x + parent.w;
+                let cbx = cx.max(parent.x);
+                let cbw = ((cx + cw).min(p_right) - cbx).max(c_btn_w);
+                let bridge = if stack_upward {
+                    (cbx, cy + ch - 1.0, cbw, DROP_GAP + 2.0)
+                } else {
+                    (cbx, parent.y + parent.h - 1.0, cbw, DROP_GAP + 2.0)
+                };
+                min_x = min_x.min(cx);
+                max_x = max_x.max(cx + cw);
+                min_y = min_y.min(cy);
+                max_y = max_y.max(cy + ch);
+                panels.push(DropdownPanelRect {
+                    level: panels.len(),
+                    x: cx,
+                    y: cy,
+                    w: cw,
+                    h: ch,
+                    opens_upward: stack_upward,
+                    bridge,
+                    items: child_items,
+                });
+            }
+        }
+    }
+
+    let win_x = (min_x - BAR_PAD_X).round();
+    let win_y = (min_y - BAR_PAD_TOP).round();
+    let win_w = (max_x - min_x + BAR_PAD_X * 2.0).ceil();
+    let win_h = (max_y - min_y + BAR_PAD_TOP + BAR_PAD_BOTTOM).ceil();
+    OverlayLayout {
+        win_x,
+        win_y,
+        win_w,
+        win_h,
+        pill_x: pill_left - win_x,
+        pill_y: pill_top - win_y,
+        pill_w,
+        panels,
+    }
+}
+
+fn find_in_entries(entries: &[MenuEntry], id: u32) -> Option<(String, Option<String>, bool)> {
+    for e in entries {
+        if e.id == id {
+            return Some((e.title.clone(), e.icon.clone(), e.deferred_wait));
+        }
+        if let Some(found) = find_in_entries(&e.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Resolves `(title, icon, deferred_wait)` for any top-level button or nested/dynamic menu entry.
+pub fn find_menu_action(state: &ActionBarState, id: u32) -> Option<(String, Option<String>, bool)> {
+    if let Some(top) = state.labels.get(id as usize) {
+        return Some((top.title.clone(), top.icon.clone(), top.deferred_wait));
+    }
+    if let Some(dd) = &state.dynamic_dropdown
+        && let Some(found) = find_in_entries(&dd.items, id)
+    {
+        return Some(found);
+    }
+    for top in &state.labels {
+        if let Some(found) = find_in_entries(&top.submenu, id) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 pub fn confirm_label_for(action: Option<&ActionOffer>) -> String {
@@ -218,29 +521,68 @@ pub fn confirmation_pill(label: impl IntoReactive<SharedString>, anim: Option<&M
 
 const RESULT_MAX_DISPLAY_CHARS: usize = 240;
 const RESULT_MAX_DISPLAY_LINES: usize = 6;
+const PREVIEW_MAX_DISPLAY_CHARS: usize = 2400;
+const PREVIEW_MAX_DISPLAY_LINES: usize = 18;
 
-fn result_display_text(raw: &str) -> String {
+fn truncate_result_text(raw: &str, max_chars: usize, max_lines: usize) -> String {
     let lines: Vec<&str> = raw.lines().collect();
-    let line_truncated = lines.len() > RESULT_MAX_DISPLAY_LINES;
+    let line_truncated = lines.len() > max_lines;
     let joined = if line_truncated {
-        lines[..RESULT_MAX_DISPLAY_LINES].join("\n")
+        lines[..max_lines].join("\n")
     } else {
         raw.to_owned()
     };
-    if joined.chars().count() <= RESULT_MAX_DISPLAY_CHARS {
+    if joined.chars().count() <= max_chars {
         return if line_truncated {
             format!("{joined}…")
         } else {
             joined
         };
     }
-    let mut out: String = joined.chars().take(RESULT_MAX_DISPLAY_CHARS).collect();
+    let mut out: String = joined.chars().take(max_chars).collect();
     out.push('…');
     out
 }
 
+fn result_display_text(raw: &str) -> String {
+    truncate_result_text(raw, RESULT_MAX_DISPLAY_CHARS, RESULT_MAX_DISPLAY_LINES)
+}
+
 pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
-    let display = result_display_text(&state.text);
+    if state.large {
+        let display = truncate_result_text(&state.text, 400, 6);
+        let mut max_line_px = 0.0_f32;
+        let mut explicit_lines = 0usize;
+        for line in display.lines() {
+            explicit_lines += 1;
+            let lp: f32 = line
+                .chars()
+                .map(|c| if (c as u32) > 127 { 36.0 } else { 21.0 })
+                .sum();
+            max_line_px = max_line_px.max(lp);
+        }
+        explicit_lines = explicit_lines.max(1);
+        let card_w = (max_line_px + 96.0).ceil().clamp(260.0, 720.0);
+        let content_w = (card_w - 96.0).max(120.0);
+        let mut wrapped = 0usize;
+        for line in display.lines() {
+            let lp: f32 = line
+                .chars()
+                .map(|c| if (c as u32) > 127 { 36.0 } else { 21.0 })
+                .sum();
+            wrapped += ((lp / content_w).ceil() as usize).max(1);
+        }
+        let total = wrapped.max(explicit_lines).clamp(1, 6);
+        let card_h = (total as f32 * 48.0 + 44.0).max(88.0);
+        return (card_w, card_h);
+    }
+
+    let (max_chars, max_lines, max_w) = if state.preview {
+        (PREVIEW_MAX_DISPLAY_CHARS, PREVIEW_MAX_DISPLAY_LINES, 460.0)
+    } else {
+        (RESULT_MAX_DISPLAY_CHARS, RESULT_MAX_DISPLAY_LINES, 380.0)
+    };
+    let display = truncate_result_text(&state.text, max_chars, max_lines);
     let mut max_line_px = 0.0_f32;
     let mut explicit_lines = 0usize;
     for line in display.lines() {
@@ -253,7 +595,7 @@ pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
     }
     explicit_lines = explicit_lines.max(1);
     let extra_w = if state.ok { 84.0 } else { 66.0 };
-    let card_w = (max_line_px + extra_w).ceil().clamp(176.0, 380.0);
+    let card_w = (max_line_px + extra_w).ceil().clamp(176.0, max_w);
     let content_w = (card_w - extra_w).max(80.0);
     let mut wrapped_lines = 0usize;
     for line in display.lines() {
@@ -263,7 +605,7 @@ pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
             .sum();
         wrapped_lines += ((line_px / content_w).ceil() as usize).max(1);
     }
-    let total_lines = wrapped_lines.max(explicit_lines).clamp(1, 6);
+    let total_lines = wrapped_lines.max(explicit_lines).clamp(1, max_lines);
     let card_h = if total_lines == 1 {
         BAR_HEIGHT
     } else {
@@ -315,59 +657,128 @@ pub fn result_bubble(
     let en = english();
     let copy_tip: SharedString = if en { "Copy" } else { "复制" }.into();
     let close_tip: SharedString = if en { "Close" } else { "关闭" }.into();
-    let display_text = result_display_text(&state.text);
+    let is_large = state.large;
+    let display_text = if is_large {
+        truncate_result_text(&state.text, 400, 6)
+    } else if state.preview {
+        truncate_result_text(&state.text, PREVIEW_MAX_DISPLAY_CHARS, PREVIEW_MAX_DISPLAY_LINES)
+    } else {
+        result_display_text(&state.text)
+    };
     let text_to_copy = state.text;
 
-    let mut v = view()
-        .test_id("result-bubble")
-        .w(px(card_w))
-        .min_h(px(card_h))
-        .px(px(12.0))
-        .py(px(7.0))
-        .rounded(px(11.0))
-        .bg(AdaptiveColor::new(
-            rgb(0xFFFFFF).opacity(0.96),
-            rgb(0x242426).opacity(0.95),
-        ))
-        .border_1()
-        .border_color(AdaptiveColor::new(
-            rgb(0x000000).opacity(0.08),
-            rgb(0xFFFFFF).opacity(0.13),
-        ))
-        .shadow_xl()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .child((!state.ok).then(|| {
-            icon(IconName::AlertCircle, 15.0, 2.0, move || {
-                theme().destructive
-            })
-        }))
-        .child(
-            text(display_text)
-                .flex_1()
-                .min_w(px(0.0))
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .style_with(move |s| {
-                    if state.ok {
-                        s.text_color(text_primary)
-                    } else {
-                        s.text_color(move || theme().destructive)
-                    }
-                }),
-        )
-        .child(state.ok.then(|| {
-            bubble_icon_btn(IconName::Copy, copy_tip, "result-copy-btn", move || {
-                on_copy(text_to_copy.clone());
-            })
-        }))
-        .child(bubble_icon_btn(
-            IconName::X,
-            close_tip,
-            "result-close-btn",
-            on_close,
-        ));
+    let mut v = if is_large {
+        view()
+            .test_id("result-bubble")
+            .w(px(card_w))
+            .min_h(px(card_h))
+            .px(px(24.0))
+            .py(px(18.0))
+            .rounded(px(18.0))
+            .bg(rgb(0x161618).opacity(0.94))
+            .border_1()
+            .border_color(rgb(0xFFFFFF).opacity(0.16))
+            .shadow_2xl()
+            .flex_row()
+            .items_center()
+            .gap(px(12.0))
+            .child(
+                text(display_text)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(px(34.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(|| AdaptiveColor::from(rgb(0xFFFFFF))),
+            )
+            .child(
+                view()
+                    .gap(px(4.0))
+                    .items_center()
+                    .child(state.ok.then(|| {
+                        button()
+                            .test_id("result-copy-btn")
+                            .accessibility_label(copy_tip.clone())
+                            .tooltip(button_tooltip(copy_tip))
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(7.0))
+                            .hover(|s| s.bg(rgb(0xFFFFFF).opacity(0.14)))
+                            .on_press(move || on_copy(text_to_copy.clone()))
+                            .child(icon(IconName::Copy, 14.5, 2.0, || {
+                                AdaptiveColor::from(rgb(0xFFFFFF))
+                            }))
+                    }))
+                    .child(
+                        button()
+                            .test_id("result-close-btn")
+                            .accessibility_label(close_tip.clone())
+                            .tooltip(button_tooltip(close_tip))
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(7.0))
+                            .hover(|s| s.bg(rgb(0xFFFFFF).opacity(0.14)))
+                            .on_press(on_close)
+                            .child(icon(IconName::X, 14.5, 2.0, || {
+                                AdaptiveColor::from(rgb(0xFFFFFF))
+                            })),
+                    ),
+            )
+    } else {
+        view()
+            .test_id("result-bubble")
+            .w(px(card_w))
+            .min_h(px(card_h))
+            .px(px(12.0))
+            .py(px(7.0))
+            .rounded(px(11.0))
+            .bg(AdaptiveColor::new(
+                rgb(0xFFFFFF).opacity(0.96),
+                rgb(0x242426).opacity(0.95),
+            ))
+            .border_1()
+            .border_color(AdaptiveColor::new(
+                rgb(0x000000).opacity(0.08),
+                rgb(0xFFFFFF).opacity(0.13),
+            ))
+            .shadow_xl()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .child((!state.ok).then(|| {
+                icon(IconName::AlertCircle, 15.0, 2.0, move || {
+                    theme().destructive
+                })
+            }))
+            .child(
+                text(display_text)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .style_with(move |s| {
+                        if state.ok {
+                            s.text_color(text_primary)
+                        } else {
+                            s.text_color(move || theme().destructive)
+                        }
+                    }),
+            )
+            .child(state.ok.then(|| {
+                bubble_icon_btn(IconName::Copy, copy_tip, "result-copy-btn", move || {
+                    on_copy(text_to_copy.clone());
+                })
+            }))
+            .child(bubble_icon_btn(
+                IconName::X,
+                close_tip,
+                "result-close-btn",
+                on_close,
+            ))
+    };
 
     if let Some(m) = anim {
         v = v.bind_motion(m);
@@ -427,11 +838,16 @@ pub fn action_spinner() -> CanvasView {
 
 pub type PendingActionState = (Signal<Option<usize>>, Signal<Option<usize>>);
 
+#[allow(clippy::too_many_arguments)]
 pub fn action_button(
     index: usize,
     action: ActionOffer,
     pending_state: Option<PendingActionState>,
+    is_open: impl Fn() -> bool + 'static,
     show_confirm: impl Fn() -> bool + 'static,
+    on_hover_enter: Option<Rc<dyn Fn()>>,
+    on_hover_leave: Option<Rc<dyn Fn()>>,
+    on_context_menu: Option<Rc<dyn Fn()>>,
     on_press: impl Fn() + 'static,
 ) -> View {
     let press_motion = motion();
@@ -440,7 +856,7 @@ pub fn action_button(
     let confirm_token = stored(0_u64);
     let deferred_wait = action.deferred_wait;
     let has_submenu = action.has_submenu;
-    let is_back = action.is_back;
+    let primary_action = action.primary_action;
     let w = action_width(&action);
     let has_sep = action.separator;
     let inline_svg = valid_inline_svg(action.icon.as_deref());
@@ -502,6 +918,133 @@ pub fn action_button(
         .otherwise(normal_inner)
         .into_element();
 
+    let mut btn = button()
+        .accessibility_label(title.clone())
+        .selected(move || confirmed.get())
+        .w(px(w))
+        .h(px(32.0))
+        .items_center()
+        .justify_center()
+        .rounded(px(7.5))
+        .focus_visible(|s| s.border_1().border_color(move || theme().primary))
+        .hover(move |s| {
+            if confirmed.get() {
+                s.bg(move || theme().primary)
+            } else if is_any_pending() {
+                s
+            } else {
+                s.bg(AdaptiveColor::new(
+                    rgb(0x000000).opacity(0.07),
+                    rgb(0xFFFFFF).opacity(0.12),
+                ))
+            }
+        })
+        .active(move |s| {
+            if confirmed.get() {
+                s.bg(move || theme().primary)
+            } else if is_any_pending() {
+                s
+            } else {
+                s.bg(AdaptiveColor::new(
+                    rgb(0x000000).opacity(0.13),
+                    rgb(0xFFFFFF).opacity(0.18),
+                ))
+            }
+        })
+        .style_when(move || confirmed.get(), |s| s.bg(move || theme().primary))
+        .style_when(is_open, |s| {
+            s.bg(AdaptiveColor::new(
+                rgb(0x000000).opacity(0.09),
+                rgb(0xFFFFFF).opacity(0.15),
+            ))
+        })
+        .style_when(is_this_loading, |s| {
+            s.bg(move || theme().primary.opacity(0.12))
+        })
+        .style_when(is_other_loading, |s| s.opacity(0.45))
+        .on_press_down(move || {
+            if is_any_pending_untracked() {
+                return;
+            }
+            pressing.with(|p| *p = true);
+            if !reduce_motion() {
+                let spec = MotionSpec::new(KeyframeTiming::new(50.0).easing(Easing::EaseOut))
+                    .values(MotionChannel::ScaleX, [1.0, 0.88])
+                    .values(MotionChannel::ScaleY, [1.0, 0.88]);
+                let _ = press_motion.play(spec);
+            }
+        })
+        .on_press_up(move || {
+            let was = pressing.with(|p| std::mem::replace(p, false));
+            if !was || reduce_motion() {
+                return;
+            }
+            let spec = MotionSpec::new(KeyframeTiming::new(100.0).easing(Easing::EaseOut))
+                .values(MotionChannel::ScaleX, [0.88, 1.0])
+                .values(MotionChannel::ScaleY, [0.88, 1.0]);
+            let _ = press_motion.play(spec);
+        })
+        .on_press(move || {
+            pressing.with(|p| *p = false);
+            if is_any_pending_untracked() {
+                return;
+            }
+            if show_confirm() && !deferred_wait && (!has_submenu || primary_action) {
+                confirmed.set(true);
+                let tok = confirm_token.with(|t| {
+                    *t += 1;
+                    *t
+                });
+                spawn(async move {
+                    timer(Duration::from_millis(240)).await;
+                    if confirm_token.try_with(|t| *t == tok).unwrap_or(false) {
+                        let _ = confirmed.try_set(false);
+                    }
+                });
+                if !reduce_motion() {
+                    let spec = MotionSpec::new(KeyframeTiming::new(140.0).easing(Easing::EaseOut))
+                        .values(MotionChannel::ScaleX, [0.88, 1.05, 1.0])
+                        .values(MotionChannel::ScaleY, [0.88, 1.05, 1.0]);
+                    let _ = press_motion.play(spec);
+                }
+            }
+            on_press();
+        })
+        .child(
+            view()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .bind_motion(&press_motion)
+                .child(inner),
+        )
+        .child(has_submenu.then(|| {
+            view()
+                .absolute()
+                .right(px(3.0))
+                .bottom(px(3.0))
+                .w(px(3.5))
+                .h(px(3.5))
+                .rounded_full()
+                .bg(AdaptiveColor::new(
+                    rgb(0x000000).opacity(0.42),
+                    rgb(0xFFFFFF).opacity(0.48),
+                ))
+        }));
+
+    if !has_submenu || primary_action {
+        btn = btn.tooltip(button_tooltip(title));
+    }
+    if let Some(cb) = on_context_menu {
+        btn = btn.on_context_menu(move |_: &ContextMenuEvent| cb());
+    }
+    if let Some(cb) = on_hover_enter {
+        btn = btn.on_mouse_enter(move |_: &MouseEvent| cb());
+    }
+    if let Some(cb) = on_hover_leave {
+        btn = btn.on_mouse_leave(move |_: &MouseEvent| cb());
+    }
+
     view()
         .flex_row()
         .items_center()
@@ -515,118 +1058,7 @@ pub fn action_button(
                     rgb(0xFFFFFF).opacity(0.12),
                 ))
         }))
-        .child(
-            button()
-                .accessibility_label(title.clone())
-                .selected(move || confirmed.get())
-                .tooltip(button_tooltip(title))
-                .w(px(w))
-                .h(px(32.0))
-                .items_center()
-                .justify_center()
-                .rounded(px(7.5))
-                .focus_visible(|s| s.border_1().border_color(move || theme().primary))
-                .hover(move |s| {
-                    if confirmed.get() {
-                        s.bg(move || theme().primary)
-                    } else if is_any_pending() {
-                        s
-                    } else {
-                        s.bg(AdaptiveColor::new(
-                            rgb(0x000000).opacity(0.07),
-                            rgb(0xFFFFFF).opacity(0.12),
-                        ))
-                    }
-                })
-                .active(move |s| {
-                    if confirmed.get() {
-                        s.bg(move || theme().primary)
-                    } else if is_any_pending() {
-                        s
-                    } else {
-                        s.bg(AdaptiveColor::new(
-                            rgb(0x000000).opacity(0.13),
-                            rgb(0xFFFFFF).opacity(0.18),
-                        ))
-                    }
-                })
-                .style_when(move || confirmed.get(), |s| s.bg(move || theme().primary))
-                .style_when(is_this_loading, |s| {
-                    s.bg(move || theme().primary.opacity(0.12))
-                })
-                .style_when(is_other_loading, |s| s.opacity(0.45))
-                .on_press_down(move || {
-                    if is_any_pending_untracked() {
-                        return;
-                    }
-                    pressing.with(|p| *p = true);
-                    if !reduce_motion() {
-                        let spec =
-                            MotionSpec::new(KeyframeTiming::new(50.0).easing(Easing::EaseOut))
-                                .values(MotionChannel::ScaleX, [1.0, 0.88])
-                                .values(MotionChannel::ScaleY, [1.0, 0.88]);
-                        let _ = press_motion.play(spec);
-                    }
-                })
-                .on_press_up(move || {
-                    let was = pressing.with(|p| std::mem::replace(p, false));
-                    if !was || reduce_motion() {
-                        return;
-                    }
-                    let spec = MotionSpec::new(KeyframeTiming::new(100.0).easing(Easing::EaseOut))
-                        .values(MotionChannel::ScaleX, [0.88, 1.0])
-                        .values(MotionChannel::ScaleY, [0.88, 1.0]);
-                    let _ = press_motion.play(spec);
-                })
-                .on_press(move || {
-                    pressing.with(|p| *p = false);
-                    if is_any_pending_untracked() {
-                        return;
-                    }
-                    if show_confirm() && !deferred_wait && !has_submenu && !is_back {
-                        confirmed.set(true);
-                        let tok = confirm_token.with(|t| {
-                            *t += 1;
-                            *t
-                        });
-                        spawn(async move {
-                            timer(Duration::from_millis(240)).await;
-                            if confirm_token.try_with(|t| *t == tok).unwrap_or(false) {
-                                let _ = confirmed.try_set(false);
-                            }
-                        });
-                        if !reduce_motion() {
-                            let spec =
-                                MotionSpec::new(KeyframeTiming::new(140.0).easing(Easing::EaseOut))
-                                    .values(MotionChannel::ScaleX, [0.88, 1.05, 1.0])
-                                    .values(MotionChannel::ScaleY, [0.88, 1.05, 1.0]);
-                            let _ = press_motion.play(spec);
-                        }
-                    }
-                    on_press();
-                })
-                .child(
-                    view()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .bind_motion(&press_motion)
-                        .child(inner),
-                )
-                .child(has_submenu.then(|| {
-                    view()
-                        .absolute()
-                        .right(px(3.0))
-                        .bottom(px(3.0))
-                        .w(px(3.5))
-                        .h(px(3.5))
-                        .rounded_full()
-                        .bg(AdaptiveColor::new(
-                            rgb(0x000000).opacity(0.42),
-                            rgb(0xFFFFFF).opacity(0.48),
-                        ))
-                })),
-        )
+        .child(btn)
 }
 
 pub fn action_toolbar(
@@ -688,7 +1120,11 @@ pub fn action_toolbar(
                 index,
                 act.clone(),
                 pending_state,
+                || false,
                 move || cf() != 0,
+                None,
+                None,
+                None,
                 move || {
                     if preview && cf_click() == 1 {
                         let lbl: SharedString = confirm_label_for(acts_copy.get(index)).into();
@@ -766,6 +1202,336 @@ pub fn action_toolbar(
     } else {
         build_pill(false, outer_motion)
     }
+}
+
+/// Interactive Overview toolbar preview supporting cascading horizontal folders/submenus,
+/// right-click primary+submenu actions, and confirmation pill feedback.
+pub fn action_toolbar_preview(
+    actions: Vec<ActionOffer>,
+    click_feedback: impl Fn() -> u8 + 'static,
+    on_press: impl Fn(usize) + 'static,
+) -> View {
+    let click_feedback: Rc<dyn Fn() -> u8> = Rc::new(click_feedback);
+    let on_press: Rc<dyn Fn(usize)> = Rc::new(on_press);
+    let open_path = signal(Vec::<usize>::new());
+    let prev_open_path = stored(Vec::<usize>::new());
+    let hover_open_token = stored(0_u64);
+    let hover_close_token = stored(0_u64);
+    let preview_confirm = signal(None::<SharedString>);
+    let preview_token = stored(0_u64);
+    let preview_motion = motion();
+    let preview_owner = Owner::current();
+
+    let state = ActionBarState {
+        x: 0.0,
+        y: 0.0,
+        rev: 1,
+        place: BarPlace::Below,
+        labels: actions.clone(),
+        work_area: None,
+        dynamic_dropdown: None,
+    };
+
+    let cancel_close: Rc<dyn Fn()> = Rc::new(move || {
+        let _ = hover_close_token.try_with(|t| *t += 1);
+    });
+    let schedule_close: Rc<dyn Fn()> = Rc::new(move || {
+        let Some(tok) = hover_close_token.try_with(|t| {
+            *t += 1;
+            *t
+        }) else {
+            return;
+        };
+        preview_owner.run(|| {
+            spawn(async move {
+                timer(Duration::from_millis(220)).await;
+                if hover_close_token.try_with(|t| *t == tok).unwrap_or(false)
+                    && !untracked(|| open_path.try_get())
+                        .unwrap_or_default()
+                        .is_empty()
+                {
+                    let _ = open_path.try_set(Vec::new());
+                }
+            });
+        });
+    });
+
+    let trigger_confirm = {
+        let cf = click_feedback.clone();
+        let on_p = on_press.clone();
+        let acts_copy = actions.clone();
+        Rc::new(move |label_title: String, idx: usize| {
+            if cf() == 1 {
+                let lbl: SharedString = if !label_title.is_empty() {
+                    confirm_label_for(Some(&ActionOffer {
+                        title: label_title,
+                        icon: None,
+                        separator: false,
+                        deferred_wait: false,
+                        has_submenu: false,
+                        primary_action: false,
+                        submenu: Vec::new(),
+                    }))
+                    .into()
+                } else {
+                    confirm_label_for(acts_copy.get(idx)).into()
+                };
+                let _ = preview_confirm.try_set(Some(lbl));
+                if !reduce_motion() {
+                    preview_motion.value(MotionChannel::Opacity).set(0.75);
+                    preview_motion.value(MotionChannel::ScaleX).set(0.92);
+                    preview_motion.value(MotionChannel::ScaleY).set(0.92);
+                    let spec = MotionSpec::new(KeyframeTiming::new(140.0).easing(Easing::EaseOut))
+                        .track(
+                            MotionChannel::Opacity,
+                            [
+                                Keyframe::at(0.0, 0.75),
+                                Keyframe::at(0.65, 1.0),
+                                Keyframe::at(1.0, 1.0),
+                            ],
+                        )
+                        .track(
+                            MotionChannel::ScaleX,
+                            [
+                                Keyframe::at(0.0, 0.92),
+                                Keyframe::at(0.65, 1.03),
+                                Keyframe::at(1.0, 1.0),
+                            ],
+                        )
+                        .track(
+                            MotionChannel::ScaleY,
+                            [
+                                Keyframe::at(0.0, 0.92),
+                                Keyframe::at(0.65, 1.03),
+                                Keyframe::at(1.0, 1.0),
+                            ],
+                        );
+                    let _ = preview_motion.play(spec);
+                }
+                if let Some(tok) = preview_token.try_with(|t| {
+                    *t += 1;
+                    *t
+                }) {
+                    preview_owner.run(|| {
+                        spawn(async move {
+                            timer(Duration::from_millis(650)).await;
+                            if preview_token.try_with(|t| *t == tok).unwrap_or(false) {
+                                let _ = preview_confirm.try_set(None);
+                            }
+                        });
+                    });
+                }
+            }
+            on_p(idx);
+        })
+    };
+
+    let cc_pill = cancel_close.clone();
+    let sc_pill = schedule_close.clone();
+    let mut pill = view()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .h(px(BAR_HEIGHT))
+        .rounded(px(10.0))
+        .bg(AdaptiveColor::new(
+            rgb(0xFFFFFF).opacity(0.96),
+            rgb(0x242426).opacity(0.95),
+        ))
+        .border_1()
+        .border_color(AdaptiveColor::new(
+            rgb(0x000000).opacity(0.08),
+            rgb(0xFFFFFF).opacity(0.13),
+        ))
+        .px(px(2.0))
+        .py(px(2.0))
+        .shadow_xl()
+        .on_mouse_enter(move |_: &MouseEvent| cc_pill())
+        .on_mouse_leave(move |_: &MouseEvent| sc_pill());
+
+    for (index, act) in actions.iter().enumerate() {
+        let cf_b = click_feedback.clone();
+        let trig_b = trigger_confirm.clone();
+        let cc_b = cancel_close.clone();
+        let has_sub = act.has_submenu;
+        let is_primary_sub = act.primary_action && act.has_submenu;
+        let title_clone = act.title.clone();
+        let enter_cb: Rc<dyn Fn()> = Rc::new(move || {
+            cc_b();
+            if has_sub && !is_primary_sub {
+                let existing = untracked(|| open_path.try_get()).unwrap_or_default();
+                if !existing.is_empty() {
+                    let _ = hover_open_token.try_with(|t| *t += 1);
+                    if existing.first().copied() != Some(index) {
+                        let _ = open_path.try_set(vec![index]);
+                    }
+                    return;
+                }
+                if let Some(tok) = hover_open_token.try_with(|t| {
+                    *t += 1;
+                    *t
+                }) {
+                    preview_owner.run(|| {
+                        spawn(async move {
+                            timer(Duration::from_millis(60)).await;
+                            if hover_open_token.try_with(|t| *t == tok).unwrap_or(false) {
+                                let _ = open_path.try_set(vec![index]);
+                            }
+                        });
+                    });
+                }
+            } else {
+                let _ = hover_open_token.try_with(|t| *t += 1);
+                if !untracked(|| open_path.try_get())
+                    .unwrap_or_default()
+                    .is_empty()
+                {
+                    let _ = open_path.try_set(Vec::new());
+                }
+            }
+        });
+        let ctx_menu_cb: Option<Rc<dyn Fn()>> = has_sub.then(|| {
+            Rc::new(move || {
+                let _ = hover_open_token.try_with(|t| *t += 1);
+                let existing = untracked(|| open_path.try_get()).unwrap_or_default();
+                if existing != vec![index] {
+                    let _ = open_path.try_set(vec![index]);
+                }
+            }) as Rc<dyn Fn()>
+        });
+        let is_open = move || open_path.try_get().and_then(|p| p.first().copied()) == Some(index);
+        pill = pill.child(action_button(
+            index,
+            act.clone(),
+            None,
+            is_open,
+            move || cf_b() != 0,
+            Some(enter_cb),
+            None,
+            ctx_menu_cb,
+            move || {
+                if has_sub && !is_primary_sub {
+                    let _ = hover_open_token.try_with(|t| *t += 1);
+                    let cur = untracked(|| open_path.try_get()).unwrap_or_default();
+                    if cur.first().copied() == Some(index) {
+                        let _ = open_path.try_set(Vec::new());
+                    } else {
+                        let _ = open_path.try_set(vec![index]);
+                    }
+                } else {
+                    let _ = open_path.try_set(Vec::new());
+                    trig_b(title_clone.clone(), index);
+                }
+            },
+        ));
+    }
+
+    let state_for_pos = state.clone();
+    let state_for_drop = state.clone();
+    let state_for_size = state;
+    let on_menu_action: Rc<dyn Fn(u32)> = {
+        let trig = trigger_confirm;
+        let st = state_for_drop.clone();
+        Rc::new(move |action_id: u32| {
+            let lbl = find_menu_action(&st, action_id)
+                .map(|(t, _, _)| t)
+                .unwrap_or_default();
+            trig(lbl, 0);
+        })
+    };
+
+    let stage = view()
+        .relative()
+        .style_with(move |s| {
+            let p = open_path.get();
+            let lo = compute_overlay_layout(&state_for_size, &p);
+            let w = (lo.win_w - BAR_PAD_X * 2.0).max(BAR_HEIGHT);
+            let h = (lo.win_h - BAR_PAD_TOP - BAR_PAD_BOTTOM).max(BAR_HEIGHT);
+            s.w(px(w)).h(px(h))
+        })
+        .child(
+            view()
+                .absolute()
+                .style_with(move |s| {
+                    let p = open_path.get();
+                    let lo = compute_overlay_layout(&state_for_pos, &p);
+                    s.left(px(lo.pill_x - BAR_PAD_X))
+                        .top(px(lo.pill_y - BAR_PAD_TOP))
+                })
+                .child(pill),
+        )
+        .child(dynamic(move || {
+            let cur_path = open_path.get();
+            let prev_path = prev_open_path
+                .try_with(|p| {
+                    let old = p.clone();
+                    *p = cur_path.clone();
+                    old
+                })
+                .unwrap_or_default();
+            let unchanged_prefix = prev_path
+                .iter()
+                .zip(cur_path.iter())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let layout = compute_overlay_layout(&state_for_drop, &cur_path);
+            let mut layer = view()
+                .absolute()
+                .inset(px(0.0))
+                .pointer_events(PointerEvents::BoxNone);
+            for panel in layout.panels {
+                let (bx, by, bw, bh) = panel.bridge;
+                let cc_br = cancel_close.clone();
+                let sc_br = schedule_close.clone();
+                let px_rel = panel.x - layout.win_x - BAR_PAD_X;
+                let py_rel = panel.y - layout.win_y - BAR_PAD_TOP;
+                let should_animate = panel.level >= unchanged_prefix;
+                layer = layer
+                    .child(
+                        view()
+                            .absolute()
+                            .left(px(bx - layout.win_x - BAR_PAD_X))
+                            .top(px(by - layout.win_y - BAR_PAD_TOP))
+                            .w(px(bw))
+                            .h(px(bh))
+                            .bg(rgb(0x000000).opacity(0.001))
+                            .on_mouse_enter(move |_: &MouseEvent| cc_br())
+                            .on_mouse_leave(move |_: &MouseEvent| sc_br()),
+                    )
+                    .child(
+                        view()
+                            .absolute()
+                            .left(px(px_rel))
+                            .top(px(py_rel))
+                            .child(dropdown_menu_panel(
+                                panel,
+                                open_path,
+                                cancel_close.clone(),
+                                schedule_close.clone(),
+                                on_menu_action.clone(),
+                                should_animate,
+                            )),
+                    );
+            }
+            layer.into_element()
+        }));
+
+    view()
+        .min_h(px(BAR_HEIGHT))
+        .items_center()
+        .justify_center()
+        .child(
+            when(
+                move || preview_confirm.get().is_some(),
+                move || {
+                    confirmation_pill(
+                        move || preview_confirm.get().unwrap_or_default(),
+                        Some(&preview_motion),
+                    )
+                },
+            )
+            .otherwise(move || stage.clone()),
+        )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -855,17 +1621,218 @@ impl SelectionBarController {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn dropdown_menu_panel(
+    panel: DropdownPanelRect,
+    open_path: Signal<Vec<usize>>,
+    cancel_close: Rc<dyn Fn()>,
+    schedule_close: Rc<dyn Fn()>,
+    on_action: Rc<dyn Fn(u32)>,
+    animate: bool,
+) -> View {
+    let level = panel.level;
+    let panel_motion = motion();
+    if animate && !reduce_motion() {
+        let from_y = if panel.opens_upward { 4.0 } else { -4.0 };
+        panel_motion.value(MotionChannel::Opacity).set(0.0);
+        panel_motion.value(MotionChannel::TranslateY).set(from_y);
+        let spec = MotionSpec::new(KeyframeTiming::new(95.0).easing(Easing::EaseOut))
+            .values(MotionChannel::Opacity, [0.0, 1.0])
+            .values(MotionChannel::TranslateY, [from_y, 0.0]);
+        let _ = panel_motion.play(spec);
+    } else {
+        panel_motion.reset();
+    }
+
+    let cc_panel = cancel_close.clone();
+    let sc_panel = schedule_close.clone();
+    let mut pill = view()
+        .test_id(&format!("dropdown-panel-{level}"))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .h(px(BAR_HEIGHT))
+        .px(px(2.0))
+        .py(px(2.0))
+        .rounded(px(10.0))
+        .bg(AdaptiveColor::new(
+            rgb(0xFFFFFF).opacity(0.97),
+            rgb(0x242426).opacity(0.96),
+        ))
+        .border_1()
+        .border_color(AdaptiveColor::new(
+            rgb(0x000000).opacity(0.09),
+            rgb(0xFFFFFF).opacity(0.14),
+        ))
+        .shadow_xl()
+        .bind_motion(&panel_motion)
+        .on_mouse_enter(move |_: &MouseEvent| cc_panel())
+        .on_mouse_leave(move |_: &MouseEvent| sc_panel());
+
+    for (item_idx, entry) in panel.items.iter().enumerate() {
+        let has_children = !entry.children.is_empty();
+        let is_primary = entry.primary_action && has_children;
+        let entry_id = entry.id;
+        let w = menu_entry_width(entry);
+        let title: SharedString = t_owned(&entry.title);
+        let inline_svg = valid_inline_svg(entry.icon.as_deref());
+        let resolved_ic = if is_text_forced(entry.icon.as_deref()) {
+            None
+        } else {
+            resolve_icon_name(entry.icon.as_deref())
+        };
+        let cap = menu_entry_caption(entry);
+        let is_item_active = move || {
+            open_path
+                .try_get()
+                .and_then(|p| p.get(level + 1).copied())
+                == Some(item_idx)
+        };
+        let cc_item = cancel_close.clone();
+        let on_act_item = on_action.clone();
+        let inner: AnyElement = if let Some(svg_str) = inline_svg {
+            svg_icon(svg_str, 16.5, move || theme().popover_foreground).into_element()
+        } else if let Some(name) = resolved_ic {
+            icon(name, 16.5, 2.0, move || theme().popover_foreground).into_element()
+        } else {
+            text(cap)
+                .text_size(px(12.0))
+                .number_of_lines(1)
+                .text_color(move || theme().popover_foreground)
+                .into_element()
+        };
+
+        let mut item_btn = button()
+            .test_id(&format!("menu-item-{entry_id}"))
+            .accessibility_label(title.clone())
+            .w(px(w))
+            .h(px(32.0))
+            .items_center()
+            .justify_center()
+            .rounded(px(7.5))
+            .hover(|s| {
+                s.bg(AdaptiveColor::new(
+                    rgb(0x000000).opacity(0.07),
+                    rgb(0xFFFFFF).opacity(0.12),
+                ))
+            })
+            .active(|s| {
+                s.bg(AdaptiveColor::new(
+                    rgb(0x000000).opacity(0.13),
+                    rgb(0xFFFFFF).opacity(0.18),
+                ))
+            })
+            .style_when(is_item_active, |s| {
+                s.bg(AdaptiveColor::new(
+                    rgb(0x000000).opacity(0.09),
+                    rgb(0xFFFFFF).opacity(0.15),
+                ))
+            })
+            .on_mouse_enter(move |_: &MouseEvent| {
+                cc_item();
+                let prev = untracked(|| open_path.try_get()).unwrap_or_default();
+                let mut path = prev.clone();
+                if path.len() > level + 1 {
+                    path.truncate(level + 1);
+                }
+                if has_children && path.len() == level + 1 {
+                    path.push(item_idx);
+                }
+                if path != prev {
+                    let _ = open_path.try_set(path);
+                }
+            })
+            .on_press(move || {
+                if has_children && !is_primary {
+                    let prev = untracked(|| open_path.try_get()).unwrap_or_default();
+                    let mut path = prev.clone();
+                    if path.len() > level + 1 {
+                        path.truncate(level + 1);
+                    }
+                    if path.len() == level + 1 {
+                        path.push(item_idx);
+                    }
+                    if path != prev {
+                        let _ = open_path.try_set(path);
+                    }
+                } else {
+                    let _ = open_path.try_set(Vec::new());
+                    on_act_item(entry_id);
+                }
+            })
+            .on_context_menu(move |_: &ContextMenuEvent| {
+                if has_children {
+                    let prev = untracked(|| open_path.try_get()).unwrap_or_default();
+                    let mut path = prev.clone();
+                    if path.len() > level + 1 {
+                        path.truncate(level + 1);
+                    }
+                    if path.len() == level + 1 {
+                        path.push(item_idx);
+                    }
+                    if path != prev {
+                        let _ = open_path.try_set(path);
+                    }
+                }
+            })
+            .child(
+                view()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .child(inner),
+            )
+            .child(has_children.then(|| {
+                view()
+                    .absolute()
+                    .right(px(3.0))
+                    .bottom(px(3.0))
+                    .w(px(3.5))
+                    .h(px(3.5))
+                    .rounded_full()
+                    .bg(AdaptiveColor::new(
+                        rgb(0x000000).opacity(0.42),
+                        rgb(0xFFFFFF).opacity(0.48),
+                    ))
+            }));
+        if !has_children || is_primary {
+            item_btn = item_btn.tooltip(button_tooltip(title));
+        }
+
+        pill = pill.child(
+            view()
+                .flex_row()
+                .items_center()
+                .child(entry.separator.then(|| {
+                    view()
+                        .h(px(16.0))
+                        .w(px(1.0))
+                        .mx(px(2.0))
+                        .bg(AdaptiveColor::new(
+                            rgb(0x000000).opacity(0.09),
+                            rgb(0xFFFFFF).opacity(0.12),
+                        ))
+                }))
+                .child(item_btn),
+        );
+    }
+
+    pill
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn selection_bar_overlay(
     actions: Signal<ActionBarState>,
     result: Signal<Option<ResultBubbleState>>,
+    open_path: Signal<Vec<usize>>,
     controller: SelectionBarController,
     click_feedback: impl Fn() -> u8 + 'static,
-    on_action: impl Fn(usize) + 'static,
+    on_action: impl Fn(u32) + 'static,
     on_copy_result: impl Fn(String) + 'static,
     on_close_result: impl Fn() + 'static,
 ) -> View {
     let click_feedback: Rc<dyn Fn() -> u8> = Rc::new(click_feedback);
-    let on_action: Rc<dyn Fn(usize)> = Rc::new(on_action);
+    let on_action: Rc<dyn Fn(u32)> = Rc::new(on_action);
     let on_copy_result: Rc<dyn Fn(String)> = Rc::new(on_copy_result);
     let on_close_result: Rc<dyn Fn()> = Rc::new(on_close_result);
 
@@ -891,6 +1858,31 @@ pub fn selection_bar_overlay(
     let pending_idx = signal(None::<usize>);
     let loading_idx = signal(None::<usize>);
     let pending_token = stored(0_u64);
+    let hover_open_token = stored(0_u64);
+    let hover_close_token = stored(0_u64);
+    let prev_open_path = stored(Vec::<usize>::new());
+
+    let cancel_close: Rc<dyn Fn()> = Rc::new(move || {
+        let _ = hover_close_token.try_with(|t| *t += 1);
+    });
+    let schedule_close: Rc<dyn Fn()> = Rc::new(move || {
+        let Some(tok) = hover_close_token.try_with(|t| {
+            *t += 1;
+            *t
+        }) else {
+            return;
+        };
+        overlay_owner.run(|| {
+            spawn(async move {
+                timer(Duration::from_millis(220)).await;
+                if hover_close_token.try_with(|t| *t == tok).unwrap_or(false)
+                    && !untracked(|| open_path.try_get()).unwrap_or_default().is_empty()
+                {
+                    let _ = open_path.try_set(Vec::new());
+                }
+            });
+        });
+    });
 
     let clear_pending = move || {
         let _ = pending_token.try_with(|t| *t += 1);
@@ -921,6 +1913,8 @@ pub fn selection_bar_overlay(
 
     let play_enter = move |place: BarPlace| {
         clear_pending();
+        let _ = hover_open_token.try_with(|t| *t += 1);
+        let _ = hover_close_token.try_with(|t| *t += 1);
         let _ = confirm_label.try_set(None);
         let _ = exiting.try_with(|e| *e = false);
         let _ = exit_variant.try_with(|v| *v = None);
@@ -946,6 +1940,10 @@ pub fn selection_bar_overlay(
 
     let play_exit = move |req: ExitRequest| {
         clear_pending();
+        let _ = prev_open_path.try_with(|p| p.clear());
+        let _ = open_path.try_set(Vec::new());
+        let _ = hover_open_token.try_with(|t| *t += 1);
+        let _ = hover_close_token.try_with(|t| *t += 1);
         let Some(already) = exiting.try_with(|e| *e) else {
             (req.on_done)();
             return;
@@ -1107,20 +2105,22 @@ pub fn selection_bar_overlay(
     view()
         .flex_1()
         .pointer_events(PointerEvents::BoxNone)
-        .items_center()
-        .justify_start()
-        .pl(px(BAR_PAD_X))
-        .pr(px(BAR_PAD_X))
-        .pt(px(BAR_PAD_TOP))
-        .pb(px(BAR_PAD_BOTTOM))
         .child(
             when(
                 move || confirm_label.get().is_some(),
                 move || {
-                    confirmation_pill(
-                        move || confirm_label.get().unwrap_or_default(),
-                        Some(&bar_motion),
-                    )
+                    view()
+                        .flex_1()
+                        .items_center()
+                        .justify_start()
+                        .pl(px(BAR_PAD_X))
+                        .pr(px(BAR_PAD_X))
+                        .pt(px(BAR_PAD_TOP))
+                        .pb(px(BAR_PAD_BOTTOM))
+                        .child(confirmation_pill(
+                            move || confirm_label.get().unwrap_or_default(),
+                            Some(&bar_motion),
+                        ))
                 },
             )
             .otherwise(move || {
@@ -1128,33 +2128,228 @@ pub fn selection_bar_overlay(
                 let cb = on_action.clone();
                 let on_cp = on_copy_result.clone();
                 let on_cl = on_close_result.clone();
+                let cc_dyn = cancel_close.clone();
+                let sc_dyn = schedule_close.clone();
                 dynamic(move || {
                     if let Some(res) = result.get() {
                         let cp = on_cp.clone();
                         let cl = on_cl.clone();
-                        return result_bubble(
-                            res,
-                            move |txt| cp(txt),
-                            move || cl(),
-                            Some(&bar_motion),
-                        )
-                        .into_element();
+                        return view()
+                            .flex_1()
+                            .items_center()
+                            .justify_start()
+                            .pl(px(BAR_PAD_X))
+                            .pr(px(BAR_PAD_X))
+                            .pt(px(BAR_PAD_TOP))
+                            .pb(px(BAR_PAD_BOTTOM))
+                            .child(result_bubble(
+                                res,
+                                move |txt| cp(txt),
+                                move || cl(),
+                                Some(&bar_motion),
+                            ))
+                            .into_element();
                     }
                     let current = actions.get();
                     let _ = crate::i18n::language();
+                    let _ = prev_open_path.try_with(|p| p.clear());
                     let cf_inner = cf.clone();
                     let cb_inner = cb.clone();
+                    let cc = cc_dyn.clone();
+                    let sc = sc_dyn.clone();
+                    let cc_pill = cc_dyn.clone();
+                    let sc_pill = sc_dyn.clone();
+                    let owner_h = overlay_owner;
+                    let current_for_pos = current.clone();
+                    let current_for_drop = current.clone();
                     untracked(move || {
-                        action_toolbar(
-                            current.labels,
-                            false,
-                            move || cf_inner(),
-                            None,
-                            Some(bar_motion),
-                            Some((pending_idx, loading_idx)),
-                            move |idx| cb_inner(idx),
-                        )
-                        .into_element()
+                        let mut pill = view()
+                            .flex_row()
+                            .items_center()
+                            .justify_center()
+                            .h(px(BAR_HEIGHT))
+                            .rounded(px(10.0))
+                            .bg(AdaptiveColor::new(
+                                rgb(0xFFFFFF).opacity(0.96),
+                                rgb(0x242426).opacity(0.95),
+                            ))
+                            .border_1()
+                            .border_color(AdaptiveColor::new(
+                                rgb(0x000000).opacity(0.08),
+                                rgb(0xFFFFFF).opacity(0.13),
+                            ))
+                            .px(px(2.0))
+                            .py(px(2.0))
+                            .shadow_xl()
+                            .bind_motion(&bar_motion)
+                            .on_mouse_enter(move |_: &MouseEvent| cc_pill())
+                            .on_mouse_leave(move |_: &MouseEvent| sc_pill());
+
+                        for (index, act) in current.labels.iter().enumerate() {
+                            let cf_b = cf_inner.clone();
+                            let cb_b = cb_inner.clone();
+                            let cc_b = cc.clone();
+                            let has_sub = act.has_submenu
+                                || current
+                                    .dynamic_dropdown
+                                    .as_ref()
+                                    .is_some_and(|dd| dd.parent_index == index);
+                            let is_primary_sub = act.primary_action && act.has_submenu;
+                            let enter_cb: Rc<dyn Fn()> = Rc::new(move || {
+                                cc_b();
+                                if has_sub && !is_primary_sub {
+                                    let existing =
+                                        untracked(|| open_path.try_get()).unwrap_or_default();
+                                    if !existing.is_empty() {
+                                        let _ = hover_open_token.try_with(|t| *t += 1);
+                                        if existing.first().copied() != Some(index) {
+                                            let _ = open_path.try_set(vec![index]);
+                                        }
+                                        return;
+                                    }
+                                    if let Some(tok) = hover_open_token.try_with(|t| {
+                                        *t += 1;
+                                        *t
+                                    }) {
+                                        owner_h.run(|| {
+                                            spawn(async move {
+                                                timer(Duration::from_millis(60)).await;
+                                                if hover_open_token
+                                                    .try_with(|t| *t == tok)
+                                                    .unwrap_or(false)
+                                                {
+                                                    let _ = open_path.try_set(vec![index]);
+                                                }
+                                            });
+                                        });
+                                    }
+                                } else {
+                                    let _ = hover_open_token.try_with(|t| *t += 1);
+                                    if !untracked(|| open_path.try_get())
+                                        .unwrap_or_default()
+                                        .is_empty()
+                                    {
+                                        let _ = open_path.try_set(Vec::new());
+                                    }
+                                }
+                            });
+                            let ctx_menu_cb: Option<Rc<dyn Fn()>> = has_sub.then(|| {
+                                Rc::new(move || {
+                                    let _ = hover_open_token.try_with(|t| *t += 1);
+                                    let existing =
+                                        untracked(|| open_path.try_get()).unwrap_or_default();
+                                    if existing != vec![index] {
+                                        let _ = open_path.try_set(vec![index]);
+                                    }
+                                }) as Rc<dyn Fn()>
+                            });
+                            let is_open = move || {
+                                open_path.try_get().and_then(|p| p.first().copied()) == Some(index)
+                            };
+                            pill = pill.child(action_button(
+                                index,
+                                act.clone(),
+                                Some((pending_idx, loading_idx)),
+                                is_open,
+                                move || cf_b() != 0,
+                                Some(enter_cb),
+                                None,
+                                ctx_menu_cb,
+                                move || {
+                                    if has_sub && !is_primary_sub {
+                                        let _ = hover_open_token.try_with(|t| *t += 1);
+                                        let cur =
+                                            untracked(|| open_path.try_get()).unwrap_or_default();
+                                        if cur.first().copied() == Some(index) {
+                                            let _ = open_path.try_set(Vec::new());
+                                        } else {
+                                            let _ = open_path.try_set(vec![index]);
+                                        }
+                                    } else {
+                                        let _ = open_path.try_set(Vec::new());
+                                        cb_b(index as u32);
+                                    }
+                                },
+                            ));
+                        }
+
+                        let pos_x_state = current_for_pos.clone();
+                        let pos_y_state = current_for_pos;
+                        let pill_holder = view()
+                            .absolute()
+                            .style_with(move |s| {
+                                let p = open_path.get();
+                                let lo = compute_overlay_layout(&pos_x_state, &p);
+                                let _ = &pos_y_state;
+                                s.left(px(lo.pill_x)).top(px(lo.pill_y))
+                            })
+                            .child(pill);
+
+                        let cc_drop = cc.clone();
+                        let sc_drop = sc.clone();
+                        let cb_drop = cb_inner.clone();
+                        let dropdowns_layer = dynamic(move || {
+                            let cur_path = open_path.get();
+                            let prev_path = prev_open_path
+                                .try_with(|p| {
+                                    let old = p.clone();
+                                    *p = cur_path.clone();
+                                    old
+                                })
+                                .unwrap_or_default();
+                            let unchanged_prefix = prev_path
+                                .iter()
+                                .zip(cur_path.iter())
+                                .take_while(|(a, b)| a == b)
+                                .count();
+                            let layout = compute_overlay_layout(&current_for_drop, &cur_path);
+                            let mut layer = view()
+                                .absolute()
+                                .inset(px(0.0))
+                                .pointer_events(PointerEvents::BoxNone);
+                            for panel in layout.panels {
+                                let (bx, by, bw, bh) = panel.bridge;
+                                let cc_br = cc_drop.clone();
+                                let sc_br = sc_drop.clone();
+                                let px_rel = panel.x - layout.win_x;
+                                let py_rel = panel.y - layout.win_y;
+                                let should_animate = panel.level >= unchanged_prefix;
+                                layer = layer
+                                    .child(
+                                        view()
+                                            .absolute()
+                                            .left(px(bx - layout.win_x))
+                                            .top(px(by - layout.win_y))
+                                            .w(px(bw))
+                                            .h(px(bh))
+                                            .bg(rgb(0x000000).opacity(0.001))
+                                            .on_mouse_enter(move |_: &MouseEvent| cc_br())
+                                            .on_mouse_leave(move |_: &MouseEvent| sc_br()),
+                                    )
+                                    .child(
+                                        view()
+                                            .absolute()
+                                            .left(px(px_rel))
+                                            .top(px(py_rel))
+                                            .child(dropdown_menu_panel(
+                                                panel,
+                                                open_path,
+                                                cc_drop.clone(),
+                                                sc_drop.clone(),
+                                                cb_drop.clone(),
+                                                should_animate,
+                                            )),
+                                    );
+                            }
+                            layer.into_element()
+                        });
+
+                        view()
+                            .flex_1()
+                            .pointer_events(PointerEvents::BoxNone)
+                            .child(pill_holder)
+                            .child(dropdowns_layer)
+                            .into_element()
                     })
                 })
             }),
@@ -1193,5 +2388,134 @@ mod tests {
         let cut_lines = result_display_text(&many_lines);
         assert!(cut_lines.ends_with('…'));
         assert_eq!(cut_lines.lines().count(), RESULT_MAX_DISPLAY_LINES);
+    }
+
+    #[test]
+    fn overlay_layout_keeps_pill_stationary_and_flips_on_work_area() {
+        let mk_offer = |title: &str, submenu: Vec<MenuEntry>| ActionOffer {
+            title: title.into(),
+            icon: Some("folder".into()),
+            separator: false,
+            deferred_wait: false,
+            has_submenu: !submenu.is_empty(),
+            primary_action: false,
+            submenu,
+        };
+        let state = ActionBarState {
+            x: 400.0,
+            y: 300.0,
+            rev: 1,
+            place: BarPlace::Below,
+            labels: vec![
+                mk_offer("Copy", vec![]),
+                mk_offer(
+                    "Tools",
+                    vec![
+                        MenuEntry {
+                            id: 2,
+                            title: "Format".into(),
+                            icon: Some("code".into()),
+                            separator: false,
+                            deferred_wait: false,
+                            primary_action: false,
+                            children: vec![MenuEntry {
+                                id: 3,
+                                title: "Bold".into(),
+                                icon: None,
+                                separator: false,
+                                deferred_wait: false,
+                                primary_action: false,
+                                children: vec![],
+                            }],
+                        },
+                        MenuEntry {
+                            id: 4,
+                            title: "Clean".into(),
+                            icon: None,
+                            separator: true,
+                            deferred_wait: false,
+                            primary_action: false,
+                            children: vec![],
+                        },
+                    ],
+                ),
+            ],
+            work_area: Some([0.0, 0.0, 1280.0, 720.0]),
+            dynamic_dropdown: None,
+        };
+
+        let closed = compute_overlay_layout(&state, &[]);
+        let open1 = compute_overlay_layout(&state, &[1]);
+        let open2 = compute_overlay_layout(&state, &[1, 0]);
+
+        // Screen position of the main pill must stay identical when dropdowns open/cascade.
+        assert_eq!(closed.win_x + closed.pill_x, open1.win_x + open1.pill_x);
+        assert_eq!(closed.win_y + closed.pill_y, open1.win_y + open1.pill_y);
+        assert_eq!(closed.win_x + closed.pill_x, open2.win_x + open2.pill_x);
+        assert_eq!(closed.win_y + closed.pill_y, open2.win_y + open2.pill_y);
+        assert_eq!(open1.panels.len(), 1);
+        assert_eq!(open1.panels[0].h, BAR_HEIGHT);
+        assert!(!open1.panels[0].opens_upward);
+        assert!(open1.panels[0].y >= state.y as f32 + BAR_HEIGHT);
+        assert_eq!(open2.panels.len(), 2);
+        assert_eq!(open2.panels[1].h, BAR_HEIGHT);
+        assert!(open2.panels[1].y >= open2.panels[0].y + BAR_HEIGHT);
+
+        // Left-alignment: level 0 aligns to triggering button left edge (-3px border+pad);
+        // level 1 aligns to its parent folder button left edge (-3px border+pad).
+        let (btn_off_x, _) = button_x_range(&state.labels, 1);
+        let pill_left = open1.win_x + open1.pill_x;
+        assert_eq!(open1.panels[0].x, (pill_left + btn_off_x - 3.0).round());
+        let (sub_off_x, _) = menu_entry_x_range(&open2.panels[0].items, 0);
+        assert_eq!(open2.panels[1].x, (open2.panels[0].x + sub_off_x - 3.0).round());
+
+        // Near the right edge, dropdown shifts left to stay within work_area.
+        let mut near_right = state.clone();
+        near_right.x = 1230.0;
+        let clamped_right = compute_overlay_layout(&near_right, &[1]);
+        assert!(clamped_right.panels[0].x + clamped_right.panels[0].w <= 1280.0 - SCREEN_MARGIN);
+
+        // When 1 level fits below but 2 levels do not, the entire cascade flips upward
+        // cleanly above the main pill without overlapping parent bars.
+        let mut mid_bottom = state.clone();
+        mid_bottom.y = 610.0;
+        let two_flipped = compute_overlay_layout(&mid_bottom, &[1, 0]);
+        assert_eq!(two_flipped.panels.len(), 2);
+        assert!(two_flipped.panels[0].opens_upward);
+        assert!(two_flipped.panels[1].opens_upward);
+        assert!(two_flipped.panels[0].y + BAR_HEIGHT <= mid_bottom.y as f32);
+        assert!(two_flipped.panels[1].y + BAR_HEIGHT <= two_flipped.panels[0].y);
+
+        // Near the bottom edge, the dropdown flips upward above the pill.
+        let mut near_bottom = state.clone();
+        near_bottom.y = 670.0;
+        let flipped = compute_overlay_layout(&near_bottom, &[1]);
+        assert!(flipped.panels[0].opens_upward);
+        assert!(flipped.panels[0].y + flipped.panels[0].h <= near_bottom.y as f32);
+        assert_eq!(
+            flipped.win_y + flipped.pill_y,
+            near_bottom.y.round() as f32
+        );
+        assert_eq!(find_menu_action(&state, 3).unwrap().0, "Bold");
+
+        // Single-character text buttons keep a minimum 30px width.
+        assert_eq!(action_width(&ActionOffer {
+            title: "B".into(),
+            icon: Some("text:B".into()),
+            separator: false,
+            deferred_wait: false,
+            has_submenu: false,
+            primary_action: false,
+            submenu: vec![],
+        }), 30.0);
+        assert_eq!(menu_entry_width(&MenuEntry {
+            id: 9,
+            title: ">".into(),
+            icon: Some("text:>".into()),
+            separator: false,
+            deferred_wait: false,
+            primary_action: false,
+            children: vec![],
+        }), 30.0);
     }
 }

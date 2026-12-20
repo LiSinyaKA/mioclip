@@ -45,6 +45,8 @@ pub enum ActionFeedback {
     Result {
         text: String,
         pastable: bool,
+        large: bool,
+        preview: bool,
     },
     Menu {
         extension_id: String,
@@ -105,15 +107,20 @@ where
             use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
             let _ = AllowSetForegroundWindow(ASFW_ANY);
         }
+        let app_name = job.process.strip_suffix(".exe").unwrap_or(&job.process);
         let invocation = mioclip_exec::Invocation {
             full_text: "",
             matched: "",
+            html: None,
+            markdown: None,
             options: effective_options,
             boolean_options: Some(&offer.boolean_options),
             number_options: Some(&offer.number_options),
             item: offer.item.as_deref(),
             modifiers,
             can_paste: job.can_paste,
+            can_cut: job.can_cut,
+            app_name,
             process: &job.process,
             copy_shortcut: job.policy.copy_shortcut,
             paste_shortcut: job.policy.paste_shortcut,
@@ -134,11 +141,11 @@ where
     // thread to do it on: it belongs to nothing, and the wait — which can be a
     // second when another program is sitting on the clipboard — falls after
     // the click rather than before the bar.
-    let (full_text, matched) = match &job.deferred {
-        None => (job.full_text.clone(), job.text.clone()),
+    let (full_text, matched, html) = match &job.deferred {
+        None => (job.full_text.clone(), job.text.clone(), job.html.clone()),
         Some(process) => {
             let started = std::time::Instant::now();
-            let Some(text) = mioclip_core::fetch_deferred_text_with_shortcut(
+            let Some((text, captured_html)) = mioclip_core::fetch_deferred_selection_with_shortcut(
                 job.policy.staged_write_ms,
                 job.policy.copy_shortcut,
             ) else {
@@ -149,6 +156,7 @@ where
             tracing::debug!(
                 took_ms = started.elapsed().as_millis() as u64,
                 chars = text.chars().count(),
+                has_html = captured_html.is_some(),
                 text = %text,
                 "read the deferred selection on click"
             );
@@ -161,11 +169,12 @@ where
             let context = Context {
                 can_paste: job.can_paste,
                 can_cut: job.can_cut,
+                has_formatting: captured_html.is_some(),
+                html: captured_html.as_deref(),
                 options: effective_options,
-                ..Context::default()
             };
             match action.matcher.evaluate(&text, process, &context) {
-                Some(hit) => (text, hit.matched),
+                Some(hit) => (text, hit.matched, captured_html),
                 None => {
                     tracing::info!("{}: does not apply to this selection", action.title);
                     notify_ready(false);
@@ -191,15 +200,21 @@ where
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
 
+    let md = html.as_deref().map(mioclip_core::html_to_markdown);
+    let app_name = job.process.strip_suffix(".exe").unwrap_or(&job.process);
     let invocation = mioclip_exec::Invocation {
         full_text: &full_text,
         matched: &matched,
+        html: html.as_deref(),
+        markdown: md.as_deref(),
         options: effective_options,
         boolean_options: Some(&offer.boolean_options),
         number_options: Some(&offer.number_options),
         item: offer.item.as_deref(),
         modifiers,
         can_paste: job.can_paste,
+        can_cut: job.can_cut,
+        app_name,
         // The process the selection came from, for scripts that branch on the
         // source app.
         process: &job.process,
@@ -211,14 +226,26 @@ where
         Ok(mioclip_exec::Effect::None) => {
             tracing::info!(action = %action.title, "action completed successfully");
         }
-        Ok(mioclip_exec::Effect::ShowResult { text, pastable }) => {
+        Ok(mioclip_exec::Effect::ShowResult {
+            text,
+            pastable,
+            large,
+            preview,
+        }) => {
             tracing::info!(
                 action = %action.title,
                 chars = text.chars().count(),
                 pastable,
+                large,
+                preview,
                 "action produced UI result"
             );
-            on_feedback(ActionFeedback::Result { text, pastable });
+            on_feedback(ActionFeedback::Result {
+                text,
+                pastable,
+                large,
+                preview,
+            });
         }
         Ok(mioclip_exec::Effect::ShowMenu { items }) => {
             tracing::info!(
@@ -234,6 +261,85 @@ where
         Ok(effect) => tracing::info!(action = %action.title, ?effect, "action returned effect"),
         Err(e) => {
             tracing::error!(action = %action.title, error = %e, "action execution failed");
+            on_feedback(ActionFeedback::Error {
+                message: e.to_string(),
+            });
+        }
+    }
+}
+
+/// Runs a dynamically populated action or submenu item from a PopClip JS module.
+pub fn run_module_action_with_callbacks<E>(
+    target: &crate::types::ModuleLiveTarget,
+    full_text: &str,
+    matched: &str,
+    html: Option<&str>,
+    can_paste: bool,
+    can_cut: bool,
+    process: &str,
+    policy: ProcessActionPolicy,
+    modifiers: Modifiers,
+    on_feedback: E,
+) where
+    E: FnOnce(ActionFeedback),
+{
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+
+    let md = html.map(mioclip_core::html_to_markdown);
+    let app_name = process.strip_suffix(".exe").unwrap_or(process);
+    let inv = mioclip_exec::Invocation {
+        full_text,
+        matched,
+        html,
+        markdown: md.as_deref(),
+        options: &target.offer.options,
+        boolean_options: Some(&target.offer.boolean_options),
+        number_options: Some(&target.offer.number_options),
+        item: target.offer.item.as_deref(),
+        modifiers,
+        can_paste,
+        can_cut,
+        app_name,
+        process,
+        copy_shortcut: policy.copy_shortcut,
+        paste_shortcut: policy.paste_shortcut,
+        paste_settle_ms: policy.paste_settle_ms,
+    };
+    match mioclip_exec::module_rt::execute_module_action(
+        &target.source,
+        target.base.as_deref(),
+        &target.action_path,
+        target.after,
+        target.offer.action.restore_pasteboard,
+        Some(&target.offer.secret_options),
+        &inv,
+    ) {
+        Ok(mioclip_exec::Effect::ShowResult {
+            text,
+            pastable,
+            large,
+            preview,
+        }) => {
+            on_feedback(ActionFeedback::Result {
+                text,
+                pastable,
+                large,
+                preview,
+            });
+        }
+        Ok(mioclip_exec::Effect::ShowMenu { items }) => {
+            on_feedback(ActionFeedback::Menu {
+                extension_id: target.extension_id.clone(),
+                items,
+            });
+        }
+        Ok(_) => {}
+        Err(e) => {
+            tracing::error!(title = %target.title, error = %e, "module action failed");
             on_feedback(ActionFeedback::Error {
                 message: e.to_string(),
             });
@@ -259,23 +365,38 @@ pub fn run_menu_item_with_callbacks<E>(
     }
 
     let empty_opts = std::collections::HashMap::new();
+    let app_name = process.strip_suffix(".exe").unwrap_or(process);
     let inv = mioclip_exec::Invocation {
         full_text: &item.value,
         matched: &item.value,
+        html: None,
+        markdown: None,
         options: &empty_opts,
         boolean_options: None,
         number_options: None,
         item: None,
         modifiers,
         can_paste,
+        can_cut: false,
+        app_name,
         process,
         copy_shortcut: policy.copy_shortcut,
         paste_shortcut: policy.paste_shortcut,
         paste_settle_ms: policy.paste_settle_ms,
     };
     match mioclip_exec::run_menu_item(item, &inv) {
-        Ok(mioclip_exec::Effect::ShowResult { text, pastable }) => {
-            on_feedback(ActionFeedback::Result { text, pastable });
+        Ok(mioclip_exec::Effect::ShowResult {
+            text,
+            pastable,
+            large,
+            preview,
+        }) => {
+            on_feedback(ActionFeedback::Result {
+                text,
+                pastable,
+                large,
+                preview,
+            });
         }
         Ok(_) => {}
         Err(e) => {
@@ -289,6 +410,7 @@ pub fn run_menu_item_with_callbacks<E>(
 
 #[cfg(test)]
 mod tests {
+    use crate::types::Offer;
     use mioclip_core::manifest::{CopyShortcut, ProcessActionPolicy};
     use mioclip_ext::matching::Matcher;
 
@@ -306,10 +428,12 @@ mod tests {
             before,
             after,
             stay_visible: false,
+            capture_html: false,
             restore_pasteboard: false,
             from_option: None,
             icon_field: None,
             title_field: None,
+            submenu: Vec::new(),
             base: None,
         }
     }
@@ -350,5 +474,62 @@ mod tests {
             &builtin_action("paste", None, None),
             &no_copy
         ));
+    }
+
+    #[test]
+    fn run_job_passes_html_and_markdown_to_javascript() {
+        let offer = Offer {
+            extension_id: "ext.html".into(),
+            builtin: false,
+            is_separator: false,
+            custom_icon: None,
+            action: CompiledAction {
+                title: "HtmlDemo".into(),
+                identifier: None,
+                icon: None,
+                matcher: Matcher::default(),
+                kind: CompiledKind::JavaScript {
+                    source: mioclip_ext::ScriptSource::Inline(
+                        "popclip.showText(popclip.input.html + '|' + popclip.input.markdown + '|' + popclip.context.hasFormatting);".into(),
+                    ),
+                },
+                before: None,
+                after: None,
+                stay_visible: false,
+                capture_html: true,
+                restore_pasteboard: false,
+                from_option: None,
+                icon_field: None,
+                title_field: None,
+                submenu: Vec::new(),
+                base: None,
+            },
+            options: std::sync::Arc::default(),
+            boolean_options: std::sync::Arc::default(),
+            number_options: std::sync::Arc::default(),
+            secret_options: std::sync::Arc::default(),
+            item: None,
+            folder_children: None,
+        };
+        let job = Job {
+            actions: std::sync::Arc::new(vec![offer]),
+            inline_offer: None,
+            options: std::sync::Arc::default(),
+            index: 0,
+            text: "Bold".into(),
+            full_text: "Bold".into(),
+            html: Some("<b>Bold</b>".into()),
+            deferred: None,
+            process: "chrome.exe".into(),
+            can_paste: true,
+            can_cut: true,
+            policy: ProcessActionPolicy::default(),
+        };
+        let mut fb = None;
+        run_job_with_callbacks(job, Modifiers::default(), |_| {}, |f| fb = Some(f));
+        match fb.expect("expected feedback") {
+            ActionFeedback::Result { text, .. } => assert_eq!(text, "<b>Bold</b>|**Bold**|true"),
+            other => panic!("unexpected feedback: {other:?}"),
+        }
     }
 }

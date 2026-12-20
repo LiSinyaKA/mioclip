@@ -100,6 +100,12 @@ pub struct ExtensionItem {
     #[serde(default)]
     pub separator: bool,
     #[serde(default)]
+    pub folder: bool,
+    #[serde(default)]
+    pub folder_items: Vec<String>,
+    #[serde(default)]
+    pub parent_folder: Option<String>,
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub builtin: bool,
@@ -119,6 +125,30 @@ pub struct ExtensionItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MenuEntry {
+    pub id: u32,
+    pub title: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub separator: bool,
+    #[serde(default)]
+    pub deferred_wait: bool,
+    #[serde(default)]
+    pub primary_action: bool,
+    #[serde(default)]
+    pub children: Vec<MenuEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicDropdown {
+    pub parent_index: usize,
+    pub items: Vec<MenuEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ActionOffer {
     pub title: String,
     #[serde(default)]
@@ -130,7 +160,9 @@ pub struct ActionOffer {
     #[serde(default)]
     pub has_submenu: bool,
     #[serde(default)]
-    pub is_back: bool,
+    pub primary_action: bool,
+    #[serde(default)]
+    pub submenu: Vec<MenuEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -363,6 +395,10 @@ pub struct BarPayload {
     pub place: Option<String>,
     #[serde(default)]
     pub labels: Vec<ActionOffer>,
+    #[serde(default)]
+    pub work_area: Option<[f32; 4]>,
+    #[serde(default)]
+    pub dynamic_dropdown: Option<DynamicDropdown>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -378,6 +414,12 @@ pub struct ResultPayload {
     pub ok: bool,
     #[serde(default)]
     pub pastable: bool,
+    #[serde(default)]
+    pub large: bool,
+    #[serde(default)]
+    pub preview: bool,
+    #[serde(default)]
+    pub work_area: Option<[f32; 4]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

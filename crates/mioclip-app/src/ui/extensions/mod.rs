@@ -1,8 +1,11 @@
 //! Extension Center page.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
-use nsh_base::{button, theme};
+use nsh_base::{PopoverEvent, button, popover, theme};
 use nsh_core::{element::input, prelude::*};
 
 use crate::{
@@ -10,7 +13,7 @@ use crate::{
     i18n::{english, t_owned, tr},
     ui::{
         action_bar::custom_text_caption,
-        controls::{choice, modal_dialog, toolbar_icon_button},
+        controls::{button_tooltip, choice, modal_dialog, style_toolbar_button, toolbar_icon_button},
         icon_picker::{IconPickerState, icon_picker_dialog},
         icons::{IconName, icon, resolve_icon_name, svg_icon, valid_inline_svg},
         installer::{InstallerController, format_bilingual_error},
@@ -21,22 +24,81 @@ use crate::{
 mod list_option;
 mod options;
 mod row;
+mod settings_modal;
 
 use row::{RowCtx, render_extension_row};
+use settings_modal::extension_settings_modal;
 
-#[derive(Clone)]
-pub(super) struct DragReorderState {
-    dragging_id: Signal<Option<String>>,
-    hover_enabled_idx: Signal<Option<usize>>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum TreeDropTarget {
+    Before(usize),
+    Into(String),
+    After(usize),
 }
 
-impl DragReorderState {
+#[derive(Clone)]
+pub(super) struct DragTreeState {
+    dragging_id: Signal<Option<String>>,
+    drop_target: Signal<Option<TreeDropTarget>>,
+}
+
+impl DragTreeState {
     fn new() -> Self {
         Self {
             dragging_id: signal(None),
-            hover_enabled_idx: signal(None),
+            drop_target: signal(None),
         }
     }
+}
+
+#[derive(Clone)]
+pub(super) struct TreeRow {
+    pub(super) item: ExtensionItem,
+    pub(super) depth: usize,
+    pub(super) collapsed: bool,
+}
+
+fn flatten_roots<'a>(
+    all: &[ExtensionItem],
+    roots: impl IntoIterator<Item = &'a ExtensionItem>,
+    collapsed: &HashSet<String>,
+) -> Vec<TreeRow> {
+    fn push_subtree(
+        all: &[ExtensionItem],
+        by_id: &HashMap<&str, &ExtensionItem>,
+        item: &ExtensionItem,
+        depth: usize,
+        collapsed: &HashSet<String>,
+        visiting: &mut HashSet<String>,
+        out: &mut Vec<TreeRow>,
+    ) {
+        if depth > 4 || !visiting.insert(item.id.clone()) {
+            return;
+        }
+        let is_collapsed = item.folder && collapsed.contains(&item.id);
+        out.push(TreeRow {
+            item: item.clone(),
+            depth,
+            collapsed: is_collapsed,
+        });
+        if item.folder && !is_collapsed {
+            for cid in &item.folder_items {
+                if let Some(child) = by_id.get(cid.as_str()) {
+                    push_subtree(all, by_id, child, depth + 1, collapsed, visiting, out);
+                }
+            }
+        }
+        visiting.remove(&item.id);
+    }
+
+    let by_id: HashMap<&str, &ExtensionItem> =
+        all.iter().map(|e| (e.id.as_str(), e)).collect();
+    let mut out = Vec::with_capacity(all.len());
+    let mut visiting = HashSet::new();
+    for item in roots {
+        push_subtree(all, &by_id, item, 0, collapsed, &mut visiting, &mut out);
+    }
+    out
 }
 
 pub fn extension_glyph(ext: &ExtensionItem, active: bool, size: f32) -> AnyElement {
@@ -92,6 +154,8 @@ pub fn extension_glyph(ext: &ExtensionItem, active: bool, size: f32) -> AnyEleme
     }
     let fallback_icon = if ext.separator {
         IconName::MoreHorizontal
+    } else if ext.folder {
+        IconName::Folder
     } else {
         IconName::Code
     };
@@ -177,13 +241,17 @@ where
     F: Fn() -> Vec<ExtensionItem> + Clone + 'static,
 {
     let search = signal(String::new());
-    let expanded_id = signal(None::<String>);
+    let settings_modal_id = signal(None::<String>);
+    let collapsed_folders = signal(HashSet::<String>::new());
+    let disabled_collapsed = signal(false);
+    let add_menu_open = signal(false);
+    let selected_id = signal(None::<String>);
     let drafts = signal(HashMap::<String, String>::new());
     let option_error = signal(None::<String>);
     let delete_target = signal(None::<(String, String)>);
     let deleting = signal(false);
     let delete_error = signal(None::<String>);
-    let drag_state = DragReorderState::new();
+    let drag_state = DragTreeState::new();
     let picker_state = IconPickerState::new();
 
     let on_change_picker = params.on_change.clone();
@@ -307,12 +375,12 @@ where
                                             Ok(()) => {
                                                 let _ = delete_target.try_set(None);
                                                 let _ = delete_error.try_set(None);
-                                                if untracked(|| expanded_id.try_get())
+                                                if untracked(|| settings_modal_id.try_get())
                                                     .flatten()
                                                     .as_deref()
                                                     == Some(id_cmp.as_str())
                                                 {
-                                                    let _ = expanded_id.try_set(None);
+                                                    let _ = settings_modal_id.try_set(None);
                                                     let _ = drafts.try_set(HashMap::new());
                                                 }
                                                 inst.set_info(format!(
@@ -347,6 +415,7 @@ where
     );
 
     let get_exts_online = params.get_extensions.clone();
+    let get_exts_new_folder = params.get_extensions.clone();
     let has_online = move || {
         get_exts_online()
             .iter()
@@ -357,8 +426,89 @@ where
     let inst_update_all = params.installer.clone();
     let inst_update_busy = params.installer.clone();
     let on_change_sep = params.on_change.clone();
+    let on_change_folder = params.on_change.clone();
     let on_change_reload = params.on_change.clone();
     let backend_folder = params.backend.clone();
+
+    let add_menu = popover()
+        .open(move || Some(add_menu_open.get()))
+        .on_open_change(move |ev: &PopoverEvent| {
+            if let PopoverEvent::OpenChange(next, _) = ev {
+                add_menu_open.set(*next);
+            }
+        })
+        .placement(Placement::Bottom)
+        .align(Align::Start)
+        .offset(px(5.0))
+        .popup_style(|s| {
+            s.rounded(px(8.0))
+                .p(px(4.0))
+                .border_1()
+                .border_color(move || theme().border)
+                .bg(move || theme().popover)
+                .shadow_lg()
+        })
+        .trigger(
+            style_toolbar_button(button())
+                .test_id("ext-add-menu")
+                .flex_row()
+                .gap(px(2.0))
+                .px_2()
+                .accessibility_label(move || Some(SharedString::from(tr("新建", "New"))))
+                .tooltip(button_tooltip(move || SharedString::from(tr("新建", "New"))))
+                .child(icon(IconName::Plus, 15.0, 2.0, move || theme().foreground))
+                .child(icon(IconName::ChevronDown, 11.0, 1.8, move || {
+                    theme().muted_foreground
+                })),
+        )
+        .child(
+            view()
+                .gap(px(4.0))
+                .child(
+                    choice(
+                        Some(IconName::FolderPlus),
+                        move || SharedString::from(tr("新建文件夹", "New folder")),
+                        false,
+                        false,
+                        move || {
+                            add_menu_open.set(false);
+                            let before_ids: std::collections::HashSet<String> =
+                                get_exts_new_folder()
+                                    .into_iter()
+                                    .filter(|e| e.folder)
+                                    .map(|e| e.id)
+                                    .collect();
+                            on_change_folder("folderCreate", "", true);
+                            search.set(String::new());
+                            if let Some(new_id) = get_exts_new_folder()
+                                .into_iter()
+                                .find(|e| e.folder && !before_ids.contains(&e.id))
+                                .map(|e| e.id)
+                            {
+                                option_error.set(None);
+                                drafts.set(HashMap::new());
+                                selected_id.set(Some(new_id.clone()));
+                                settings_modal_id.set(Some(new_id));
+                            }
+                        },
+                    )
+                    .test_id("ext-new-folder-btn"),
+                )
+                .child(
+                    choice(
+                        Some(IconName::SeparatorVertical),
+                        move || SharedString::from(tr("新建分隔符", "New divider")),
+                        false,
+                        false,
+                        move || {
+                            add_menu_open.set(false);
+                            on_change_sep("separator", "", true);
+                            search.set(String::new());
+                        },
+                    )
+                    .test_id("ext-new-separator-btn"),
+                ),
+        );
 
     let toolbar = view()
         .gap(px(12.0))
@@ -368,16 +518,7 @@ where
                 .items_center()
                 .gap(px(6.0))
                 .flex_wrap()
-                .child(inst_bar.add_popover(false))
-                .child(toolbar_icon_button(
-                    IconName::SeparatorVertical,
-                    move || SharedString::from(tr("添加分隔线", "Add divider")),
-                    false,
-                    move || {
-                        on_change_sep("separator", "", true);
-                        search.set(String::new());
-                    },
-                ))
+                .child(add_menu)
                 .child(toolbar_icon_button(
                     IconName::Folder,
                     move || SharedString::from(tr("打开扩展目录", "Open folder")),
@@ -399,6 +540,7 @@ where
                     move || on_change_reload("refresh", "", true),
                 ))
                 .child(view().flex_1())
+                .child(inst_bar.add_popover(false))
                 .child(
                     button()
                         .h(px(32.0))
@@ -411,10 +553,7 @@ where
                         .items_center()
                         .gap(px(6.0))
                         .accessibility_label(move || {
-                            Some(SharedString::from(tr(
-                                "打开扩展市场",
-                                "Extension marketplace",
-                            )))
+                            Some(SharedString::from(tr("获取扩展", "Get extensions")))
                         })
                         .on_press(|| {
                             let url = if crate::i18n::english() {
@@ -428,12 +567,10 @@ where
                             theme().primary_foreground
                         }))
                         .child(
-                            text(|| {
-                                SharedString::from(tr("打开扩展市场", "Extension marketplace"))
-                            })
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || theme().primary_foreground),
+                            text(|| SharedString::from(tr("获取扩展", "Get extensions")))
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().primary_foreground),
                         ),
                 ),
         )
@@ -458,15 +595,32 @@ where
             ),
         );
 
-    let get_exts_body = params.get_extensions;
+    let get_exts_body = params.get_extensions.clone();
+    let get_exts_modal = params.get_extensions;
     let backend_rows = params.backend.clone();
+    let backend_modal = params.backend.clone();
     let inst_rows = params.installer.clone();
+    let inst_modal = params.installer.clone();
     let on_change_rows = params.on_change.clone();
+    let on_change_modal = params.on_change.clone();
     let inst_drag_enter = params.installer.clone();
     let inst_drag_leave = params.installer.clone();
     let inst_drop = params.installer.clone();
 
     let inst_hover = params.installer.clone();
+
+    let settings_modal = extension_settings_modal(
+        get_exts_modal,
+        backend_modal,
+        inst_modal,
+        picker_state,
+        settings_modal_id,
+        collapsed_folders,
+        drafts,
+        option_error,
+        delete_target,
+        on_change_modal,
+    );
 
     view()
         .test_id("extension-drop")
@@ -504,200 +658,247 @@ where
         .child(dynamic(move || {
             let all = get_exts_body();
             let q = search.get().trim().to_ascii_lowercase();
+            let collapsed = collapsed_folders.get();
+            let inactive_collapsed = disabled_collapsed.get();
             let _ = crate::i18n::language();
-            let backend_rows = backend_rows.clone();
-            let inst_rows = inst_rows.clone();
+            let _ = &backend_rows;
+            let _ = &inst_rows;
             let drag_state = drag_state.clone();
             let on_change_rows = on_change_rows.clone();
             untracked(move || {
                 let searching = !q.is_empty();
+                let all_rc = Rc::new(all.clone());
 
-                let mut enabled_items: Vec<(usize, ExtensionItem)> = Vec::new();
-                let mut disabled_items: Vec<(usize, ExtensionItem)> = Vec::new();
-                let mut enabled_full_indices: Vec<usize> = Vec::new();
+                if searching {
+                    let rows: Vec<TreeRow> = all
+                        .iter()
+                        .filter(|item| {
+                            !item.separator
+                                && (t_owned(&item.name).to_ascii_lowercase().contains(&q)
+                                    || item.name.to_ascii_lowercase().contains(&q)
+                                    || item.id.to_ascii_lowercase().contains(&q)
+                                    || item
+                                        .description
+                                        .as_deref()
+                                        .unwrap_or("")
+                                        .to_ascii_lowercase()
+                                        .contains(&q))
+                        })
+                        .map(|item| TreeRow {
+                            item: item.clone(),
+                            depth: 0,
+                            collapsed: false,
+                        })
+                        .collect();
 
-                for (full_idx, item) in all.iter().enumerate() {
-                    if item.enabled && item.error.is_none() {
-                        enabled_full_indices.push(full_idx);
+                    if rows.is_empty() {
+                        return style_card_surface(view())
+                            .px_3()
+                            .child(
+                                text(|| t_owned("没有匹配的扩展"))
+                                    .py_6()
+                                    .text_size(px(13.0))
+                                    .text_color(text_muted),
+                            )
+                            .into_element();
                     }
-                    if searching
-                        && !t_owned(&item.name).to_ascii_lowercase().contains(&q)
-                        && !item.name.to_ascii_lowercase().contains(&q)
-                        && !item.id.to_ascii_lowercase().contains(&q)
-                        && !item
-                            .description
-                            .as_deref()
-                            .unwrap_or("")
-                            .to_ascii_lowercase()
-                            .contains(&q)
-                    {
-                        continue;
-                    }
-                    if item.enabled && item.error.is_none() {
-                        enabled_items.push((full_idx, item.clone()));
-                    } else {
-                        disabled_items.push((full_idx, item.clone()));
-                    }
-                }
 
-                if searching && enabled_items.is_empty() && disabled_items.is_empty() {
-                    return style_card_surface(view())
-                        .px_3()
-                        .child(
-                            text(|| t_owned("没有匹配的扩展"))
-                                .py_6()
-                                .text_size(px(13.0))
-                                .text_color(text_muted),
-                        )
-                        .into_element();
-                }
-
-                let enabled_full_rc = Rc::new(enabled_full_indices);
-                let sortable_enabled = !searching && enabled_items.len() > 1;
-                let enabled_action_count =
-                    enabled_items.iter().filter(|(_, e)| !e.separator).count();
-
-                let mut wrapper = view().gap(px(14.0));
-
-                if !searching || !enabled_items.is_empty() {
+                    let rows_rc = Rc::new(rows);
                     let mut card = style_card_surface(view())
                         .test_id("extensions-enabled")
-                        .px_3();
-                    if enabled_items.is_empty() {
-                        card = card.child(
-                            text(|| t_owned("暂无已启用的扩展，开启下方开关即可在工具条中使用"))
-                                .py_5()
-                                .text_size(px(12.5))
-                                .text_color(text_muted),
-                        );
-                    } else {
-                        for (enabled_pos, (full_idx, ext)) in enabled_items.iter().enumerate() {
-                            card = card.child(render_extension_row(RowCtx {
-                                ext: ext.clone(),
-                                row_idx: enabled_pos,
-                                enabled_pos: Some(enabled_pos),
-                                full_idx: *full_idx,
-                                enabled_full_indices: enabled_full_rc.clone(),
-                                sortable: sortable_enabled,
-                                backend: backend_rows.clone(),
-                                installer: inst_rows.clone(),
-                                picker_state,
-                                drag_state: drag_state.clone(),
-                                expanded_id,
-                                drafts,
-                                option_error,
-                                delete_target,
-                                on_change: on_change_rows.clone(),
-                            }));
-                        }
-                    }
-
-                    wrapper = wrapper.child(
-                        view()
-                            .gap(px(6.0))
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .px_1()
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .child(view().w(px(6.0)).h(px(6.0)).rounded_full().bg(
-                                                move || {
-                                                    theme()
-                                                        .color("success")
-                                                        .unwrap_or_else(|| theme().primary)
-                                                },
-                                            ))
-                                            .child(
-                                                text(SharedString::from(format!(
-                                                    "{} · {enabled_action_count}",
-                                                    t_owned("已启用"),
-                                                )))
-                                                .text_size(px(12.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(move || theme().muted_foreground),
-                                            ),
-                                    )
-                                    .child(sortable_enabled.then(|| {
-                                        text(|| t_owned("拖动调整工具条顺序"))
-                                            .text_size(px(11.0))
-                                            .text_color(move || {
-                                                theme().muted_foreground.opacity(0.8)
-                                            })
-                                    })),
-                            )
-                            .child(card),
-                    );
-                }
-
-                if !disabled_items.is_empty() {
-                    let disabled_len = disabled_items.len();
-                    let mut card = style_card_surface(view())
-                        .test_id("extensions-disabled")
-                        .px_3();
-                    for (idx, (full_idx, ext)) in disabled_items.iter().enumerate() {
+                        .px(px(6.0))
+                        .py(px(6.0))
+                        .gap(px(1.0));
+                    for (row_idx, row) in rows_rc.iter().enumerate() {
                         card = card.child(render_extension_row(RowCtx {
-                            ext: ext.clone(),
-                            row_idx: idx,
-                            enabled_pos: None,
-                            full_idx: *full_idx,
-                            enabled_full_indices: enabled_full_rc.clone(),
-                            sortable: false,
-                            backend: backend_rows.clone(),
-                            installer: inst_rows.clone(),
+                            row: row.clone(),
+                            all_rows: rows_rc.clone(),
+                            all_extensions: all_rc.clone(),
+                            row_idx,
+                            searchable_flat: true,
+                            draggable: false,
                             picker_state,
                             drag_state: drag_state.clone(),
-                            expanded_id,
+                            collapsed_folders,
+                            selected_id,
+                            settings_modal_id,
                             drafts,
                             option_error,
                             delete_target,
                             on_change: on_change_rows.clone(),
                         }));
                     }
-
-                    wrapper = wrapper.child(
-                        view()
-                            .gap(px(6.0))
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .px_1()
-                                    .pt(px(2.0))
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .child(
-                                                view().w(px(6.0)).h(px(6.0)).rounded_full().bg(
-                                                    move || theme().muted_foreground.opacity(0.4),
-                                                ),
-                                            )
-                                            .child(
-                                                text(SharedString::from(format!(
-                                                    "{} · {disabled_len}",
-                                                    t_owned("未启用"),
-                                                )))
-                                                .text_size(px(12.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(move || theme().muted_foreground),
-                                            ),
-                                    ),
-                            )
-                            .child(card),
-                    );
+                    return card.into_element();
                 }
 
-                wrapper.into_element()
+                let active_roots: Vec<&ExtensionItem> = all
+                    .iter()
+                    .filter(|item| {
+                        item.parent_folder.is_none()
+                            && (item.separator || (item.enabled && item.error.is_none()))
+                    })
+                    .collect();
+                let inactive_roots: Vec<&ExtensionItem> = all
+                    .iter()
+                    .filter(|item| {
+                        item.parent_folder.is_none()
+                            && !item.separator
+                            && (!item.enabled || item.error.is_some())
+                    })
+                    .collect();
+                let inactive_count = inactive_roots.len();
+                let enabled_rows = Rc::new(flatten_roots(&all, active_roots, &collapsed));
+                let disabled_rows = Rc::new(flatten_roots(&all, inactive_roots, &collapsed));
+
+                let active_count = all
+                    .iter()
+                    .filter(|e| !e.separator && !e.folder && e.enabled && e.error.is_none())
+                    .count();
+
+                let mut active_card = style_card_surface(view())
+                    .test_id("extensions-enabled")
+                    .px(px(6.0))
+                    .py(px(6.0))
+                    .gap(px(1.0));
+                if enabled_rows.is_empty() {
+                    active_card = active_card.child(
+                        text(|| t_owned("暂无已启用的扩展，开启下方开关即可在工具条中使用"))
+                            .py_5()
+                            .px_2()
+                            .text_size(px(12.5))
+                            .text_color(text_muted),
+                    );
+                } else {
+                    for (row_idx, row) in enabled_rows.iter().enumerate() {
+                        active_card = active_card.child(render_extension_row(RowCtx {
+                            row: row.clone(),
+                            all_rows: enabled_rows.clone(),
+                            all_extensions: all_rc.clone(),
+                            row_idx,
+                            searchable_flat: false,
+                            draggable: true,
+                            picker_state,
+                            drag_state: drag_state.clone(),
+                            collapsed_folders,
+                            selected_id,
+                            settings_modal_id,
+                            drafts,
+                            option_error,
+                            delete_target,
+                            on_change: on_change_rows.clone(),
+                        }));
+                    }
+                }
+
+                let mut container = view().gap(px(14.0)).child(
+                    view()
+                        .gap(px(6.0))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .px_1()
+                                .child(
+                                    text(SharedString::from(format!(
+                                        "{} · {active_count}",
+                                        t_owned("已启用"),
+                                    )))
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(move || theme().muted_foreground),
+                                )
+                                .child(
+                                    text(|| {
+                                        SharedString::from(tr(
+                                            "拖动调整顺序或拖入文件夹",
+                                            "Drag to reorder or nest into folders",
+                                        ))
+                                    })
+                                    .text_size(px(11.0))
+                                    .text_color(move || theme().muted_foreground.opacity(0.8)),
+                                ),
+                        )
+                        .child(active_card),
+                );
+
+                if !disabled_rows.is_empty() {
+                    let toggle_btn = button()
+                        .test_id("extensions-disabled-toggle")
+                        .accessibility_label(move || {
+                            Some(SharedString::from(format!(
+                                "{} · {inactive_count}",
+                                t_owned("未启用")
+                            )))
+                        })
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .px_1()
+                        .py(px(2.0))
+                        .rounded(px(5.0))
+                        .bg(rgb(0x000000).opacity(0.0))
+                        .hover(|s| s.bg(move || theme().muted.opacity(0.5)))
+                        .on_press(move || {
+                            disabled_collapsed.update(|v| *v = !*v);
+                        })
+                        .child(icon(
+                            if inactive_collapsed {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            },
+                            12.0,
+                            2.0,
+                            text_muted,
+                        ))
+                        .child(
+                            text(SharedString::from(format!(
+                                "{} · {inactive_count}",
+                                t_owned("未启用"),
+                            )))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(move || theme().muted_foreground),
+                        );
+
+                    let mut inactive_section = view().gap(px(6.0)).child(
+                        view().flex_row().items_center().child(toggle_btn),
+                    );
+                    if !inactive_collapsed {
+                        let mut inactive_card = style_card_surface(view())
+                            .test_id("extensions-disabled")
+                            .px(px(6.0))
+                            .py(px(6.0))
+                            .gap(px(1.0));
+                        for (row_idx, row) in disabled_rows.iter().enumerate() {
+                            inactive_card = inactive_card.child(render_extension_row(RowCtx {
+                                row: row.clone(),
+                                all_rows: disabled_rows.clone(),
+                                all_extensions: all_rc.clone(),
+                                row_idx,
+                                searchable_flat: false,
+                                draggable: false,
+                                picker_state,
+                                drag_state: drag_state.clone(),
+                                collapsed_folders,
+                                selected_id,
+                                settings_modal_id,
+                                drafts,
+                                option_error,
+                                delete_target,
+                                on_change: on_change_rows.clone(),
+                            }));
+                        }
+                        inactive_section = inactive_section.child(inactive_card);
+                    }
+                    container = container.child(inactive_section);
+                }
+
+                container.into_element()
             })
         }))
+        .child(settings_modal)
         .child(picker_modal)
         .child(delete_modal)
 }

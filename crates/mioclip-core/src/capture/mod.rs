@@ -500,6 +500,7 @@ impl Engine {
                 );
                 return Some(Selection {
                     text,
+                    html: clipboard::take_last_captured_html(),
                     is_editable,
                     deferred: false,
                     method: CaptureMethod::Clipboard,
@@ -709,7 +710,19 @@ pub fn fetch_deferred_text_with_shortcut(
     staged_write_ms: Option<u32>,
     copy_shortcut: crate::manifest::CopyShortcut,
 ) -> Option<String> {
+    let _ = clipboard::take_last_captured_html();
     clipboard::ClipboardTier.fetch_on_demand_with(staged_write_ms, copy_shortcut)
+}
+
+/// Read both plain text and optional `CF_HTML` fragment of a deferred selection.
+pub fn fetch_deferred_selection_with_shortcut(
+    staged_write_ms: Option<u32>,
+    copy_shortcut: crate::manifest::CopyShortcut,
+) -> Option<(String, Option<String>)> {
+    let _ = clipboard::take_last_captured_html();
+    let text = clipboard::ClipboardTier.fetch_on_demand_with(staged_write_ms, copy_shortcut)?;
+    let html = clipboard::take_last_captured_html();
+    Some((text, html))
 }
 
 impl Default for Engine {

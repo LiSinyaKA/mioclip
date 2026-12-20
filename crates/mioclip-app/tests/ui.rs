@@ -107,6 +107,9 @@ fn sample_snapshot() -> AppSnapshot {
                 id: "builtin.copy".into(),
                 name: "复制".into(),
                 separator: false,
+                folder: false,
+                folder_items: Vec::new(),
+                parent_folder: None,
                 enabled: true,
                 builtin: true,
                 error: None,
@@ -122,6 +125,9 @@ fn sample_snapshot() -> AppSnapshot {
                 id: "cloud.translate".into(),
                 name: "Translate".into(),
                 separator: false,
+                folder: false,
+                folder_items: Vec::new(),
+                parent_folder: None,
                 enabled: true,
                 builtin: false,
                 error: None,
@@ -219,6 +225,9 @@ fn sample_snapshot() -> AppSnapshot {
                 id: "local.helper".into(),
                 name: "LocalHelper".into(),
                 separator: false,
+                folder: false,
+                folder_items: Vec::new(),
+                parent_folder: None,
                 enabled: false,
                 builtin: false,
                 error: None,
@@ -288,7 +297,8 @@ fn sample_snapshot() -> AppSnapshot {
                 separator: false,
                 deferred_wait: false,
                 has_submenu: false,
-                is_back: false,
+                primary_action: false,
+                submenu: Vec::new(),
             },
             ActionOffer {
                 title: "Translate".into(),
@@ -296,7 +306,8 @@ fn sample_snapshot() -> AppSnapshot {
                 separator: false,
                 deferred_wait: false,
                 has_submenu: false,
-                is_back: false,
+                primary_action: false,
+                submenu: Vec::new(),
             },
         ]),
         apps: vec![AppRuleItem {
@@ -431,6 +442,9 @@ impl AppBackend for MockBackend {
                         id: "sep.1".into(),
                         name: "分隔线".into(),
                         separator: true,
+                        folder: false,
+                        folder_items: Vec::new(),
+                        parent_folder: None,
                         enabled: true,
                         builtin: false,
                         error: None,
@@ -442,6 +456,120 @@ impl AppBackend for MockBackend {
                     });
                 } else {
                     st.snapshot.extensions.retain(|e| e.id != value);
+                }
+            }
+            "folderCreate" => {
+                let next_num = st
+                    .snapshot
+                    .extensions
+                    .iter()
+                    .filter(|e| e.folder)
+                    .count()
+                    + 1;
+                let fid = format!("mioclip.folder.{next_num}");
+                let parent = (!value.is_empty()).then(|| value.to_owned());
+                st.snapshot.extensions.insert(
+                    0,
+                    ExtensionItem {
+                        version: None,
+                        online: false,
+                        id: fid.clone(),
+                        name: "新建文件夹".into(),
+                        separator: false,
+                        folder: true,
+                        folder_items: Vec::new(),
+                        parent_folder: parent.clone(),
+                        enabled: true,
+                        builtin: false,
+                        error: None,
+                        icon: Some("folder".into()),
+                        custom_icon: None,
+                        default_icon: Some("folder".into()),
+                        description: None,
+                        fields: vec![],
+                    },
+                );
+                if let Some(pid) = parent
+                    && let Some(p) = st.snapshot.extensions.iter_mut().find(|e| e.id == pid)
+                {
+                    p.folder_items.insert(0, fid);
+                }
+            }
+            "folderRename" => {
+                if let Ok((id, new_name)) = serde_json::from_str::<(String, String)>(value)
+                    && let Some(ext) = st.snapshot.extensions.iter_mut().find(|e| e.id == id)
+                {
+                    ext.name = new_name.trim().to_owned();
+                }
+            }
+            "folderItems" => {
+                if let Ok((fid, items)) = serde_json::from_str::<(String, Vec<String>)>(value) {
+                    for ext in &mut st.snapshot.extensions {
+                        if ext.id == fid {
+                            ext.folder_items = items.clone();
+                        } else if items.contains(&ext.id) {
+                            ext.parent_folder = Some(fid.clone());
+                        } else if ext.parent_folder.as_deref() == Some(fid.as_str()) {
+                            ext.parent_folder = None;
+                        }
+                    }
+                }
+            }
+            "folderDelete" => {
+                let removed = st
+                    .snapshot
+                    .extensions
+                    .iter()
+                    .find(|e| e.id == value)
+                    .cloned();
+                st.snapshot.extensions.retain(|e| e.id != value);
+                if let Some(rem) = removed {
+                    let parent_id = rem.parent_folder.clone();
+                    if let Some(pid) = parent_id.as_deref()
+                        && let Some(p) = st.snapshot.extensions.iter_mut().find(|e| e.id == pid)
+                    {
+                        if let Some(pos) = p.folder_items.iter().position(|x| x == value) {
+                            p.folder_items.remove(pos);
+                            let mut ins = pos;
+                            for c in &rem.folder_items {
+                                p.folder_items.insert(ins, c.clone());
+                                ins += 1;
+                            }
+                        }
+                    }
+                    for ext in &mut st.snapshot.extensions {
+                        if ext.parent_folder.as_deref() == Some(value) {
+                            ext.parent_folder = parent_id.clone();
+                        }
+                    }
+                }
+            }
+            "treeMove" => {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(value)
+                    && let Some(id) = v.get("id").and_then(|x| x.as_str())
+                {
+                    let pid = v
+                        .get("parentId")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_owned);
+                    let idx = v.get("index").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                    for ext in &mut st.snapshot.extensions {
+                        ext.folder_items.retain(|c| c != id);
+                    }
+                    if let Some(target_pid) = pid.as_deref() {
+                        if let Some(p) = st
+                            .snapshot
+                            .extensions
+                            .iter_mut()
+                            .find(|e| e.id == target_pid)
+                        {
+                            let pos = idx.min(p.folder_items.len());
+                            p.folder_items.insert(pos, id.to_owned());
+                        }
+                    }
+                    if let Some(ext) = st.snapshot.extensions.iter_mut().find(|e| e.id == id) {
+                        ext.parent_folder = pid;
+                    }
                 }
             }
             "app" => {
@@ -633,6 +761,9 @@ impl AppBackend for MockBackend {
                 id: "cloud.deepseek".into(),
                 name: "DeepSeek".into(),
                 separator: false,
+                folder: false,
+                folder_items: Vec::new(),
+                parent_folder: None,
                 enabled: true,
                 builtin: false,
                 error: None,
@@ -1182,10 +1313,7 @@ fn extensions_search_toggle_options_separator_icon_picker_install_and_delete() -
 
     app.wait_for("id:extensions-enabled")?;
     assert!(app.screen().matches("id:extensions-enabled >> Translate")?);
-    assert!(
-        app.screen()
-            .matches("id:extensions-disabled >> LocalHelper")?
-    );
+    assert!(app.screen().matches("id:extensions-disabled >> LocalHelper")?);
 
     // Search filter & empty search state
     app.type_text("id:ext-search", "no-such-ext")?;
@@ -1193,8 +1321,9 @@ fn extensions_search_toggle_options_separator_icon_picker_install_and_delete() -
     app.clear("id:ext-search")?;
     app.wait_for("Translate")?;
 
-    // Expand Translate options: save/cancel appear only after editing
+    // Open Translate centered Settings Modal: save/cancel appear only after editing
     app.press("id:expand-cloud.translate")?;
+    app.wait_for("id:ext-settings-modal")?;
     app.wait_for("搜索引擎")?;
     assert!(!app.shows("保存设置"));
     app.press("DeepL")?;
@@ -1202,6 +1331,8 @@ fn extensions_search_toggle_options_separator_icon_picker_install_and_delete() -
     assert!(app.shows("取消更改"));
     app.press("保存设置")?;
     app.wait_for_gone("保存设置", Duration::from_secs(1))?;
+    app.press("id:settings-modal-close")?;
+    app.wait_for_gone("id:ext-settings-modal", Duration::from_secs(1))?;
     assert!(
         state
             .lock()
@@ -1211,8 +1342,12 @@ fn extensions_search_toggle_options_separator_icon_picker_install_and_delete() -
             .any(|(k, v, _)| k == "options" && v.contains("deepl"))
     );
 
-    // Add separator & verify
-    app.press("label:添加分隔线")?;
+    // Add separator via `+` menu & verify right-side buttons
+    assert!(app.shows("安装扩展"));
+    assert!(app.shows("获取扩展"));
+    app.press("id:ext-add-menu")?;
+    app.wait_for("id:ext-new-separator-btn")?;
+    app.press("id:ext-new-separator-btn")?;
     app.wait_for("id:extensions-enabled >> 分隔线")?;
 
     // IconPicker: pick library icon -> verify change("icon", ...)
@@ -1276,7 +1411,9 @@ fn extensions_search_toggle_options_separator_icon_picker_install_and_delete() -
     app.press("确认安装")?;
     app.wait_for("DeepSeek")?;
 
-    // Delete non-builtin extension (LocalHelper)
+    // Delete non-builtin extension (LocalHelper) from inside its settings modal
+    app.press("id:expand-local.helper")?;
+    app.wait_for("id:ext-settings-modal")?;
     app.press("id:delete-local.helper")?;
     app.wait_for("text:/删除「LocalHelper」/")?;
     app.press("确认删除")?;
@@ -1542,6 +1679,9 @@ fn range_and_number_with_unit_controls_work() -> Result<(), String> {
             id: "local.numeric".into(),
             name: "NumericShowcase".into(),
             separator: false,
+            folder: false,
+            folder_items: Vec::new(),
+            parent_folder: None,
             enabled: true,
             builtin: false,
             error: None,
@@ -1685,5 +1825,286 @@ fn backup_and_cloud_sync_ui_flow() -> Result<(), String> {
     assert!(ops.contains(&"inspect:s3".to_owned()));
     assert!(ops.contains(&"restore:s3".to_owned()));
     assert!(ops.contains(&"clear:s3".to_owned()));
+    Ok(())
+}
+
+#[test]
+fn primary_action_left_click_and_right_click_submenu_work() -> Result<(), String> {
+    let mut app = start_viewport::<mioclip_app::PopClipParityOverlayFixture>();
+    app.wait_for("label:Quick Search")?;
+
+    // Left click on primary+submenu runs primary action directly without opening submenu.
+    app.press("label:Quick Search")?;
+    app.wait_for("text:last-action:0")?;
+
+    // Right click on primary+submenu opens dropdown; selecting GitHub runs child id 11.
+    app.right_click("label:Quick Search")?;
+    app.wait_for("Bing")?;
+    app.wait_for("GitHub")?;
+    app.press("GitHub")?;
+    app.wait_for("text:last-action:11")?;
+
+    // Pure submenu opens on click; selecting Lower runs child id 21.
+    app.press("label:Cases")?;
+    app.wait_for("Upper")?;
+    app.wait_for("Lower")?;
+    app.press("Lower")?;
+    app.wait_for("text:last-action:21")?;
+    Ok(())
+}
+
+#[test]
+fn large_type_and_preview_result_bubbles_render_and_copy() -> Result<(), String> {
+    let mut app = start_viewport::<mioclip_app::PopClipParityOverlayFixture>();
+    app.wait_for("id:show-large-btn")?;
+
+    app.press("id:show-large-btn")?;
+    app.wait_for("id:result-bubble")?;
+    app.wait_for("408")?;
+    app.press("id:result-copy-btn")?;
+    app.wait_for("text:copied:408")?;
+    app.press("id:result-close-btn")?;
+    app.wait_for_gone("id:result-bubble", Duration::from_secs(1))?;
+
+    app.press("id:show-preview-btn")?;
+    app.wait_for("id:result-bubble")?;
+    app.wait_for("text:/Line 14/")?;
+    app.press("id:result-close-btn")?;
+    app.wait_for_gone("id:result-bubble", Duration::from_secs(1))?;
+    Ok(())
+}
+
+#[test]
+fn extensions_nested_folders_tree_and_settings_modal_work() -> Result<(), String> {
+    let state = MockBackend::with_sample_data();
+    let mut app = start_app_with(
+        Arc::clone(&state),
+        MockUpdateDriver::with_update("0.2.0"),
+        1,
+    );
+
+    // Create root folder via `+` menu -> auto-opens centered Folder Settings Modal.
+    app.wait_for("id:ext-add-menu")?;
+    app.press("id:ext-add-menu")?;
+    app.wait_for("id:ext-new-folder-btn")?;
+    app.press("id:ext-new-folder-btn")?;
+    app.wait_for("id:ext-settings-modal")?;
+    app.wait_for("保存名称")?;
+
+    // Rename root folder to "工具箱".
+    app.clear("id:folder-name-mioclip.folder.1")?;
+    app.type_text("id:folder-name-mioclip.folder.1", "工具箱")?;
+    app.press("保存名称")?;
+    app.wait_for("id:extensions-enabled >> 工具箱")?;
+
+    // Create nested subfolder inside "工具箱" -> switches modal to folder 2.
+    app.press("id:folder-new-sub-mioclip.folder.1")?;
+    app.wait_for("id:folder-name-mioclip.folder.2")?;
+    app.clear("id:folder-name-mioclip.folder.2")?;
+    app.type_text("id:folder-name-mioclip.folder.2", "子目录")?;
+    app.press("保存名称")?;
+    app.wait_for("id:folder-add-mioclip.folder.2-cloud.translate")?;
+    app.press("id:folder-add-mioclip.folder.2-cloud.translate")?;
+    app.wait_for("text:文件夹 · 1 项")?;
+    app.press("id:settings-modal-close")?;
+    app.wait_for_gone("id:ext-settings-modal", Duration::from_secs(1))?;
+
+    // Collapse root folder -> hides nested subfolder and Translate.
+    app.wait_for("id:extensions-enabled >> 子目录")?;
+    app.wait_for("id:extensions-enabled >> Translate")?;
+    app.press("id:toggle-folder-mioclip.folder.1")?;
+    app.wait_for_gone("子目录", Duration::from_secs(1))?;
+    app.wait_for_gone("Translate", Duration::from_secs(1))?;
+    app.press("id:toggle-folder-mioclip.folder.1")?;
+    app.wait_for("子目录")?;
+    app.wait_for("Translate")?;
+
+    // Delete middle subfolder -> Translate is promoted into "工具箱".
+    app.press("id:expand-mioclip.folder.2")?;
+    app.wait_for("id:ext-settings-modal")?;
+    app.press("id:delete-mioclip.folder.2")?;
+    app.wait_for_gone("id:ext-settings-modal", Duration::from_secs(1))?;
+    app.wait_for_gone("子目录", Duration::from_secs(1))?;
+    app.wait_for("id:extensions-enabled >> Translate")?;
+
+    // Verify Translate now belongs to root folder 工具箱.
+    let parent = state
+        .lock()
+        .unwrap()
+        .snapshot
+        .extensions
+        .iter()
+        .find(|e| e.id == "cloud.translate")
+        .and_then(|e| e.parent_folder.clone());
+    assert_eq!(parent.as_deref(), Some("mioclip.folder.1"));
+
+    let changes = state.lock().unwrap().changes.clone();
+    assert!(changes.iter().any(|(k, v, _)| k == "folderCreate" && v == "mioclip.folder.1"));
+    assert!(changes.iter().any(|(k, v, _)| k == "folderRename" && v.contains("工具箱")));
+    assert!(changes.iter().any(|(k, v, _)| k == "folderRename" && v.contains("子目录")));
+    assert!(changes.iter().any(|(k, v, _)| k == "folderItems" && v.contains("cloud.translate")));
+    assert!(changes.iter().any(|(k, v, _)| k == "folderDelete" && v == "mioclip.folder.2"));
+    Ok(())
+}
+
+#[test]
+fn extensions_direct_row_drag_nests_into_folder() -> Result<(), String> {
+    let state = MockBackend::with_sample_data();
+    let mut app = start_app_with(
+        Arc::clone(&state),
+        MockUpdateDriver::with_update("0.2.0"),
+        1,
+    );
+
+    // Create a folder at row 0 via `+` menu and close its modal.
+    app.wait_for("id:ext-add-menu")?;
+    app.press("id:ext-add-menu")?;
+    app.wait_for("id:ext-new-folder-btn")?;
+    app.press("id:ext-new-folder-btn")?;
+    app.wait_for("id:ext-settings-modal")?;
+    app.press("id:settings-modal-close")?;
+    app.wait_for_gone("id:ext-settings-modal", Duration::from_secs(1))?;
+
+    // Tree order: [mioclip.folder.1 (0), builtin.copy (1), cloud.translate (2), local.helper (3)].
+    // Drag Translate directly (no grip button) upward onto folder center (-64px).
+    app.wait_for("id:row-cloud.translate")?;
+    app.drag(
+        "id:row-cloud.translate",
+        nsh_engine::geometry::point(
+            nsh_engine::geometry::Points(0.0),
+            nsh_engine::geometry::Points(-64.0),
+        ),
+        nsh_testing::DragOptions::default(),
+    )?;
+    app.wait(Duration::from_millis(50))?;
+
+    let parent = state
+        .lock()
+        .unwrap()
+        .snapshot
+        .extensions
+        .iter()
+        .find(|e| e.id == "cloud.translate")
+        .and_then(|e| e.parent_folder.clone());
+    assert_eq!(parent.as_deref(), Some("mioclip.folder.1"));
+
+    // Collapsing the folder hides Translate.
+    app.press("id:toggle-folder-mioclip.folder.1")?;
+    app.wait_for_gone("Translate", Duration::from_secs(1))?;
+    Ok(())
+}
+
+#[test]
+fn overview_preview_expands_nested_folder_and_right_click_submenu() -> Result<(), String> {
+    let state = MockBackend::with_sample_data();
+    state.lock().unwrap().snapshot.preview = Some(vec![
+        ActionOffer {
+            title: "Tools".into(),
+            icon: Some("folder".into()),
+            separator: false,
+            deferred_wait: false,
+            has_submenu: true,
+            primary_action: false,
+            submenu: vec![mioclip_app::backend::MenuEntry {
+                id: 1,
+                title: "Sub".into(),
+                icon: Some("folder".into()),
+                separator: false,
+                deferred_wait: false,
+                primary_action: false,
+                children: vec![mioclip_app::backend::MenuEntry {
+                    id: 2,
+                    title: "Leaf".into(),
+                    icon: None,
+                    separator: false,
+                    deferred_wait: false,
+                    primary_action: false,
+                    children: vec![],
+                }],
+            }],
+        },
+        ActionOffer {
+            title: "Search".into(),
+            icon: Some("search".into()),
+            separator: false,
+            deferred_wait: false,
+            has_submenu: true,
+            primary_action: true,
+            submenu: vec![mioclip_app::backend::MenuEntry {
+                id: 3,
+                title: "Bing".into(),
+                icon: None,
+                separator: false,
+                deferred_wait: false,
+                primary_action: false,
+                children: vec![],
+            }],
+        },
+    ]);
+    let mut app = start_app_with(
+        Arc::clone(&state),
+        MockUpdateDriver::with_update("0.2.0"),
+        0,
+    );
+
+    app.wait_for("id:overview-toolbar-preview")?;
+    app.press("label:Tools")?;
+    app.wait_for("id:dropdown-panel-0")?;
+    app.press("label:Sub")?;
+    app.wait_for("id:dropdown-panel-1")?;
+    app.wait_for("Leaf")?;
+
+    app.right_click("label:Search")?;
+    app.wait_for("id:dropdown-panel-0")?;
+    app.wait_for("Bing")?;
+    Ok(())
+}
+
+#[test]
+fn extensions_active_inactive_sections_collapse_toggle_and_version_error() -> Result<(), String> {
+    let state = MockBackend::with_sample_data();
+    state.lock().unwrap().snapshot.extensions.push(ExtensionItem {
+        version: Some("1.0.0".into()),
+        online: false,
+        id: "cloud.future".into(),
+        name: "FutureExt".into(),
+        separator: false,
+        folder: false,
+        folder_items: Vec::new(),
+        parent_folder: None,
+        enabled: false,
+        builtin: false,
+        error: Some("需要 MioClip v0.9.0 或更高版本 / Requires MioClip v0.9.0 or later".into()),
+        icon: Some("sparkles".into()),
+        custom_icon: None,
+        default_icon: Some("sparkles".into()),
+        description: None,
+        fields: Vec::new(),
+    });
+    let mut app = start_app_with(
+        Arc::clone(&state),
+        MockUpdateDriver::with_update("0.2.0"),
+        1,
+    );
+
+    app.wait_for("id:extensions-enabled")?;
+    assert!(app.screen().matches("id:extensions-enabled >> Translate")?);
+    assert!(app.screen().matches("id:extensions-disabled >> LocalHelper")?);
+    assert!(app.screen().matches("id:extensions-disabled >> FutureExt")?);
+    assert!(
+        app.screen()
+            .matches("id:extensions-disabled >> text:/v0\\.9\\.0/")?
+    );
+    assert!(app.screen().matches("id:delete-cloud.future")?);
+
+    // Collapse & expand the inactive section.
+    app.press("id:extensions-disabled-toggle")?;
+    app.wait_for_gone("id:extensions-disabled", Duration::from_secs(1))?;
+    app.press("id:extensions-disabled-toggle")?;
+    app.wait_for("id:extensions-disabled >> LocalHelper")?;
+
+    // Enabling LocalHelper moves it up into the active section.
+    app.press("label:LocalHelper")?;
+    app.wait_for("id:extensions-enabled >> LocalHelper")?;
     Ok(())
 }

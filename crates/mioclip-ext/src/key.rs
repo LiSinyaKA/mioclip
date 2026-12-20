@@ -30,12 +30,20 @@ const ALIASES: &[(&str, &str)] = &[
     ("js", "javascript"),
     ("lang", "language"),
     ("mac os version", "macos version"),
+    ("min app version", "mioclip version"),
+    ("min mio clip version", "mioclip version"),
+    ("min mioclip version", "mioclip version"),
+    ("minimum mio clip version", "mioclip version"),
+    ("minimum mioclip version", "mioclip version"),
+    ("mio clip version", "mioclip version"),
     ("params", "parameters"),
     ("pass html", "capture html"),
     ("platform", "platforms"),
     ("pop clip version", "popclip version"),
     ("preserve image color", "preserve color"),
     ("regular expression", "regex"),
+    ("required mio clip version", "mioclip version"),
+    ("required mioclip version", "mioclip version"),
     ("required os version", "macos version"),
     ("required software version", "popclip version"),
     ("script interpreter", "interpreter"),
@@ -165,6 +173,10 @@ mod tests {
         assert_eq!(normalize("js"), "javascript");
         assert_eq!(normalize("Java Script File"), "javascript file");
         assert_eq!(normalize("Required Software Version"), "popclip version");
+        assert_eq!(normalize("Required MioClip Version"), "mioclip version");
+        assert_eq!(normalize("minAppVersion"), "mioclip version");
+        assert_eq!(normalize("mioclipVersion"), "mioclip version");
+        assert_eq!(normalize("mioclip version"), "mioclip version");
         assert_eq!(normalize("Pass HTML"), "capture html");
         assert_eq!(normalize("Blocked Apps"), "excluded apps");
         assert_eq!(normalize("id"), "identifier");

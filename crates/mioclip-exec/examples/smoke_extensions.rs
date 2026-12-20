@@ -81,6 +81,8 @@ fn exec_action(
     let inv = Invocation {
         full_text: text,
         matched: text,
+        html: None,
+        markdown: None,
         options: &opts,
         boolean_options: Some(&bundle.boolean_options),
         number_options: None,
@@ -88,6 +90,8 @@ fn exec_action(
         modifiers: Modifiers::default(),
         // Keep `can_paste: false` so `paste-result` writes to clipboard cleanly without sending Ctrl+V.
         can_paste: false,
+        can_cut: false,
+        app_name: "SmokeTest",
         process: "smoke_test.exe",
         copy_shortcut: Default::default(),
         paste_shortcut: Default::default(),
@@ -121,7 +125,7 @@ fn run_show_action(
     let eff = exec_action(bundle, action_idx, text, overrides)
         .unwrap_or_else(|e| panic!("{} failed: {e}", bundle.actions[action_idx].title));
     match eff {
-        Effect::ShowResult { text, pastable } => {
+        Effect::ShowResult { text, pastable, .. } => {
             assert!(!pastable);
             text
         }

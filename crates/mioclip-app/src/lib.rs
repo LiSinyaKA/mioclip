@@ -130,7 +130,8 @@ pub fn ToolbarFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> impl IntoEleme
             separator: false,
             deferred_wait: false,
             has_submenu: false,
-            is_back: false,
+            primary_action: false,
+            submenu: Vec::new(),
         },
         ActionOffer {
             title: "搜索".to_owned(),
@@ -138,7 +139,8 @@ pub fn ToolbarFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> impl IntoEleme
             separator: false,
             deferred_wait: false,
             has_submenu: false,
-            is_back: false,
+            primary_action: false,
+            submenu: Vec::new(),
         },
     ];
     let pressed = signal(0_u64);
@@ -188,8 +190,11 @@ pub fn SelectionBarOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> im
             separator: false,
             deferred_wait: false,
             has_submenu: false,
-            is_back: false,
+            primary_action: false,
+            submenu: Vec::new(),
         }],
+        work_area: None,
+        dynamic_dropdown: None,
     });
     let ctrl = SelectionBarController::new();
     let done = signal(false);
@@ -204,6 +209,7 @@ pub fn SelectionBarOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> im
                 selection_bar_overlay(
                     actions,
                     signal(None),
+                    signal(Vec::new()),
                     ctrl_inner,
                     || 1,
                     move |_| {
@@ -223,6 +229,150 @@ pub fn SelectionBarOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> im
             },
         ))
         .child(when(move || done.get(), || text("overlay-done")))
+}
+
+#[component]
+pub fn PopClipParityOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> impl IntoElement {
+    use crate::ui::action_bar::ResultBubbleState;
+    set_language(1);
+    let actions = signal(ActionBarState {
+        x: 200.0,
+        y: 120.0,
+        rev: 1,
+        place: BarPlace::Below,
+        labels: vec![
+            ActionOffer {
+                title: "Quick Search".to_owned(),
+                icon: Some("search".to_owned()),
+                separator: false,
+                deferred_wait: false,
+                has_submenu: true,
+                primary_action: true,
+                submenu: vec![
+                    crate::backend::MenuEntry {
+                        id: 10,
+                        title: "Bing".to_owned(),
+                        icon: None,
+                        separator: false,
+                        deferred_wait: false,
+                        primary_action: false,
+                        children: Vec::new(),
+                    },
+                    crate::backend::MenuEntry {
+                        id: 11,
+                        title: "GitHub".to_owned(),
+                        icon: None,
+                        separator: false,
+                        deferred_wait: false,
+                        primary_action: false,
+                        children: Vec::new(),
+                    },
+                ],
+            },
+            ActionOffer {
+                title: "Cases".to_owned(),
+                icon: Some("text:Aa".to_owned()),
+                separator: true,
+                deferred_wait: false,
+                has_submenu: true,
+                primary_action: false,
+                submenu: vec![
+                    crate::backend::MenuEntry {
+                        id: 20,
+                        title: "Upper".to_owned(),
+                        icon: None,
+                        separator: false,
+                        deferred_wait: false,
+                        primary_action: false,
+                        children: Vec::new(),
+                    },
+                    crate::backend::MenuEntry {
+                        id: 21,
+                        title: "Lower".to_owned(),
+                        icon: None,
+                        separator: false,
+                        deferred_wait: false,
+                        primary_action: false,
+                        children: Vec::new(),
+                    },
+                ],
+            },
+        ],
+        work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
+        dynamic_dropdown: None,
+    });
+    let result: Signal<Option<ResultBubbleState>> = signal(None);
+    let open_path: Signal<Vec<usize>> = signal(Vec::new());
+    let last_action: Signal<Option<u32>> = signal(None);
+    let last_copied: Signal<String> = signal(String::new());
+    let ctrl = SelectionBarController::new();
+    let preview_lines = (0..15)
+        .map(|i| format!("Line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    view()
+        .w(px(640.0))
+        .h(px(420.0))
+        .gap(px(8.0))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .child(
+                    nsh_base::button()
+                        .test_id("show-large-btn")
+                        .on_press(move || {
+                            result.set(Some(ResultBubbleState {
+                                x: 200.0,
+                                y: 120.0,
+                                rev: 2,
+                                place: BarPlace::Below,
+                                text: "408".to_owned(),
+                                ok: true,
+                                pastable: false,
+                                large: true,
+                                preview: false,
+                                work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
+                            }));
+                        })
+                        .child(text("ShowLarge")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("show-preview-btn")
+                        .on_press(move || {
+                            result.set(Some(ResultBubbleState {
+                                x: 200.0,
+                                y: 120.0,
+                                rev: 3,
+                                place: BarPlace::Below,
+                                text: preview_lines.clone(),
+                                ok: true,
+                                pastable: false,
+                                large: false,
+                                preview: true,
+                                work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
+                            }));
+                        })
+                        .child(text("ShowPreview")),
+                )
+                .child(text(move || match last_action.get() {
+                    Some(id) => format!("last-action:{id}"),
+                    None => "last-action:none".to_owned(),
+                }))
+                .child(text(move || format!("copied:{}", last_copied.get()))),
+        )
+        .child(selection_bar_overlay(
+            actions,
+            result,
+            open_path,
+            ctrl,
+            || 0,
+            move |id| last_action.set(Some(id)),
+            move |txt| last_copied.set(txt),
+            move || result.set(None),
+        ))
 }
 
 #[component]

@@ -4,8 +4,8 @@ use mioclip_ext::{
 };
 use mioclip_runtime::{
     catalog,
-    settings::Settings,
-    types::{entry_id, is_builtin, is_separator},
+    settings::{ExtensionFolder, Settings},
+    types::{FOLDER_ID_PREFIX, entry_id, is_builtin, is_folder, is_separator},
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -204,8 +204,22 @@ pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
             item
         })
         .collect();
-    let default_icon = ext
-        .and_then(|e| e.icon.as_ref())
+    let folder = is_folder(entry)
+        .then(|| settings.extension_folders.iter().find(|f| f.id == id))
+        .flatten();
+    let folder_items: Vec<String> = folder.map(|f| f.items.clone()).unwrap_or_default();
+    let parent_folder = settings
+        .extension_folders
+        .iter()
+        .find(|f| f.items.iter().any(|child| child == &id))
+        .map(|f| f.id.clone());
+    let folder_default_icon = folder
+        .and_then(|f| f.icon.as_deref())
+        .or(folder.map(|_| "folder"))
+        .map(str::to_owned);
+    let default_icon = folder_default_icon
+        .as_ref()
+        .or_else(|| ext.and_then(|e| e.icon.as_ref()))
         .or_else(|| ext.and_then(|e| e.actions.first().and_then(|a| a.icon.as_ref())));
     let custom_icon = settings.extension_icons.get(&id);
     let icon = custom_icon.or(default_icon);
@@ -218,6 +232,9 @@ pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
         "builtin": is_builtin(entry),
         "error": entry.error,
         "separator": is_separator(entry),
+        "folder": is_folder(entry),
+        "folderItems": folder_items,
+        "parentFolder": parent_folder,
         "icon": icon,
         "customIcon": custom_icon,
         "defaultIcon": default_icon,
@@ -519,5 +536,321 @@ pub fn set_icon(
     }
     validate_icon_value(icon)?;
     prefs.extension_icons.insert(id, icon.to_string());
+    Ok(())
+}
+
+fn folder_depth(folders: &[ExtensionFolder], id: &str) -> usize {
+    let mut depth = 0usize;
+    let mut cur = id;
+    let mut seen = std::collections::HashSet::new();
+    while seen.insert(cur) {
+        if let Some(parent) = folders
+            .iter()
+            .find(|f| f.items.iter().any(|c| c == cur))
+        {
+            depth += 1;
+            cur = parent.id.as_str();
+            if depth >= catalog::MAX_FOLDER_DEPTH + 1 {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    depth
+}
+
+fn subtree_height(folders: &[ExtensionFolder], id: &str) -> usize {
+    fn inner(
+        folders: &[ExtensionFolder],
+        id: &str,
+        seen: &mut std::collections::HashSet<String>,
+    ) -> usize {
+        let Some(folder) = folders.iter().find(|f| f.id == id) else {
+            return 0;
+        };
+        if !seen.insert(id.to_owned()) {
+            return 0;
+        }
+        let mut max_child = 0usize;
+        for cid in &folder.items {
+            if cid.starts_with(FOLDER_ID_PREFIX) {
+                max_child = max_child.max(1 + inner(folders, cid, seen));
+            }
+        }
+        seen.remove(id);
+        max_child
+    }
+    if !id.starts_with(FOLDER_ID_PREFIX) {
+        return 0;
+    }
+    let mut seen = std::collections::HashSet::new();
+    inner(folders, id, &mut seen)
+}
+
+fn would_create_cycle(
+    folders: &[ExtensionFolder],
+    target_folder_id: &str,
+    child_id: &str,
+) -> bool {
+    if target_folder_id == child_id {
+        return true;
+    }
+    if !child_id.starts_with(FOLDER_ID_PREFIX) {
+        return false;
+    }
+    let mut stack = vec![child_id];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(cur) = stack.pop() {
+        if cur == target_folder_id {
+            return true;
+        }
+        if !seen.insert(cur) {
+            continue;
+        }
+        if let Some(folder) = folders.iter().find(|f| f.id == cur) {
+            for c in &folder.items {
+                if c.starts_with(FOLDER_ID_PREFIX) {
+                    stack.push(c.as_str());
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn create_folder(
+    entries: &[ExtensionEntry],
+    prefs: &mut Settings,
+    default_name: &str,
+    parent_folder: Option<&str>,
+) -> Result<String, String> {
+    if let Some(pid) = parent_folder {
+        if !prefs.extension_folders.iter().any(|f| f.id == pid) {
+            return Err("找不到父文件夹".into());
+        }
+        if folder_depth(&prefs.extension_folders, pid) + 1 >= catalog::MAX_FOLDER_DEPTH {
+            return Err(format!("文件夹嵌套最多 {} 层", catalog::MAX_FOLDER_DEPTH));
+        }
+    }
+    for entry in entries {
+        let id = entry_id(entry);
+        if !prefs.extension_order.contains(&id) {
+            prefs.extension_order.push(id);
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let id = format!("{FOLDER_ID_PREFIX}{stamp}");
+    let name = default_name.trim();
+    prefs.extension_folders.push(ExtensionFolder {
+        id: id.clone(),
+        name: if name.is_empty() {
+            "文件夹".into()
+        } else {
+            name.to_owned()
+        },
+        icon: Some("folder".into()),
+        items: Vec::new(),
+    });
+    if let Some(pid) = parent_folder {
+        if let Some(parent) = prefs.extension_folders.iter_mut().find(|f| f.id == pid) {
+            parent.items.insert(0, id.clone());
+        }
+        prefs.extension_order.push(id.clone());
+    } else {
+        prefs.extension_order.insert(0, id.clone());
+    }
+    Ok(id)
+}
+
+pub fn rename_folder(prefs: &mut Settings, payload: &str) -> Result<(), String> {
+    let (id, raw_name): (String, String) =
+        serde_json::from_str(payload).map_err(|_| "文件夹名称格式无效")?;
+    let name = raw_name.trim();
+    if name.is_empty() {
+        return Err("文件夹名称不能为空".into());
+    }
+    let folder = prefs
+        .extension_folders
+        .iter_mut()
+        .find(|f| f.id == id)
+        .ok_or("找不到文件夹")?;
+    folder.name = name.to_owned();
+    Ok(())
+}
+
+pub fn delete_folder(prefs: &mut Settings, folder_id: &str) -> Result<(), String> {
+    let idx = prefs
+        .extension_folders
+        .iter()
+        .position(|f| f.id == folder_id)
+        .ok_or("找不到文件夹")?;
+    let removed = prefs.extension_folders.remove(idx);
+    prefs.disabled_extensions.retain(|id| id != folder_id);
+    prefs.extension_icons.remove(folder_id);
+    prefs.extension_order.retain(|id| id != folder_id);
+
+    // If deleted folder lived inside another folder, promote its children into that parent in-place.
+    let mut promoted_into_parent = false;
+    for parent in &mut prefs.extension_folders {
+        if let Some(pos) = parent.items.iter().position(|id| id == folder_id) {
+            parent.items.remove(pos);
+            let mut insert_at = pos;
+            for child_id in &removed.items {
+                if child_id != &parent.id && !parent.items.contains(child_id) {
+                    parent.items.insert(insert_at, child_id.clone());
+                    insert_at += 1;
+                }
+            }
+            promoted_into_parent = true;
+            break;
+        }
+    }
+    if !promoted_into_parent {
+        // Restore former children into the root order so nothing gets lost.
+        let mut insert_at = 0usize;
+        for child_id in removed.items {
+            if !prefs.extension_order.contains(&child_id) {
+                prefs.extension_order.insert(insert_at, child_id);
+                insert_at += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn set_folder_items(
+    entries: &[ExtensionEntry],
+    prefs: &mut Settings,
+    payload: &str,
+) -> Result<(), String> {
+    let (folder_id, raw_items): (String, Vec<String>) =
+        serde_json::from_str(payload).map_err(|_| "文件夹成员格式无效")?;
+    if !prefs.extension_folders.iter().any(|f| f.id == folder_id) {
+        return Err("找不到文件夹".into());
+    }
+    let target_depth = folder_depth(&prefs.extension_folders, &folder_id);
+    let mut seen = std::collections::HashSet::new();
+    let valid_items: Vec<String> = raw_items
+        .into_iter()
+        .filter(|id| {
+            if id.is_empty()
+                || !entries.iter().any(|e| entry_id(e) == *id)
+                || !seen.insert(id.clone())
+            {
+                return false;
+            }
+            if id.starts_with(FOLDER_ID_PREFIX) {
+                if would_create_cycle(&prefs.extension_folders, &folder_id, id) {
+                    return false;
+                }
+                let child_h = subtree_height(&prefs.extension_folders, id);
+                if target_depth + 1 + child_h >= catalog::MAX_FOLDER_DEPTH {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+    for folder in &mut prefs.extension_folders {
+        if folder.id != folder_id {
+            folder.items.retain(|id| !valid_items.contains(id));
+        }
+    }
+    if let Some(target) = prefs
+        .extension_folders
+        .iter_mut()
+        .find(|f| f.id == folder_id)
+    {
+        target.items = valid_items;
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TreeMovePayload {
+    id: String,
+    #[serde(default)]
+    parent_id: Option<String>,
+    #[serde(default)]
+    index: usize,
+}
+
+/// Moves any extension, folder, or separator anywhere in the folder tree,
+/// guarding against cycles and exceeding [`catalog::MAX_FOLDER_DEPTH`].
+pub fn tree_move(
+    entries: &[ExtensionEntry],
+    prefs: &mut Settings,
+    payload: &str,
+) -> Result<(), String> {
+    let req: TreeMovePayload =
+        serde_json::from_str(payload).map_err(|_| "移动参数无效")?;
+    if !entries.iter().any(|e| entry_id(e) == req.id) {
+        return Err("找不到目标项目".into());
+    }
+    let is_moving_folder = req.id.starts_with(FOLDER_ID_PREFIX);
+    if let Some(ref pid) = req.parent_id {
+        if !prefs.extension_folders.iter().any(|f| f.id == *pid) {
+            return Err("找不到目标文件夹".into());
+        }
+        if is_moving_folder {
+            if would_create_cycle(&prefs.extension_folders, pid, &req.id) {
+                return Err("不能将文件夹移动到自身或其子文件夹内".into());
+            }
+            let target_depth = folder_depth(&prefs.extension_folders, pid);
+            let sub_h = subtree_height(&prefs.extension_folders, &req.id);
+            if target_depth + 1 + sub_h >= catalog::MAX_FOLDER_DEPTH {
+                return Err(format!("文件夹嵌套最多 {} 层", catalog::MAX_FOLDER_DEPTH));
+            }
+        }
+    }
+
+    // Remove from any existing parent folder first.
+    for folder in &mut prefs.extension_folders {
+        folder.items.retain(|cid| cid != &req.id);
+    }
+
+    if let Some(pid) = req.parent_id {
+        if let Some(target) = prefs.extension_folders.iter_mut().find(|f| f.id == pid) {
+            let pos = req.index.min(target.items.len());
+            target.items.insert(pos, req.id);
+        }
+    } else {
+        // Moving to root: ensure root ordering contains all root entries in visual order.
+        let in_any_folder: std::collections::HashSet<String> = prefs
+            .extension_folders
+            .iter()
+            .flat_map(|f| f.items.iter().cloned())
+            .collect();
+        let mut root_ids: Vec<String> = entries
+            .iter()
+            .map(entry_id)
+            .filter(|id| !in_any_folder.contains(id))
+            .collect();
+        root_ids.retain(|id| id != &req.id);
+        let pos = req.index.min(root_ids.len());
+        root_ids.insert(pos, req.id.clone());
+
+        // Rebuild extension_order keeping hidden/nested/unavailable IDs preserved at the end.
+        let mut new_order = root_ids.clone();
+        let placed: std::collections::HashSet<&str> =
+            root_ids.iter().map(String::as_str).collect();
+        for old_id in &prefs.extension_order {
+            if !placed.contains(old_id.as_str()) {
+                new_order.push(old_id.clone());
+            }
+        }
+        for entry in entries {
+            let id = entry_id(entry);
+            if !new_order.contains(&id) {
+                new_order.push(id);
+            }
+        }
+        prefs.extension_order = new_order;
+    }
     Ok(())
 }

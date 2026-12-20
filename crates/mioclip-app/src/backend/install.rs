@@ -93,6 +93,13 @@ fn download(source: &str) -> Result<Vec<u8>> {
         .read_to_vec()?)
 }
 fn stage(bytes: &[u8], dir: &Path) -> Result<(TempDir, registry::ExtensionEntry)> {
+    stage_for_app_version(bytes, dir, mioclip_core::manifest::CURRENT_APP_VERSION)
+}
+fn stage_for_app_version(
+    bytes: &[u8],
+    dir: &Path,
+    current_app_version: &str,
+) -> Result<(TempDir, registry::ExtensionEntry)> {
     ensure!(
         !bytes.is_empty() && bytes.len() <= LIMIT,
         "Invalid package size"
@@ -112,6 +119,11 @@ fn stage(bytes: &[u8], dir: &Path) -> Result<(TempDir, registry::ExtensionEntry)
         ext.is_supported_on_current_os(),
         "不支持当前系统 / Unsupported platform"
     );
+    if let Some(req) = ext.required_app_upgrade(current_app_version) {
+        anyhow::bail!(
+            "需要 MioClip v{req} 或更高版本，请先更新主程序 / Requires MioClip v{req} or later"
+        );
+    }
     let compiled = mioclip_ext::compile_extension_in(ext, Some(&entry.path))?;
     ensure!(
         !compiled.actions.is_empty(),
@@ -121,7 +133,7 @@ fn stage(bytes: &[u8], dir: &Path) -> Result<(TempDir, registry::ExtensionEntry)
 }
 pub fn prepare(kind: &str, value: String) -> Result<String> {
     let source = match kind {
-        "file" | "drop" | "bytes" => None,
+        "file" | "drop" | "bytes" | "snippet" => None,
         "url" => Some(value.trim().to_owned()),
         "update" => Some(
             MODEL
@@ -161,6 +173,8 @@ pub fn prepare(kind: &str, value: String) -> Result<String> {
             .take(LIMIT as u64 + 1)
             .read_to_end(&mut bytes)?;
         bytes
+    } else if kind == "snippet" {
+        build_snippet_archive(&value)?
     } else {
         ensure!(value.len() <= LIMIT.div_ceil(3) * 4, "Package too large");
         STANDARD.decode(&value)?
@@ -569,6 +583,36 @@ pub fn uninstall(id: &str) -> Result<()> {
     Ok(())
 }
 
+fn build_snippet_archive(raw: &str) -> Result<Vec<u8>> {
+    let parsed = mioclip_ext::snippet::parse_snippet(raw)
+        .context("无法识别扩展代码片段 / Unrecognised extension snippet")?;
+    let folder_slug: String = parsed
+        .name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(40)
+        .collect();
+    let dir_name = if folder_slug.is_empty() {
+        "Snippet.mioclipext".to_owned()
+    } else {
+        format!("{folder_slug}.mioclipext")
+    };
+    let mut buf = std::io::Cursor::new(Vec::<u8>::new());
+    {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file(format!("{dir_name}/Config.yaml"), opts)?;
+        zip.write_all(parsed.config_yaml.as_bytes())?;
+        if let Some(js) = parsed.module_js {
+            zip.start_file(format!("{dir_name}/module.js"), opts)?;
+            zip.write_all(js.as_bytes())?;
+        }
+        zip.finish()?;
+    }
+    Ok(buf.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -606,5 +650,105 @@ mod tests {
         remove_extension_path(&root, &child).unwrap();
         assert!(!child.exists());
         assert!(outside.exists());
+    }
+
+    #[test]
+    fn snippet_archives_stage_compile_and_populate_js_module_and_primary_submenu() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let js_snippet = r#"// #popclip
+// name: Quick Calc
+// entitlements: [dynamic]
+exports.actions = (input) => {
+  const expr = input.text.trim();
+  if (!/^\d+\s*\*\s*\d+$/.test(expr)) return [];
+  const val = String(eval(expr));
+  return [{
+    title: `= ${val}`,
+    icon: `text:= ${val}`,
+    code: () => popclip.showText(val, { style: "large" })
+  }];
+};
+"#;
+        let js_bytes = build_snippet_archive(js_snippet).unwrap();
+        let (_tmp1, entry1) = stage(&js_bytes, dir.path()).unwrap();
+        assert_eq!(entry1.name, "Quick Calc");
+        assert!(entry1.path.join("module.js").is_file());
+        let compiled1 =
+            mioclip_ext::compile_extension_in(entry1.extension.as_ref().unwrap(), Some(&entry1.path))
+                .unwrap();
+        let mioclip_ext::runtime::CompiledKind::Module { source } = &compiled1.actions[0].kind else {
+            panic!("expected CompiledKind::Module");
+        };
+        let opts = std::collections::HashMap::new();
+        let inv = mioclip_exec::Invocation {
+            full_text: "12 * 34",
+            matched: "12 * 34",
+            html: None,
+            markdown: None,
+            options: &opts,
+            boolean_options: None,
+            number_options: None,
+            item: None,
+            modifiers: mioclip_ext::keycombo::Modifiers::default(),
+            can_paste: true,
+            can_cut: true,
+            app_name: "Test",
+            process: "test.exe",
+            copy_shortcut: Default::default(),
+            paste_shortcut: Default::default(),
+            paste_settle_ms: None,
+        };
+        let populated =
+            mioclip_exec::module_rt::populate_module(source, Some(&entry1.path), &inv, 50).unwrap();
+        assert_eq!(populated.len(), 1);
+        assert_eq!(populated[0].title, "= 408");
+
+        let yaml_snippet = r#"# popclip
+name: Quick Search
+icon: magnifyingglass
+url: https://www.google.com/search?q=***
+submenu:
+  - title: Bing
+    url: https://www.bing.com/search?q=***
+  - title: GitHub
+    url: https://github.com/search?q=***
+"#;
+        let yaml_bytes = build_snippet_archive(yaml_snippet).unwrap();
+        let (_tmp2, entry2) = stage(&yaml_bytes, dir.path()).unwrap();
+        assert_eq!(entry2.name, "Quick Search");
+        let compiled2 =
+            mioclip_ext::compile_extension_in(entry2.extension.as_ref().unwrap(), Some(&entry2.path))
+                .unwrap();
+        assert!(matches!(
+            compiled2.actions[0].kind,
+            mioclip_ext::runtime::CompiledKind::Url { .. }
+        ));
+        assert_eq!(compiled2.actions[0].submenu.len(), 2);
+    }
+
+    #[test]
+    fn stage_enforces_mioclip_version_and_ignores_popclip_version() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let gated_yaml = r#"# mioclip
+name: Needs 0.2.0
+mioclip version: "0.2.0"
+url: https://example.com/search?q=***
+"#;
+        let gated_bytes = build_snippet_archive(gated_yaml).unwrap();
+        let err = stage_for_app_version(&gated_bytes, dir.path(), "0.1.6")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("0.2.0"), "unexpected error: {err}");
+        assert!(stage_for_app_version(&gated_bytes, dir.path(), "0.2.0").is_ok());
+
+        let popclip_yaml = r#"# popclip
+name: Imported PopClip
+popclip version: 6159
+url: https://example.com/search?q=***
+"#;
+        let popclip_bytes = build_snippet_archive(popclip_yaml).unwrap();
+        assert!(stage_for_app_version(&popclip_bytes, dir.path(), "0.1.6").is_ok());
     }
 }

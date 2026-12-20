@@ -33,7 +33,19 @@ mod session;
 
 pub use backup::ClipboardBackup;
 pub(crate) use session::{holder_name, holder_window, note_slow_holder};
-pub use session::{read_text, write_text};
+pub use session::{extract_cf_html_fragment, read_html, read_text, write_text};
+
+static LAST_CAPTURED_HTML: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub(super) fn set_last_captured_html(html: Option<String>) {
+    if let Ok(mut slot) = LAST_CAPTURED_HTML.lock() {
+        *slot = html;
+    }
+}
+
+pub fn take_last_captured_html() -> Option<String> {
+    LAST_CAPTURED_HTML.lock().ok().and_then(|mut s| s.take())
+}
 
 use windows::Win32::System::DataExchange::{GetClipboardOwner, GetClipboardSequenceNumber};
 use windows::Win32::UI::Input::KeyboardAndMouse::{

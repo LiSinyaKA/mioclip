@@ -16,6 +16,7 @@
 pub mod builtin;
 pub mod http;
 pub mod javascript;
+pub mod module_rt;
 pub mod shell;
 pub mod steps;
 
@@ -46,6 +47,10 @@ pub struct Invocation<'a> {
     /// the `regex` match. Usually, but not always, a substring of `full_text`
     /// — a `url` requirement can add a scheme that was never selected.
     pub matched: &'a str,
+    /// Optional HTML fragment captured from Windows `CF_HTML`.
+    pub html: Option<&'a str>,
+    /// Optional Markdown converted from `html`.
+    pub markdown: Option<&'a str>,
     /// Resolved option values, by identifier.
     pub options: &'a HashMap<String, String>,
     /// Option identifiers whose declared config type is `boolean`.
@@ -62,6 +67,10 @@ pub struct Invocation<'a> {
     /// Whether the source app can accept a paste. Governs whether
     /// `paste-result` pastes or falls back to copying.
     pub can_paste: bool,
+    /// Whether the source app can accept a cut.
+    pub can_cut: bool,
+    /// Human-readable foreground app name (e.g. `"chrome"` / `"Notepad"`).
+    pub app_name: &'a str,
     /// Foreground process the selection came from, lowercased basename
     /// (`"chrome.exe"`). PopClip calls the equivalent the bundle identifier;
     /// scripts receive it as an environment variable.
@@ -100,6 +109,8 @@ pub enum Effect {
     ShowResult {
         text: String,
         pastable: bool,
+        large: bool,
+        preview: bool,
     },
     /// Replace the toolbar with a dynamic submenu of clickable items.
     ShowMenu {
@@ -157,7 +168,7 @@ pub fn run(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Effect, Exec
     if let Some(step) = action.before {
         steps::before(step, inv)?;
     }
-    let (result, explicit_show, menu_items) = perform(action, inv)?;
+    let (result, explicit_show, show_large, show_preview, menu_items) = perform(action, inv)?;
     if let Some(items) = menu_items
         && !items.is_empty()
     {
@@ -168,6 +179,8 @@ pub fn run(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Effect, Exec
         None if explicit_show => Ok(result.map_or(Effect::None, |text| Effect::ShowResult {
             text,
             pastable: false,
+            large: show_large,
+            preview: show_preview,
         })),
         None => Ok(Effect::None),
     }
@@ -184,16 +197,18 @@ pub fn run_menu_item(item: &MenuItem, inv: &Invocation<'_>) -> Result<Effect, Ex
         "show" => Ok(Effect::ShowResult {
             text: item.value.clone(),
             pastable: inv.can_paste,
+            large: false,
+            preview: false,
         }),
         _ => steps::after(Step::CopyResult, Some(&item.value), inv, false),
     }
 }
 
-/// The action itself. `(text, explicit_show, menu_items)`.
+/// The action itself. `(text, explicit_show, show_large, show_preview, menu_items)`.
 fn perform(
     action: &CompiledAction,
     inv: &Invocation<'_>,
-) -> Result<(Option<String>, bool, Option<Vec<MenuItem>>), ExecError> {
+) -> Result<(Option<String>, bool, bool, bool, Option<Vec<MenuItem>>), ExecError> {
     match &action.kind {
         CompiledKind::Url { template, flags } => {
             // Holding Alt asks for an exact-phrase search; the config
@@ -204,7 +219,7 @@ fn perform(
             };
             let target = url::expand(template, inv.matched, inv.options, flags);
             open::url(&target)?;
-            Ok((None, false, None))
+            Ok((None, false, false, false, None))
         }
 
         CompiledKind::Keys { steps } => {
@@ -215,17 +230,17 @@ fn perform(
                     "some chords have no key on the active keyboard layout"
                 );
             }
-            Ok((None, false, None))
+            Ok((None, false, false, false, None))
         }
 
         CompiledKind::Builtin { command } => {
-            Ok((run_builtin(builtin::parse(command)?, inv)?, false, None))
+            Ok((run_builtin(builtin::parse(command)?, inv)?, false, false, false, None))
         }
 
         // A label. Several official extensions exist only to compute and show
         // a value, so this is a legitimate action, not a stub.
         CompiledKind::Display | CompiledKind::Submenu { .. } | CompiledKind::Separator => {
-            Ok((None, false, None))
+            Ok((None, false, false, false, None))
         }
 
         CompiledKind::Shell {
@@ -242,6 +257,8 @@ fn perform(
                 inv,
             )?,
             false,
+            false,
+            false,
             None,
         )),
 
@@ -252,9 +269,28 @@ fn perform(
                 action.identifier.as_deref(),
                 inv,
             )?;
-            Ok((out.text, out.explicit_show, out.menu_items))
+            Ok((out.text, out.explicit_show, out.show_large, out.show_preview, out.menu_items))
         }
-        CompiledKind::Module { .. } => Err(ExecError::NotImplemented("JavaScript module")),
+        CompiledKind::Module { source } => {
+            match module_rt::execute_module_action(
+                source,
+                action.base.as_deref(),
+                &[0],
+                action.after,
+                action.restore_pasteboard,
+                None,
+                inv,
+            )? {
+                Effect::ShowResult {
+                    text,
+                    large,
+                    preview,
+                    ..
+                } => Ok((Some(text), true, large, preview, None)),
+                Effect::ShowMenu { items } => Ok((None, false, false, false, Some(items))),
+                _ => Ok((None, false, false, false, None)),
+            }
+        }
 
         CompiledKind::Unsupported { kind, reason } => Err(ExecError::Unsupported { kind, reason }),
     }
@@ -320,21 +356,27 @@ mod tests {
             before: None,
             after: None,
             stay_visible: false,
+            capture_html: false,
             restore_pasteboard: false,
             from_option: None,
             icon_field: None,
             title_field: None,
+            submenu: Vec::new(),
             base: None,
         };
         let inv = Invocation {
             full_text: "文本",
             matched: "文本",
+            html: None,
+            markdown: None,
             options: &options,
             boolean_options: None,
             number_options: None,
             item: None,
             modifiers: Modifiers::default(),
             can_paste: false,
+            can_cut: false,
+            app_name: "notepad",
             process: "notepad.exe",
             copy_shortcut: Default::default(),
             paste_shortcut: Default::default(),
@@ -346,6 +388,8 @@ mod tests {
             Effect::ShowResult {
                 text: "wén běn".into(),
                 pastable: false,
+                large: false,
+                preview: false,
             }
         );
     }

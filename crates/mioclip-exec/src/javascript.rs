@@ -370,7 +370,83 @@ const WEB_POLYFILLS: &str = r##"
 pub(super) struct JsOutcome {
     pub text: Option<String>,
     pub explicit_show: bool,
+    pub show_large: bool,
+    pub show_preview: bool,
     pub menu_items: Option<Vec<crate::MenuItem>>,
+}
+
+pub(crate) fn build_input_json(inv: &Invocation<'_>) -> serde_json::Value {
+    let urls: Vec<String> = mioclip_ext::detect::find_urls(inv.full_text)
+        .into_iter()
+        .map(mioclip_ext::detect::normalize_validated_url)
+        .collect();
+    let emails: Vec<&str> = mioclip_ext::detect::find_emails(inv.full_text);
+    let mut paths: Vec<String> = Vec::new();
+    let whole_exp = mioclip_ext::detect::expand_path(inv.full_text);
+    if !whole_exp.trim().is_empty() && mioclip_ext::detect::path_exists(&whole_exp) {
+        paths.push(whole_exp);
+    } else if inv.full_text.contains('\n') {
+        for line in inv.full_text.lines().take(20) {
+            let exp = mioclip_ext::detect::expand_path(line);
+            if !exp.trim().is_empty() && mioclip_ext::detect::path_exists(&exp) {
+                paths.push(exp);
+            }
+        }
+    }
+    let non_http_urls: Vec<String> = inv
+        .full_text
+        .split_whitespace()
+        .filter_map(|tok| {
+            let clean = tok.trim_matches(|c: char| matches!(c, '(' | ')' | '<' | '>' | '"' | '\'' | ',' | ';'));
+            let (scheme, rest) = clean.split_once(':')?;
+            if scheme.len() >= 2
+                && scheme.chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.')
+                && !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "c" | "d" | "e" | "f")
+                && (rest.starts_with("//") || scheme.eq_ignore_ascii_case("mailto"))
+            {
+                Some(clean.to_owned())
+            } else {
+                None
+            }
+        })
+        .collect();
+    serde_json::json!({
+        "text": inv.matched,
+        "matched": inv.matched,
+        "matchedText": inv.matched,
+        "fullText": inv.full_text,
+        "html": inv.html.unwrap_or(""),
+        "markdown": inv.markdown.unwrap_or(""),
+        "rtf": "",
+        "data": {
+            "urls": urls,
+            "nonHttpUrls": non_http_urls,
+            "emails": emails,
+            "paths": paths,
+            "matchedText": inv.matched,
+        }
+    })
+}
+
+pub(crate) fn build_context_json(inv: &Invocation<'_>) -> serde_json::Value {
+    serde_json::json!({
+        "appName": inv.app_name,
+        "appIdentifier": inv.process,
+        "process": inv.process,
+        "canPaste": inv.can_paste,
+        "canCut": inv.can_cut,
+        "hasFormatting": inv.html.is_some_and(|h| !h.trim().is_empty()),
+    })
+}
+
+pub(crate) fn build_modifiers_json(inv: &Invocation<'_>) -> serde_json::Value {
+    serde_json::json!({
+        "shift": inv.modifiers.shift,
+        "control": inv.modifiers.ctrl,
+        "option": inv.modifiers.alt,
+        "alt": inv.modifiers.alt,
+        "command": false,
+    })
 }
 
 #[cfg(test)]
@@ -431,6 +507,8 @@ pub(super) fn run_outcome(
     // Track text passed to showText / showSuccess / showMenu if script doesn't explicitly return
     let last_shown_text: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let explicit_show: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
+    let show_large: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
+    let show_preview: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
     let explicit_failure: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let menu_items: Rc<RefCell<Option<Vec<crate::MenuItem>>>> = Rc::new(RefCell::new(None));
 
@@ -811,15 +889,21 @@ pub(super) fn run_outcome(
         // 8. Native showText and showFailure recorders
         let shown_slot = Rc::clone(&last_shown_text);
         let explicit_show_slot = Rc::clone(&explicit_show);
-        let show_text_fn =
-            Function::new(ctx.clone(), move |text: String, is_explicit: bool| -> String {
+        let large_slot = Rc::clone(&show_large);
+        let preview_slot = Rc::clone(&show_preview);
+        let show_text_fn = Function::new(
+            ctx.clone(),
+            move |text: String, is_explicit: bool, large: bool, preview: bool| -> String {
                 *shown_slot.borrow_mut() = Some(text.clone());
                 if is_explicit && !text.is_empty() {
                     *explicit_show_slot.borrow_mut() = true;
+                    *large_slot.borrow_mut() = large;
+                    *preview_slot.borrow_mut() = preview;
                 }
                 text
-            })
-            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+            },
+        )
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
         globals
             .set("__mioclip_native_show_text", show_text_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
@@ -899,8 +983,9 @@ pub(super) fn run_outcome(
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
         // 11. Inject environment bootstrap
-        let text_json = serde_json::to_string(inv.matched).unwrap_or_else(|_| "\"\"".into());
-        let full_text_json = serde_json::to_string(inv.full_text).unwrap_or_else(|_| "\"\"".into());
+        let input_json = serde_json::to_string(&build_input_json(inv)).unwrap_or_else(|_| "{}".into());
+        let context_json = serde_json::to_string(&build_context_json(inv)).unwrap_or_else(|_| "{}".into());
+        let modifiers_json = serde_json::to_string(&build_modifiers_json(inv)).unwrap_or_else(|_| "{}".into());
         let identifier_json =
             serde_json::to_string(identifier.unwrap_or_default()).unwrap_or_else(|_| "\"\"".into());
         let process_json = serde_json::to_string(inv.process).unwrap_or_else(|_| "\"\"".into());
@@ -966,12 +1051,9 @@ pub(super) fn run_outcome(
 
 // MioClip & PopClip runtime objects
 globalThis.mioclip = {{
-    input: {{
-        text: {text_json},
-        matched: {text_json},
-        matchedText: {text_json},
-        fullText: {full_text_json}
-    }},
+    input: {input_json},
+    context: {context_json},
+    modifiers: {modifiers_json},
     options: __mioclip_options_obj,
     item: {item_json},
     actionIdentifier: {identifier_json},
@@ -1003,8 +1085,11 @@ globalThis.mioclip = {{
     pressKey: function(combo) {{
         return __mioclip_native_press_key(String(combo));
     }},
-    showText: function(text) {{
-        return __mioclip_native_show_text(String(text), true);
+    showText: function(text, opts) {{
+        var o = (opts && typeof opts === "object") ? opts : null;
+        var large = !!(o && o.style === "large");
+        var preview = !!(o && o.preview);
+        return __mioclip_native_show_text(String(text), true, large, preview);
     }},
     showMenu: function(items) {{
         if (!Array.isArray(items)) return false;
@@ -1025,7 +1110,7 @@ globalThis.mioclip = {{
     }},
     showSuccess: function(text) {{
         if (typeof text !== "undefined" && text !== null) {{
-            __mioclip_native_show_text(String(text), false);
+            __mioclip_native_show_text(String(text), false, false, false);
         }}
     }},
     showFailure: function(text) {{
@@ -1081,17 +1166,20 @@ globalThis.mioclip = {{
 }};
 
 globalThis.fetch = globalThis.mioclip.fetch;
+globalThis.mioclip.pasteboard = globalThis.mioclip.clipboard;
 globalThis.mioclip.run.supportsStdin = true;
 globalThis.mioclip.spawn.supportsStdin = true;
 
 // PopClip standard specification alignment
 globalThis.popclip = {{
-    input: {{
-        text: {full_text_json},
-        matchedText: {text_json},
-        matched: {text_json}
-    }},
+    input: Object.assign({{}}, globalThis.mioclip.input, {{
+        text: globalThis.mioclip.input.fullText
+    }}),
+    context: globalThis.mioclip.context,
+    modifiers: globalThis.mioclip.modifiers,
     options: globalThis.mioclip.options,
+    clipboard: globalThis.mioclip.clipboard,
+    pasteboard: globalThis.mioclip.clipboard,
     pressKey: globalThis.mioclip.pressKey,
     run: globalThis.mioclip.run,
     spawn: globalThis.mioclip.spawn,
@@ -1110,14 +1198,7 @@ globalThis.popclip = {{
 }};
 
 // PopClip global pasteboard object
-globalThis.pasteboard = {{
-    get text() {{
-        return __mioclip_native_clip_read();
-    }},
-    set text(val) {{
-        __mioclip_native_clip_write(String(val));
-    }}
-}};
+globalThis.pasteboard = globalThis.mioclip.clipboard;
 
 globalThis.sleep = function(ms) {{
     return new Promise(function(resolve) {{
@@ -1213,6 +1294,8 @@ globalThis.sleep = function(ms) {{
         Ok(JsOutcome {
             text,
             explicit_show: *explicit_show.borrow(),
+            show_large: *show_large.borrow(),
+            show_preview: *show_preview.borrow(),
             menu_items: menu_items.borrow().clone(),
         })
     })
@@ -1267,12 +1350,16 @@ mod tests {
         Invocation {
             full_text: full,
             matched,
+            html: None,
+            markdown: None,
             options,
             boolean_options: None,
             number_options: None,
             item: None,
             modifiers: Modifiers::default(),
             can_paste: true,
+            can_cut: true,
+            app_name: "test",
             process: "test.exe",
             copy_shortcut: Default::default(),
             paste_shortcut: Default::default(),
@@ -1768,7 +1855,63 @@ mod tests {
             crate::Effect::ShowResult {
                 text: "255".into(),
                 pastable: inv.can_paste,
+                large: false,
+                preview: false,
             }
         );
+    }
+
+    #[test]
+    fn javascript_exposes_input_data_context_modifiers_and_show_text_options() {
+        let options = HashMap::new();
+        let inv = Invocation {
+            html: Some("<b>Hi</b>"),
+            markdown: Some("**Hi**"),
+            modifiers: Modifiers {
+                shift: true,
+                alt: true,
+                ..Default::default()
+            },
+            app_name: "Chrome",
+            ..test_inv(
+                "visit https://example.com mail a@b.co",
+                "visit https://example.com mail a@b.co",
+                &options,
+            )
+        };
+        let out = run_outcome(
+            &ScriptSource::Inline(
+                r#"
+const info = {
+  urls: popclip.input.data.urls,
+  emails: popclip.input.data.emails,
+  html: popclip.input.html,
+  md: popclip.input.markdown,
+  shift: popclip.modifiers.shift,
+  alt: popclip.modifiers.alt,
+  app: popclip.context.appName,
+  fmt: popclip.context.hasFormatting
+};
+popclip.showText(JSON.stringify(info), { style: "large", preview: true });
+"#
+                .into(),
+            ),
+            None,
+            None,
+            &inv,
+        )
+        .unwrap();
+        assert!(out.explicit_show);
+        assert!(out.show_large);
+        assert!(out.show_preview);
+        let parsed: serde_json::Value = serde_json::from_str(out.text.as_deref().unwrap()).unwrap();
+        assert_eq!(parsed["urls"][0], "https://example.com");
+        assert_eq!(parsed["emails"][0], "a@b.co");
+        assert_eq!(parsed["html"], "<b>Hi</b>");
+        assert_eq!(parsed["md"], "**Hi**");
+        assert_eq!(parsed["shift"], true);
+        assert_eq!(parsed["alt"], true);
+        assert_eq!(parsed["app"], "Chrome");
+        assert_eq!(parsed["fmt"], true);
     }
 }

@@ -13,7 +13,20 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+
+/// A user-created toolbar folder grouping multiple extensions into a hover submenu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionFolder {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub items: Vec<String>,
+}
 
 /// Bumped when a change needs migrating rather than merely defaulting.
 pub const CURRENT_VERSION: u64 = 1;
@@ -146,6 +159,8 @@ pub struct Settings {
     pub extension_sources: std::collections::HashMap<String, String>,
     /// Custom icon or display overrides for extensions (ext_id -> icon_name or "text").
     pub extension_icons: std::collections::HashMap<String, String>,
+    /// User-created folders grouping extensions into vertical hover submenus.
+    pub extension_folders: Vec<ExtensionFolder>,
     /// List of application capture strategy rules for the current OS.
     pub app_rules: Vec<mioclip_core::AppRule>,
     /// Application rules belonging to other operating systems, preserved across
@@ -195,6 +210,7 @@ impl Default for Settings {
             local_extension_options: std::collections::HashMap::new(),
             extension_sources: std::collections::HashMap::new(),
             extension_icons: std::collections::HashMap::new(),
+            extension_folders: Vec::new(),
             app_rules: Vec::new(),
             other_platform_app_rules: std::collections::HashMap::new(),
             excluded_urls: Vec::new(),
@@ -224,6 +240,7 @@ const KNOWN: &[&str] = &[
     "local extension options",
     "extension sources",
     "extension icons",
+    "extension folders",
     "app rules",
     "excluded urls",
     "theme",
@@ -254,6 +271,9 @@ impl Settings {
         self.local_extension_options.remove(id);
         self.extension_sources.remove(id);
         self.extension_icons.remove(id);
+        for folder in &mut self.extension_folders {
+            folder.items.retain(|x| x != id);
+        }
     }
 
     /// Returns syncable extension options overlaid with secret and machine-local (`Path`) options.
@@ -431,6 +451,27 @@ impl Settings {
             }
             Some(other) => warnings.push(format!(
                 "\"extension icons\" should be an object of strings, found {other}"
+            )),
+        }
+
+        match map.get("extension folders") {
+            None => {}
+            Some(Value::Array(items)) => {
+                for item in items {
+                    match serde_json::from_value::<ExtensionFolder>(item.clone()) {
+                        Ok(mut folder) if !folder.id.trim().is_empty() => {
+                            let mut seen = std::collections::HashSet::new();
+                            folder.items.retain(|id| seen.insert(id.clone()));
+                            settings.extension_folders.push(folder);
+                        }
+                        _ => warnings.push(format!(
+                            "\"extension folders\" contains invalid entry {item}; skipping it"
+                        )),
+                    }
+                }
+            }
+            Some(other) => warnings.push(format!(
+                "\"extension folders\" should be an array of objects, found {other}"
             )),
         }
 
@@ -631,6 +672,7 @@ impl Settings {
             "local extension options": self.local_extension_options,
             "extension sources": self.extension_sources,
             "extension icons": self.extension_icons,
+            "extension folders": self.extension_folders,
             "app rules": app_rules_val,
             "excluded urls": self.excluded_urls,
             "theme": self.theme,
@@ -668,6 +710,7 @@ impl Settings {
                 | "extension options"
                 | "extension sources"
                 | "extension icons"
+                | "extension folders"
                 | "app rules"
                 | "excluded urls"
                 | "language"
@@ -1114,6 +1157,7 @@ mod tests {
             bar_offset: -4,
             extension_order: vec!["mioclip.paste".into(), "a.popclipext".into()],
             disabled_extensions: vec!["b.popclipext".into()],
+            extension_folders: Vec::new(),
             extension_options: [(
                 "com.mioclip.search".into(),
                 [("engine".into(), "google".into())].into(),
@@ -1232,6 +1276,32 @@ mod tests {
         assert!(!settings.local_extension_options.contains_key(id));
         assert!(!settings.extension_sources.contains_key(id));
         assert!(!settings.extension_icons.contains_key(id));
+    }
+
+    #[test]
+    fn extension_folders_round_trip_and_cleanup_on_remove() {
+        let mut settings = Settings::default();
+        settings.extension_folders.push(ExtensionFolder {
+            id: "mioclip.folder.1".into(),
+            name: "Tools".into(),
+            icon: Some("wrench".into()),
+            items: vec!["com.test.a".into(), "com.test.b".into()],
+        });
+
+        let synced = settings.sync_value();
+        assert_eq!(synced["extension folders"].as_array().unwrap().len(), 1);
+        let (reloaded, warnings) = Settings::from_value(&synced);
+        assert!(warnings.is_empty());
+        assert_eq!(reloaded.extension_folders, settings.extension_folders);
+
+        // Missing key stays backward compatible (empty vec).
+        let (legacy, leg_warnings) = Settings::from_value(&json!({ "version": 1 }));
+        assert!(leg_warnings.is_empty());
+        assert!(legacy.extension_folders.is_empty());
+
+        let mut cleaned = reloaded;
+        cleaned.remove_extension("com.test.a");
+        assert_eq!(cleaned.extension_folders[0].items, vec!["com.test.b"]);
     }
 
     #[test]

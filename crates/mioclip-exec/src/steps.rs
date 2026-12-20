@@ -179,6 +179,8 @@ pub fn after(
                 // Only a preview offers click-to-paste, and only where a paste
                 // would land somewhere.
                 pastable: step == Step::PreviewResult && inv.can_paste,
+                large: false,
+                preview: step == Step::PreviewResult,
             }
         }
 

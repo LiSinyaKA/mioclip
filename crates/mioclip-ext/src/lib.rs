@@ -10,6 +10,7 @@ pub mod model;
 pub mod registry;
 pub mod requirement;
 pub mod runtime;
+pub mod snippet;
 pub use mioclip_core::tld;
 pub mod url;
 

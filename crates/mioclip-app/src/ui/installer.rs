@@ -13,7 +13,7 @@ use nsh_core::{
 
 use crate::{
     backend::{AppBackend, BatchUpdatePreview, InstallPreview},
-    i18n::{english, t_owned, tr},
+    i18n::{english, tr},
     ui::{
         controls::{choice, modal_dialog, style_toolbar_button},
         icons::{IconName, icon},
@@ -193,6 +193,21 @@ impl InstallerController {
         self.spawn_task(async move {
             me.prepare_with("drop", uri, tr("正在检查扩展包…", "Inspecting package…"))
                 .await;
+        });
+    }
+
+    pub fn prepare_snippet(&self, snippet: String) {
+        if self.in_progress() {
+            return;
+        }
+        let me = self.clone();
+        self.spawn_task(async move {
+            me.prepare_with(
+                "snippet",
+                snippet,
+                tr("正在解析扩展片段…", "Inspecting snippet…"),
+            )
+            .await;
         });
     }
 
@@ -407,14 +422,18 @@ impl InstallerController {
         let trigger_btn = style_toolbar_button(button())
             .test_id("installer-add")
             .flex_row()
-            .gap(px(2.0))
-            .px_2()
-            .accessibility_label(move || Some(t_owned("安装扩展")))
+            .gap(px(4.0))
+            .px(px(10.0))
+            .accessibility_label(move || {
+                Some(SharedString::from(tr("安装扩展", "Install extension")))
+            })
             .disabled(move || disabled_rx.get())
-            .tooltip(crate::ui::controls::button_tooltip(move || {
-                t_owned("安装扩展")
-            }))
-            .child(icon(IconName::Plus, 15.0, 2.0, move || theme().foreground))
+            .child(
+                text(move || SharedString::from(tr("安装扩展", "Install extension")))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || theme().foreground),
+            )
             .child(icon(IconName::ChevronDown, 11.0, 1.8, move || {
                 theme().muted_foreground
             }));
@@ -428,7 +447,7 @@ impl InstallerController {
                 }
             })
             .placement(Placement::Bottom)
-            .align(Align::Start)
+            .align(Align::End)
             .offset(px(5.0))
             .popup_style(|s| {
                 s.rounded(px(8.0))

@@ -54,7 +54,7 @@ pub enum Step {
 }
 
 impl Step {
-    fn parse(raw: &str) -> Option<Self> {
+    pub fn parse(raw: &str) -> Option<Self> {
         Some(match raw.trim().to_ascii_lowercase().as_str() {
             "cut" => Self::Cut,
             "copy" => Self::Copy,
@@ -126,11 +126,9 @@ pub enum ActionKind {
     Builtin {
         command: String,
     },
-    /// The action lives in a JavaScript module the config points at. Loading it
-    /// needs a JS engine, so for now this records the dependency rather than
-    /// pretending the extension is broken.
+    /// The action lives in a JavaScript module (file path or inline source).
     Module {
-        path: String,
+        source: ScriptSource,
     },
     /// Shows a label and does nothing when clicked. Legitimate: several
     /// official extensions exist only to display a computed value.
@@ -161,10 +159,13 @@ pub struct Action {
     pub before: Option<Step>,
     pub after: Option<Step>,
     pub stay_visible: bool,
+    pub capture_html: bool,
     pub restore_pasteboard: bool,
     pub from_option: Option<String>,
     pub icon_field: Option<String>,
     pub title_field: Option<String>,
+    /// Optional submenu attached alongside a primary action (opened via right-click).
+    pub submenu: Vec<Action>,
     pub kind: ActionKind,
 }
 
@@ -296,11 +297,14 @@ impl Platform {
 #[derive(Debug, Clone)]
 pub struct Extension {
     pub version: Option<String>,
+    pub min_mioclip_version: Option<String>,
     pub name: String,
     pub identifier: Option<String>,
     pub icon: Option<String>,
     pub description: Option<String>,
     pub platforms: Vec<Platform>,
+    pub entitlements: Vec<String>,
+    pub capture_html: bool,
     pub options: Vec<OptionDef>,
     pub actions: Vec<Action>,
 }
@@ -320,6 +324,16 @@ impl Extension {
         return self.platforms.contains(&Platform::Linux);
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         return true;
+    }
+
+    /// Returns `Some(required_version)` if `min_mioclip_version` is strictly newer
+    /// than `current_app_version`. PopClip's macOS build number (`popclip version`)
+    /// is intentionally ignored.
+    pub fn required_app_upgrade(&self, current_app_version: &str) -> Option<String> {
+        mioclip_core::manifest::app_upgrade_needed(
+            self.min_mioclip_version.as_deref(),
+            current_app_version,
+        )
     }
 }
 
@@ -367,10 +381,16 @@ impl Extension {
             extension: Extension {
                 name,
                 version: root.get("version").and_then(as_string),
+                min_mioclip_version: root.get("mioclip version").and_then(as_version_string),
                 identifier: root.get("identifier").and_then(as_string),
                 icon: root.get("icon").and_then(as_string),
                 description: localized(root.get("description")),
                 platforms,
+                entitlements: string_list(root.get("entitlements")),
+                capture_html: root
+                    .get("capture html")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 options: build_options(root, &mut warnings),
                 actions,
             },
@@ -414,8 +434,10 @@ fn collect_action_values(root: &Value) -> Vec<Value> {
                         target.insert((*key).to_string(), inherited.clone());
                     }
                 }
-                // Top-level submenu extension: fall back to extension name/icon when title/icon absent.
-                if target.get("submenu").is_some_and(Value::is_array) {
+                // Top-level submenu or module extension: fall back to extension name/icon.
+                if target.get("submenu").is_some_and(Value::is_array)
+                    || target.get("module").is_some()
+                {
                     if !target.contains_key("title")
                         && let Some(name) = source.get("name")
                     {
@@ -450,15 +472,30 @@ fn build_action_at_depth(value: &Value, depth: usize, warnings: &mut Vec<String>
             before: None,
             after: None,
             stay_visible: false,
+            capture_html: false,
             restore_pasteboard: false,
             from_option: None,
             icon_field: None,
             title_field: None,
+            submenu: Vec::new(),
             kind: ActionKind::Separator,
         });
     }
 
-    let kind = action_kind(value, depth, warnings)?;
+    let parsed_submenu = parse_submenu_items(value, depth, warnings);
+    let has_submenu_key = value.get("submenu").is_some();
+    let kind = primary_action_kind(value, warnings)
+        .or_else(|| {
+            (!parsed_submenu.is_empty()).then_some(ActionKind::Submenu {
+                items: parsed_submenu.clone(),
+            })
+        })
+        .or_else(|| (!has_submenu_key).then(|| value.get("title").map(|_| ActionKind::Display)).flatten())?;
+    let attached_submenu = if matches!(kind, ActionKind::Submenu { .. }) {
+        Vec::new()
+    } else {
+        parsed_submenu
+    };
 
     let (requirements, requirement_warnings) = match value.get("requirements") {
         Some(Value::Array(items)) => {
@@ -497,6 +534,10 @@ fn build_action_at_depth(value: &Value, depth: usize, warnings: &mut Vec<String>
             .get("stay visible")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        capture_html: value
+            .get("capture html")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         restore_pasteboard: value
             .get("restore pasteboard")
             .and_then(Value::as_bool)
@@ -516,42 +557,50 @@ fn build_action_at_depth(value: &Value, depth: usize, warnings: &mut Vec<String>
             .and_then(as_string)
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty()),
+        submenu: attached_submenu,
         kind,
     })
 }
 
-/// Decide an action's type from which key is present.
-fn action_kind(value: &Value, depth: usize, warnings: &mut Vec<String>) -> Option<ActionKind> {
-    if let Some(Value::Array(sub_items)) = value.get("submenu") {
-        if depth >= MAX_SUBMENU_DEPTH {
-            warnings.push(format!(
-                "submenu nesting exceeds maximum depth ({MAX_SUBMENU_DEPTH}); skipped"
-            ));
-            return None;
-        }
-        let mut items = Vec::with_capacity(sub_items.len());
-        let mut has_action = false;
-        for (idx, item_val) in sub_items.iter().enumerate() {
-            match build_action_at_depth(item_val, depth + 1, warnings) {
-                Some(child) => {
-                    if !matches!(child.kind, ActionKind::Separator) {
-                        has_action = true;
-                    }
-                    items.push(child);
-                }
-                None => warnings.push(format!(
-                    "submenu item {} has no recognised type; skipped",
-                    idx + 1
-                )),
-            }
-        }
-        if !has_action {
-            warnings.push("submenu has no runnable child actions; skipped".into());
-            return None;
-        }
-        return Some(ActionKind::Submenu { items });
+fn parse_submenu_items(
+    value: &Value,
+    depth: usize,
+    warnings: &mut Vec<String>,
+) -> Vec<Action> {
+    let Some(Value::Array(sub_items)) = value.get("submenu") else {
+        return Vec::new();
+    };
+    if depth >= MAX_SUBMENU_DEPTH {
+        warnings.push(format!(
+            "submenu nesting exceeds maximum depth ({MAX_SUBMENU_DEPTH}); skipped"
+        ));
+        return Vec::new();
     }
+    let mut items = Vec::with_capacity(sub_items.len());
+    let mut has_action = false;
+    for (idx, item_val) in sub_items.iter().enumerate() {
+        match build_action_at_depth(item_val, depth + 1, warnings) {
+            Some(child) => {
+                if !matches!(child.kind, ActionKind::Separator) {
+                    has_action = true;
+                }
+                items.push(child);
+            }
+            None => warnings.push(format!(
+                "submenu item {} has no recognised type; skipped",
+                idx + 1
+            )),
+        }
+    }
+    if !has_action {
+        warnings.push("submenu has no runnable child actions; skipped".into());
+        return Vec::new();
+    }
+    items
+}
 
+/// Decide an action's primary type from which key is present (excluding `submenu` / bare `title`).
+fn primary_action_kind(value: &Value, warnings: &mut Vec<String>) -> Option<ActionKind> {
     if let Some(url) = value.get("url").and_then(as_string) {
         return Some(ActionKind::Url {
             url,
@@ -587,7 +636,9 @@ fn action_kind(value: &Value, depth: usize, warnings: &mut Vec<String>) -> Optio
     }
 
     if let Some(path) = value.get("module").and_then(as_string) {
-        return Some(ActionKind::Module { path });
+        return Some(ActionKind::Module {
+            source: ScriptSource::File(path),
+        });
     }
 
     // Recognised macOS-only types. Named individually so the import report can
@@ -618,12 +669,7 @@ fn action_kind(value: &Value, depth: usize, warnings: &mut Vec<String>) -> Optio
         }
     }
 
-    // A title with no action type is a display-only entry, not a broken one.
-    // Checked last so it never masks a type we simply failed to recognise.
-    if value.get("title").is_some() {
-        return Some(ActionKind::Display);
-    }
-
+    // No primary action type matched; caller checks submenu and display fallback.
     None
 }
 
@@ -1083,6 +1129,17 @@ fn as_string(value: &Value) -> Option<String> {
     value.as_str().map(str::to_string)
 }
 
+fn as_version_string(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
 fn string_list(value: Option<&Value>) -> Vec<String> {
     match value {
         Some(Value::Array(items)) => items
@@ -1239,7 +1296,7 @@ mod tests {
         }));
         assert!(matches!(
             &built.extension.actions[0].kind,
-            ActionKind::Module { path } if path == "base64.js"
+            ActionKind::Module { source: ScriptSource::File(path) } if path == "base64.js"
         ));
     }
 
@@ -1666,5 +1723,44 @@ mod tests {
             "submenu": [{ "title": "L1", "submenu": [{ "title": "L2", "submenu": [{ "title": "L3", "submenu": [{ "title": "L4", "submenu": [{ "title": "L5", "url": "https://x.com" }] }] }] }] }]
         }));
         assert!(matches!(deep, Err(ModelError::NoActions)));
+    }
+
+    #[test]
+    fn mioclip_version_gates_app_version_while_popclip_version_is_ignored() {
+        let gated = build(json!({
+            "name": "Submenu Ext",
+            "mioclip version": "0.2.0",
+            "url": "https://example.com/***"
+        }));
+        assert_eq!(gated.extension.min_mioclip_version.as_deref(), Some("0.2.0"));
+        assert_eq!(
+            gated.extension.required_app_upgrade("0.1.6").as_deref(),
+            Some("0.2.0")
+        );
+        assert_eq!(gated.extension.required_app_upgrade("0.2.0"), None);
+        assert_eq!(gated.extension.required_app_upgrade("0.3.0"), None);
+
+        let unquoted_num = build(json!({
+            "name": "Numeric Min Version",
+            "mioclip version": 0.2,
+            "url": "https://example.com/***"
+        }));
+        assert_eq!(
+            unquoted_num.extension.min_mioclip_version.as_deref(),
+            Some("0.2")
+        );
+        assert_eq!(
+            unquoted_num.extension.required_app_upgrade("0.1.6").as_deref(),
+            Some("0.2.0")
+        );
+        assert_eq!(unquoted_num.extension.required_app_upgrade("0.2.0"), None);
+
+        let popclip_only = build(json!({
+            "name": "PopClip Imported",
+            "popclip version": 6159,
+            "url": "https://example.com/***"
+        }));
+        assert_eq!(popclip_only.extension.min_mioclip_version, None);
+        assert_eq!(popclip_only.extension.required_app_upgrade("0.1.6"), None);
     }
 }

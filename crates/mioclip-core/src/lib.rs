@@ -1,3 +1,4 @@
+pub mod html;
 pub mod manifest;
 pub mod rules;
 pub mod tld;
@@ -10,6 +11,7 @@ pub mod hook;
 #[cfg(windows)]
 pub mod win;
 
+pub use html::html_to_markdown;
 pub use rules::{
     AppCaptureMode, AppRule, contains_ignore_case, is_browser_page_excluded, is_url_excluded,
     match_app_rule, matches_excluded_app,
@@ -18,7 +20,8 @@ pub use types::{Anchor, CaptureMethod, Place, Point, PosLevel, Rect, Selection};
 
 #[cfg(windows)]
 pub use capture::{
-    Engine, fetch_deferred_text, fetch_deferred_text_with, fetch_deferred_text_with_shortcut,
+    Engine, fetch_deferred_selection_with_shortcut, fetch_deferred_text, fetch_deferred_text_with,
+    fetch_deferred_text_with_shortcut,
 };
 #[cfg(windows)]
 pub use hook::MouseHook;

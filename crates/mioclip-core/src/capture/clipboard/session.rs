@@ -254,3 +254,173 @@ pub fn write_text(text: &str) -> bool {
     }
     true
 }
+
+/// Read the Windows `"HTML Format"` (`CF_HTML`) fragment from the clipboard, if present.
+pub fn read_html() -> Option<String> {
+    let _session = ClipboardSession::open()?;
+    read_html_locked()
+}
+
+/// Read `"HTML Format"` while the caller already holds the clipboard lock.
+pub(super) fn read_html_locked() -> Option<String> {
+    use std::sync::OnceLock;
+    use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+    static HTML_FMT: OnceLock<u32> = OnceLock::new();
+    let fmt = *HTML_FMT
+        .get_or_init(|| unsafe { RegisterClipboardFormatW(windows::core::w!("HTML Format")) });
+    if fmt == 0 {
+        return None;
+    }
+    let handle = unsafe { GetClipboardData(fmt) }.ok()?;
+    let hglobal = HGLOBAL(handle.0);
+    let size = unsafe { windows::Win32::System::Memory::GlobalSize(hglobal) };
+    if size == 0 || size > 4 * 1024 * 1024 {
+        return None;
+    }
+    let ptr = unsafe { GlobalLock(hglobal) } as *const u8;
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: GlobalSize bounds the readable buffer while locked.
+    let raw = unsafe { std::slice::from_raw_parts(ptr, size) };
+    let frag = extract_cf_html_fragment(raw);
+    let _ = unsafe { GlobalUnlock(hglobal) };
+    frag
+}
+
+/// Extracts the UTF-8 HTML fragment from a Windows `CF_HTML` clipboard payload.
+pub fn extract_cf_html_fragment(raw: &[u8]) -> Option<String> {
+    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    let slice = &raw[..end];
+    if slice.is_empty() {
+        return None;
+    }
+    let text = std::str::from_utf8(slice).ok()?;
+    let parse_offset = |key: &str| -> Option<usize> {
+        let idx = text.find(key)?;
+        let rest = &text[idx + key.len()..];
+        let digits: String = rest
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        digits.parse::<usize>().ok()
+    };
+    if let (Some(sf), Some(ef)) = (parse_offset("StartFragment:"), parse_offset("EndFragment:"))
+        && sf < ef
+        && ef <= slice.len()
+        && let Ok(frag) = std::str::from_utf8(&slice[sf..ef])
+    {
+        let trimmed = frag.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    const START_MARK: &str = "<!--StartFragment-->";
+    const END_MARK: &str = "<!--EndFragment-->";
+    if let (Some(s), Some(e)) = (text.find(START_MARK), text.find(END_MARK))
+        && s + START_MARK.len() < e
+    {
+        let trimmed = text[s + START_MARK.len()..e].trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    if let (Some(sh), Some(eh)) = (parse_offset("StartHTML:"), parse_offset("EndHTML:"))
+        && sh < eh
+        && eh <= slice.len()
+        && let Ok(body) = std::str::from_utf8(&slice[sh..eh])
+    {
+        let trimmed = body.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod html_tests {
+    use super::extract_cf_html_fragment;
+
+    #[test]
+    fn extracts_fragment_from_cf_html_markers() {
+        let payload = concat!(
+            "Version:0.9\r\n",
+            "StartHTML:00000097\r\n",
+            "EndHTML:00000173\r\n",
+            "StartFragment:00000129\r\n",
+            "EndFragment:00000141\r\n",
+            "<html><body><!--StartFragment--><b>Hello</b><!--EndFragment--></body></html>"
+        );
+        let got = extract_cf_html_fragment(payload.as_bytes()).unwrap();
+        assert_eq!(got, "<b>Hello</b>");
+    }
+
+    #[test]
+    #[ignore = "touches real system clipboard"]
+    fn real_windows_cf_html_clipboard_round_trip() {
+        use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+        use windows::core::w;
+
+        let backup = super::super::backup::ClipboardBackup::snapshot();
+        struct RestoreGuard(Option<super::super::backup::ClipboardBackup>);
+        impl Drop for RestoreGuard {
+            fn drop(&mut self) {
+                if let Some(b) = self.0.take() {
+                    b.restore(None);
+                }
+            }
+        }
+        let _guard = RestoreGuard(backup);
+
+        let frag = r#"<h2>Title</h2><p>Hello <b>World</b> &amp; <a href="https://example.com">link</a></p>"#;
+        let prefix = "<html><body><!--StartFragment-->";
+        let suffix = "<!--EndFragment--></body></html>";
+        let body = format!("{prefix}{frag}{suffix}");
+        let header_len = format!(
+            "Version:0.9\r\nStartHTML:{:08}\r\nEndHTML:{:08}\r\nStartFragment:{:08}\r\nEndFragment:{:08}\r\n",
+            0, 0, 0, 0
+        )
+        .len();
+        let start_html = header_len;
+        let end_html = header_len + body.len();
+        let start_frag = header_len + prefix.len();
+        let end_frag = start_frag + frag.len();
+        let payload = format!(
+            "Version:0.9\r\nStartHTML:{start_html:08}\r\nEndHTML:{end_html:08}\r\nStartFragment:{start_frag:08}\r\nEndFragment:{end_frag:08}\r\n{body}\0"
+        );
+
+        let fmt = unsafe { RegisterClipboardFormatW(w!("HTML Format")) };
+        assert_ne!(fmt, 0, "RegisterClipboardFormatW(HTML Format) failed");
+
+        {
+            let _session = super::ClipboardSession::open_with(200).unwrap_or_else(|| {
+                panic!(
+                    "open clipboard failed (holder: {}, err: {})",
+                    super::holder_name(),
+                    std::io::Error::last_os_error()
+                )
+            });
+            unsafe {
+                let _ = super::EmptyClipboard();
+                let bytes = payload.as_bytes();
+                let hglobal = super::GlobalAlloc(super::GMEM_MOVEABLE, bytes.len())
+                    .expect("GlobalAlloc failed");
+                let ptr = super::GlobalLock(hglobal) as *mut u8;
+                assert!(!ptr.is_null());
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+                let _ = super::GlobalUnlock(hglobal);
+                super::SetClipboardData(fmt, Some(super::HANDLE(hglobal.0)))
+                    .expect("SetClipboardData(HTML Format) failed");
+            }
+        }
+
+        let read = super::read_html().expect("read_html returned None");
+        assert_eq!(read, frag);
+        assert_eq!(
+            crate::html_to_markdown(&read),
+            "## Title\n\nHello **World** & [link](https://example.com)"
+        );
+    }
+}

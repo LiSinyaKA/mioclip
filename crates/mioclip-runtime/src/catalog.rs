@@ -33,6 +33,7 @@ pub fn load_all(settings: &Settings) -> (Vec<ExtensionEntry>, Vec<Offer>) {
             Err(e) => tracing::warn!("could not scan {}: {e}", dir.display()),
         }
     }
+    apply_version_gate(&mut entries, mioclip_core::manifest::CURRENT_APP_VERSION);
 
     // Restore user-saved separators from settings.extension_order
     for id in &settings.extension_order {
@@ -48,6 +49,20 @@ pub fn load_all(settings: &Settings) -> (Vec<ExtensionEntry>, Vec<Offer>) {
                 extension: None,
             });
         }
+    }
+
+    // Restore user-saved folders from settings.extension_folders
+    for folder in &settings.extension_folders {
+        entries.push(ExtensionEntry {
+            path: std::path::PathBuf::new(),
+            name: folder.name.clone(),
+            identifier: Some(folder.id.clone()),
+            state: mioclip_ext::registry::ExtensionState::Enabled,
+            action_count: folder.items.len(),
+            warnings: Vec::new(),
+            error: None,
+            extension: None,
+        });
     }
 
     // Apply the user's off-switches…
@@ -73,8 +88,9 @@ pub fn load_all(settings: &Settings) -> (Vec<ExtensionEntry>, Vec<Offer>) {
     entries.sort_by_key(|entry| position(entry));
     entries.shrink_to_fit();
 
-    let actions = compose(
+    let actions = compose_with_folders(
         &entries,
+        &settings.extension_folders,
         &settings.extension_icons,
         &settings.merged_extension_options(),
     );
@@ -122,77 +138,267 @@ fn resolve_number_options(extension: &Extension) -> Arc<HashSet<String>> {
     Arc::new(set)
 }
 
+fn resolve_secret_options(extension: &Extension) -> Arc<HashSet<String>> {
+    let mut set: HashSet<String> = extension
+        .options
+        .iter()
+        .filter(|def| matches!(def.kind, OptionType::Secret))
+        .map(|def| def.identifier.clone())
+        .collect();
+    set.shrink_to_fit();
+    Arc::new(set)
+}
+
 /// Compile the enabled entries, in order, into the bar's action list.
 pub fn compose(
     entries: &[ExtensionEntry],
     custom_icons: &std::collections::HashMap<String, String>,
     stored_options: &HashMap<String, HashMap<String, String>>,
 ) -> Vec<Offer> {
+    compose_with_folders(entries, &[], custom_icons, stored_options)
+}
+
+fn compile_entry_offers(
+    entry: &ExtensionEntry,
+    custom_icons: &HashMap<String, String>,
+    stored_options: &HashMap<String, HashMap<String, String>>,
+) -> Vec<Offer> {
+    let mut actions = Vec::new();
+    let Some(extension) = &entry.extension else {
+        return actions;
+    };
+    let id = entry_id(entry);
+    let custom_icon = custom_icons.get(&id).cloned();
+    let ext_options = resolve_extension_options(extension, stored_options.get(&id));
+    let bool_options = resolve_boolean_options(extension);
+    let num_options = resolve_number_options(extension);
+    let secret_options = resolve_secret_options(extension);
+    let base = (!is_builtin(entry)).then_some(entry.path.as_path());
+    match compile_extension_in(extension, base) {
+        Ok(compiled) => {
+            for warning in &compiled.warnings {
+                tracing::warn!("{}: {warning}", entry.name);
+            }
+            let builtin = is_builtin(entry);
+            let ext_fallback_icon = custom_icon.as_deref().or(extension.icon.as_deref());
+            for action in compiled.actions {
+                if action.from_option.is_some() {
+                    actions.extend(expand_from_option(
+                        action,
+                        extension,
+                        &id,
+                        &ext_options,
+                        &bool_options,
+                        &num_options,
+                        &secret_options,
+                        ext_fallback_icon,
+                        builtin,
+                    ));
+                } else {
+                    actions.push(Offer {
+                        extension_id: id.clone(),
+                        action,
+                        builtin,
+                        is_separator: false,
+                        custom_icon: custom_icon.clone(),
+                        options: Arc::clone(&ext_options),
+                        boolean_options: Arc::clone(&bool_options),
+                        number_options: Arc::clone(&num_options),
+                        secret_options: Arc::clone(&secret_options),
+                        item: None,
+                        folder_children: None,
+                    });
+                }
+            }
+        }
+        Err(e) => tracing::warn!("{}: {e}", entry.name),
+    }
+    actions
+}
+
+/// Maximum nesting depth for user-created extension folders.
+pub const MAX_FOLDER_DEPTH: usize = 4;
+
+fn separator_offer() -> Offer {
+    Offer {
+        extension_id: String::new(),
+        action: CompiledAction::separator(),
+        builtin: false,
+        is_separator: true,
+        custom_icon: None,
+        options: Arc::default(),
+        boolean_options: Arc::default(),
+        number_options: Arc::default(),
+        secret_options: Arc::default(),
+        item: None,
+        folder_children: None,
+    }
+}
+
+fn build_folder_offer(
+    folder: &settings::ExtensionFolder,
+    folder_map: &HashMap<&str, &settings::ExtensionFolder>,
+    compiled_by_id: &HashMap<String, Vec<Offer>>,
+    custom_icons: &HashMap<String, String>,
+    disabled_set: &HashSet<String>,
+    depth: usize,
+    visiting: &mut HashSet<String>,
+) -> Option<Offer> {
+    if depth >= MAX_FOLDER_DEPTH || disabled_set.contains(&folder.id) {
+        return None;
+    }
+    if !visiting.insert(folder.id.clone()) {
+        return None;
+    }
+    let mut children = Vec::new();
+    let mut has_real = false;
+    for child_id in &folder.items {
+        if child_id.starts_with(SEPARATOR_ID_PREFIX) {
+            if has_real && !children.last().is_some_and(|o: &Offer| o.is_separator) {
+                children.push(separator_offer());
+            }
+            continue;
+        }
+        if child_id.starts_with(FOLDER_ID_PREFIX) {
+            if let Some(sub_folder) = folder_map.get(child_id.as_str())
+                && let Some(sub_offer) = build_folder_offer(
+                    sub_folder,
+                    folder_map,
+                    compiled_by_id,
+                    custom_icons,
+                    disabled_set,
+                    depth + 1,
+                    visiting,
+                )
+            {
+                children.push(sub_offer);
+                has_real = true;
+            }
+            continue;
+        }
+        if let Some(child_offers) = compiled_by_id.get(child_id)
+            && !child_offers.is_empty()
+        {
+            children.extend(child_offers.iter().cloned());
+            has_real = true;
+        }
+    }
+    visiting.remove(&folder.id);
+    while children.last().is_some_and(|o| o.is_separator) {
+        children.pop();
+    }
+    if !has_real || children.is_empty() {
+        return None;
+    }
+    let icon = custom_icons
+        .get(&folder.id)
+        .cloned()
+        .or_else(|| folder.icon.clone())
+        .or_else(|| Some("folder".into()));
+    let folder_action = CompiledAction {
+        title: folder.name.clone(),
+        identifier: Some(folder.id.clone()),
+        icon,
+        matcher: mioclip_ext::matching::Matcher::new(
+            mioclip_ext::requirement::Requirements::default_text(),
+        ),
+        kind: mioclip_ext::runtime::CompiledKind::Submenu { items: Vec::new() },
+        before: None,
+        after: None,
+        stay_visible: false,
+        capture_html: false,
+        restore_pasteboard: false,
+        from_option: None,
+        icon_field: None,
+        title_field: None,
+        submenu: Vec::new(),
+        base: None,
+    };
+    Some(Offer {
+        extension_id: folder.id.clone(),
+        action: folder_action,
+        builtin: false,
+        is_separator: false,
+        custom_icon: custom_icons.get(&folder.id).cloned(),
+        options: Arc::default(),
+        boolean_options: Arc::default(),
+        number_options: Arc::default(),
+        secret_options: Arc::default(),
+        item: None,
+        folder_children: Some(children),
+    })
+}
+
+/// Compile enabled entries and user-created folders (including nested folders
+/// up to [`MAX_FOLDER_DEPTH`]) into the bar's action list. Any extension, folder,
+/// or separator assigned inside a folder is omitted from the top level.
+pub fn compose_with_folders(
+    entries: &[ExtensionEntry],
+    folders: &[settings::ExtensionFolder],
+    custom_icons: &HashMap<String, String>,
+    stored_options: &HashMap<String, HashMap<String, String>>,
+) -> Vec<Offer> {
+    let mut in_folder: HashSet<&str> = HashSet::new();
+    let folder_map: HashMap<&str, &settings::ExtensionFolder> = folders
+        .iter()
+        .map(|f| {
+            for child_id in &f.items {
+                in_folder.insert(child_id.as_str());
+            }
+            (f.id.as_str(), f)
+        })
+        .collect();
+
+    let mut disabled_set: HashSet<String> = HashSet::new();
+    let mut compiled_by_id: HashMap<String, Vec<Offer>> = HashMap::new();
+    for entry in entries {
+        let id = entry_id(entry);
+        if !entry.is_enabled() {
+            disabled_set.insert(id);
+            continue;
+        }
+        if is_separator(entry) || is_folder(entry) {
+            continue;
+        }
+        let offers = compile_entry_offers(entry, custom_icons, stored_options);
+        if !offers.is_empty() {
+            compiled_by_id.insert(id, offers);
+        }
+    }
+
     let mut actions = Vec::new();
     for entry in entries {
+        let id = entry_id(entry);
+        if in_folder.contains(id.as_str()) {
+            continue;
+        }
         if is_separator(entry) {
-            actions.push(Offer {
-                extension_id: String::new(),
-                action: CompiledAction::separator(),
-                builtin: false,
-                is_separator: true,
-                custom_icon: None,
-                options: Arc::default(),
-                boolean_options: Arc::default(),
-                number_options: Arc::default(),
-                item: None,
-            });
+            actions.push(separator_offer());
             continue;
         }
         if !entry.is_enabled() {
             continue;
         }
-        let Some(extension) = &entry.extension else {
-            continue;
-        };
-        let id = entry_id(entry);
-        let custom_icon = custom_icons.get(&id).cloned();
-        let ext_options = resolve_extension_options(extension, stored_options.get(&id));
-        let bool_options = resolve_boolean_options(extension);
-        let num_options = resolve_number_options(extension);
-        // Built-ins have no package directory; `script file` references in
-        // them would be a mioclip bug, not a user's package.
-        let base = (!is_builtin(entry)).then_some(entry.path.as_path());
-        match compile_extension_in(extension, base) {
-            Ok(compiled) => {
-                for warning in &compiled.warnings {
-                    tracing::warn!("{}: {warning}", entry.name);
-                }
-                let builtin = is_builtin(entry);
-                let ext_fallback_icon = custom_icon.as_deref().or(extension.icon.as_deref());
-                for action in compiled.actions {
-                    if action.from_option.is_some() {
-                        actions.extend(expand_from_option(
-                            action,
-                            extension,
-                            &id,
-                            &ext_options,
-                            &bool_options,
-                            &num_options,
-                            ext_fallback_icon,
-                            builtin,
-                        ));
-                    } else {
-                        actions.push(Offer {
-                            extension_id: id.clone(),
-                            action,
-                            builtin,
-                            is_separator: false,
-                            custom_icon: custom_icon.clone(),
-                            options: Arc::clone(&ext_options),
-                            boolean_options: Arc::clone(&bool_options),
-                            number_options: Arc::clone(&num_options),
-                            item: None,
-                        });
-                    }
-                }
+        if is_folder(entry) {
+            let Some(folder) = folder_map.get(id.as_str()) else {
+                continue;
+            };
+            let mut visiting = HashSet::new();
+            if let Some(offer) = build_folder_offer(
+                folder,
+                &folder_map,
+                &compiled_by_id,
+                custom_icons,
+                &disabled_set,
+                0,
+                &mut visiting,
+            ) {
+                actions.push(offer);
             }
-            Err(e) => tracing::warn!("{}: {e}", entry.name),
+            continue;
+        }
+        if let Some(offers) = compiled_by_id.remove(&id) {
+            actions.extend(offers);
         }
     }
     actions.shrink_to_fit();
@@ -241,6 +447,7 @@ fn expand_from_option(
     ext_options: &Arc<HashMap<String, String>>,
     bool_options: &Arc<HashSet<String>>,
     num_options: &Arc<HashSet<String>>,
+    secret_options: &Arc<HashSet<String>>,
     extension_fallback_icon: Option<&str>,
     builtin: bool,
 ) -> Vec<Offer> {
@@ -300,10 +507,30 @@ fn expand_from_option(
             options: Arc::clone(ext_options),
             boolean_options: Arc::clone(bool_options),
             number_options: Arc::clone(num_options),
+            secret_options: Arc::clone(secret_options),
             item: Some(Arc::new(serde_json::Value::Object(item_map))),
+            folder_children: None,
         });
     }
     out
+}
+
+/// Marks entries whose `mioclip version` exceeds `current_app_version` as failed
+/// so synced or manually dropped extensions never crash or silently misfire on older builds.
+pub fn apply_version_gate(entries: &mut [ExtensionEntry], current_app_version: &str) {
+    for entry in entries {
+        let Some(ext) = entry.extension.as_ref() else {
+            continue;
+        };
+        if let Some(req) = ext.required_app_upgrade(current_app_version) {
+            entry.state = mioclip_ext::registry::ExtensionState::Failed;
+            entry.error = Some(format!(
+                "需要 MioClip v{req} 或更高版本 / Requires MioClip v{req} or later"
+            ));
+            entry.extension = None;
+            entry.action_count = 0;
+        }
+    }
 }
 
 /// The built-in actions, one entry each — the way PopClip ships Copy, Paste
@@ -323,6 +550,10 @@ pub fn builtin_entries() -> Vec<ExtensionEntry> {
         (
             "mioclip.search",
             r#"{ "name": { "en": "Search", "zh": "搜索" }, "description": { "en": "Search selected text with chosen search engine", "zh": "使用自选搜索引擎搜索所选文本" }, "options": [{ "identifier": "engine", "label": { "en": "Search Engine", "zh": "搜索引擎" }, "type": "multiple", "values": ["https://www.bing.com/search?q=", "https://www.google.com/search?q=", "https://www.baidu.com/s?wd=", "https://duckduckgo.com/?q="], "value labels": ["Bing", "Google", "Baidu (百度)", "DuckDuckGo"], "default value": "https://www.bing.com/search?q=" }], "actions": [{ "title": { "en": "Search", "zh": "搜索" }, "icon": "search", "url": "{mioclip option engine}{mioclip text}", "clean query": true }] }"#,
+        ),
+        (
+            "mioclip.cut",
+            r#"{ "name": { "en": "Cut", "zh": "剪切" }, "description": { "en": "Cut selected text to clipboard", "zh": "剪切所选文本到剪贴板" }, "actions": [{ "title": { "en": "Cut", "zh": "剪切" }, "icon": "scissors", "command": "cut", "requirements": ["cut"] }] }"#,
         ),
         (
             "mioclip.copy",
@@ -449,6 +680,95 @@ pub fn allowed_with_rules(
     true
 }
 
+fn populate_module_buttons(
+    selection: &Selection,
+    offer: &Offer,
+    source: &mioclip_ext::ScriptSource,
+    global_options: &HashMap<String, String>,
+) -> Vec<LiveButton> {
+    let base_opts = if !offer.options.is_empty() {
+        &*offer.options
+    } else {
+        global_options
+    };
+    // Security boundary matching PopClip: secret options are never exposed during populate.
+    let non_secret_opts: HashMap<String, String> = base_opts
+        .iter()
+        .filter(|(k, _)| !offer.secret_options.contains(*k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let md = selection.html.as_deref().map(mioclip_core::html_to_markdown);
+    let app_name = selection
+        .process
+        .strip_suffix(".exe")
+        .unwrap_or(&selection.process);
+    let inv = mioclip_exec::Invocation {
+        full_text: &selection.text,
+        matched: &selection.text,
+        html: selection.html.as_deref(),
+        markdown: md.as_deref(),
+        options: &non_secret_opts,
+        boolean_options: Some(&offer.boolean_options),
+        number_options: Some(&offer.number_options),
+        item: offer.item.as_deref(),
+        modifiers: mioclip_ext::keycombo::Modifiers::default(),
+        can_paste: selection.can_paste(),
+        can_cut: selection.can_cut(),
+        app_name,
+        process: &selection.process,
+        copy_shortcut: Default::default(),
+        paste_shortcut: Default::default(),
+        paste_settle_ms: None,
+    };
+    let populated = match mioclip_exec::module_rt::populate_module(
+        source,
+        offer.action.base.as_deref(),
+        &inv,
+        50,
+    ) {
+        Ok(list) => list,
+        Err(e) => {
+            tracing::warn!(ext = %offer.extension_id, error = %e, "module populate failed");
+            return Vec::new();
+        }
+    };
+    let offer_arc = Arc::new(offer.clone());
+    populated
+        .into_iter()
+        .map(|dyn_act| {
+            let after = dyn_act
+                .after
+                .as_deref()
+                .and_then(mioclip_ext::Step::parse)
+                .or(offer.action.after);
+            LiveButton {
+                target: crate::types::LiveAction::ModuleAction(Box::new(
+                    crate::types::ModuleLiveTarget {
+                        extension_id: offer.extension_id.clone(),
+                        source: source.clone(),
+                        base: offer.action.base.clone(),
+                        action_path: dyn_act.path,
+                        offer: Arc::clone(&offer_arc),
+                        title: dyn_act.title,
+                        icon: dyn_act.icon.or_else(|| offer.custom_icon.clone()),
+                        stay_visible: dyn_act.stay_visible || offer.action.stay_visible,
+                        after,
+                        has_primary: dyn_act.has_primary,
+                        dynamic_submenu: dyn_act.submenu,
+                    },
+                )),
+                text: selection.text.clone(),
+                full_text: selection.text.clone(),
+                html: selection.html.clone(),
+                process: selection.process.clone(),
+                deferred: None,
+                can_paste: selection.can_paste(),
+                can_cut: selection.can_cut(),
+            }
+        })
+        .collect()
+}
+
 pub fn match_actions(
     selection: &Selection,
     actions: &[Offer],
@@ -464,13 +784,50 @@ pub fn match_actions(
         for (index, offer) in actions.iter().enumerate() {
             if offer.is_separator {
                 raw_entries.push(None);
+            } else if offer.folder_children.is_some() {
+                let children = match_offer_children(selection, offer, options);
+                if children.iter().any(Option::is_some) {
+                    raw_entries.push(Some(LiveButton {
+                        target: crate::types::LiveAction::Top(index),
+                        text: String::new(),
+                        full_text: String::new(),
+                        html: None,
+                        process: selection.process.clone(),
+                        deferred: Some(selection.process.clone()),
+                        can_paste: selection.can_paste(),
+                        can_cut: selection.can_cut(),
+                    }));
+                }
+            } else if matches!(
+                offer.action.kind,
+                mioclip_ext::runtime::CompiledKind::Submenu { .. }
+            ) && offer.action.matcher.app_allows(&selection.process)
+            {
+                let children = match_offer_children(selection, offer, options);
+                if children.iter().any(Option::is_some) {
+                    raw_entries.push(Some(LiveButton {
+                        target: crate::types::LiveAction::Top(index),
+                        text: String::new(),
+                        full_text: String::new(),
+                        html: None,
+                        process: selection.process.clone(),
+                        deferred: Some(selection.process.clone()),
+                        can_paste: selection.can_paste(),
+                        can_cut: selection.can_cut(),
+                    }));
+                }
             } else if offer.action.matcher.is_unconditional_text()
                 && offer.action.matcher.app_allows(&selection.process)
+                && !matches!(
+                    offer.action.kind,
+                    mioclip_ext::runtime::CompiledKind::Module { .. }
+                )
             {
                 raw_entries.push(Some(LiveButton {
                     target: crate::types::LiveAction::Top(index),
                     text: String::new(),
                     full_text: String::new(),
+                    html: None,
                     process: selection.process.clone(),
                     deferred: Some(selection.process.clone()),
                     can_paste: selection.can_paste(),
@@ -482,6 +839,20 @@ pub fn match_actions(
         for (index, offer) in actions.iter().enumerate() {
             if offer.is_separator {
                 raw_entries.push(None);
+            } else if offer.folder_children.is_some() {
+                let children = match_offer_children(selection, offer, options);
+                if children.iter().any(Option::is_some) {
+                    raw_entries.push(Some(LiveButton {
+                        target: crate::types::LiveAction::Top(index),
+                        text: selection.text.clone(),
+                        full_text: selection.text.clone(),
+                        html: selection.html.clone(),
+                        process: selection.process.clone(),
+                        deferred: None,
+                        can_paste: selection.can_paste(),
+                        can_cut: selection.can_cut(),
+                    }));
+                }
             } else {
                 let effective_options = if !offer.options.is_empty() {
                     &offer.options
@@ -491,8 +862,9 @@ pub fn match_actions(
                 let offer_ctx = Context {
                     can_cut: selection.can_cut(),
                     can_paste: selection.can_paste(),
+                    has_formatting: selection.html.is_some(),
+                    html: selection.html.as_deref(),
                     options: effective_options,
-                    ..Context::default()
                 };
                 let Some(hit) =
                     offer
@@ -502,11 +874,17 @@ pub fn match_actions(
                 else {
                     continue;
                 };
+                if let mioclip_ext::runtime::CompiledKind::Module { source } = &offer.action.kind {
+                    for btn in populate_module_buttons(selection, offer, source, options) {
+                        raw_entries.push(Some(btn));
+                    }
+                    continue;
+                }
                 if matches!(
                     offer.action.kind,
                     mioclip_ext::runtime::CompiledKind::Submenu { .. }
                 ) {
-                    let children = match_submenu_children(selection, offer, options);
+                    let children = match_offer_children(selection, offer, options);
                     if !children.iter().any(Option::is_some) {
                         continue;
                     }
@@ -515,6 +893,7 @@ pub fn match_actions(
                     target: crate::types::LiveAction::Top(index),
                     text: hit.matched,
                     full_text: selection.text.clone(),
+                    html: selection.html.clone(),
                     process: selection.process.clone(),
                     deferred: None,
                     can_paste: selection.can_paste(),
@@ -527,15 +906,144 @@ pub fn match_actions(
     raw_entries
 }
 
-/// Evaluates the child entries of a static YAML `submenu:` action against `selection`.
-/// Preserves separators (dropping leading/trailing/consecutive ones).
+fn clean_separators(raw: Vec<Option<LiveButton>>) -> Vec<Option<LiveButton>> {
+    let mut out = Vec::with_capacity(raw.len());
+    for entry in raw {
+        if entry.is_none() {
+            if out.last().is_some_and(Option::is_some) {
+                out.push(None);
+            }
+        } else {
+            out.push(entry);
+        }
+    }
+    while out.last().is_some_and(Option::is_none) {
+        out.pop();
+    }
+    out
+}
+
+/// Evaluates child entries of either a user extension folder, a static YAML `submenu:`,
+/// or a submenu attached alongside a primary action (right-click submenu).
+/// Supports deferred selection mode so folders/submenus hover-open immediately in Chrome/VS Code.
+pub fn match_offer_children(
+    selection: &Selection,
+    parent_offer: &Offer,
+    global_options: &HashMap<String, String>,
+) -> Vec<Option<LiveButton>> {
+    if let Some(folder_offers) = &parent_offer.folder_children {
+        let mut raw_out: Vec<Option<LiveButton>> = Vec::new();
+        for child_offer in folder_offers {
+            if child_offer.is_separator {
+                raw_out.push(None);
+                continue;
+            }
+            if selection.deferred {
+                let is_submenu = child_offer.folder_children.is_some()
+                    || matches!(
+                        child_offer.action.kind,
+                        mioclip_ext::runtime::CompiledKind::Submenu { .. }
+                    );
+                if is_submenu {
+                    let nested = match_offer_children(selection, child_offer, global_options);
+                    if nested.iter().any(Option::is_some) {
+                        raw_out.push(Some(LiveButton {
+                            target: crate::types::LiveAction::Inline(Arc::new(child_offer.clone())),
+                            text: String::new(),
+                            full_text: String::new(),
+                            html: None,
+                            process: selection.process.clone(),
+                            deferred: Some(selection.process.clone()),
+                            can_paste: selection.can_paste(),
+                            can_cut: selection.can_cut(),
+                        }));
+                    }
+                } else if child_offer.action.matcher.is_unconditional_text()
+                    && child_offer.action.matcher.app_allows(&selection.process)
+                    && !matches!(
+                        child_offer.action.kind,
+                        mioclip_ext::runtime::CompiledKind::Module { .. }
+                    )
+                {
+                    raw_out.push(Some(LiveButton {
+                        target: crate::types::LiveAction::Inline(Arc::new(child_offer.clone())),
+                        text: String::new(),
+                        full_text: String::new(),
+                        html: None,
+                        process: selection.process.clone(),
+                        deferred: Some(selection.process.clone()),
+                        can_paste: selection.can_paste(),
+                        can_cut: selection.can_cut(),
+                    }));
+                }
+            } else {
+                let effective_options = if !child_offer.options.is_empty() {
+                    &child_offer.options
+                } else {
+                    global_options
+                };
+                let offer_ctx = Context {
+                    can_cut: selection.can_cut(),
+                    can_paste: selection.can_paste(),
+                    has_formatting: selection.html.is_some(),
+                    html: selection.html.as_deref(),
+                    options: effective_options,
+                };
+                let Some(hit) = child_offer.action.matcher.evaluate(
+                    &selection.text,
+                    &selection.process,
+                    &offer_ctx,
+                ) else {
+                    continue;
+                };
+                if let mioclip_ext::runtime::CompiledKind::Module { source } =
+                    &child_offer.action.kind
+                {
+                    for btn in populate_module_buttons(selection, child_offer, source, global_options)
+                    {
+                        raw_out.push(Some(btn));
+                    }
+                    continue;
+                }
+                if child_offer.folder_children.is_some()
+                    || matches!(
+                        child_offer.action.kind,
+                        mioclip_ext::runtime::CompiledKind::Submenu { .. }
+                    )
+                {
+                    let nested = match_offer_children(selection, child_offer, global_options);
+                    if !nested.iter().any(Option::is_some) {
+                        continue;
+                    }
+                }
+                raw_out.push(Some(LiveButton {
+                    target: crate::types::LiveAction::Inline(Arc::new(child_offer.clone())),
+                    text: hit.matched,
+                    full_text: selection.text.clone(),
+                    html: selection.html.clone(),
+                    process: selection.process.clone(),
+                    deferred: None,
+                    can_paste: selection.can_paste(),
+                    can_cut: selection.can_cut(),
+                }));
+            }
+        }
+        return clean_separators(raw_out);
+    }
+    match_submenu_children(selection, parent_offer, global_options)
+}
+
+/// Evaluates the child entries of a static YAML `submenu:` action (or attached right-click submenu)
+/// against `selection`. Preserves separators (dropping leading/trailing/consecutive ones).
 pub fn match_submenu_children(
     selection: &Selection,
     parent_offer: &Offer,
     global_options: &HashMap<String, String>,
 ) -> Vec<Option<LiveButton>> {
-    let mioclip_ext::runtime::CompiledKind::Submenu { items } = &parent_offer.action.kind else {
-        return Vec::new();
+    let items: &[CompiledAction] = match &parent_offer.action.kind {
+        mioclip_ext::runtime::CompiledKind::Submenu { items } => items.as_slice(),
+        _ if !parent_offer.action.submenu.is_empty() => parent_offer.action.submenu.as_slice(),
+        _ => return Vec::new(),
     };
     let effective_options = if !parent_offer.options.is_empty() {
         &parent_offer.options
@@ -559,11 +1067,25 @@ pub fn match_submenu_children(
             }
             continue;
         }
-        let Some(hit) = child
-            .matcher
-            .evaluate(&selection.text, &selection.process, &offer_ctx)
-        else {
-            continue;
+        let (matched, deferred_proc) = if selection.deferred {
+            let is_sub = matches!(
+                child.kind,
+                mioclip_ext::runtime::CompiledKind::Submenu { .. }
+            );
+            if (!is_sub && !child.matcher.is_unconditional_text())
+                || !child.matcher.app_allows(&selection.process)
+            {
+                continue;
+            }
+            (String::new(), Some(selection.process.clone()))
+        } else {
+            let Some(hit) = child
+                .matcher
+                .evaluate(&selection.text, &selection.process, &offer_ctx)
+            else {
+                continue;
+            };
+            (hit.matched, None)
         };
         let child_offer = Arc::new(Offer {
             extension_id: parent_offer.extension_id.clone(),
@@ -574,7 +1096,9 @@ pub fn match_submenu_children(
             options: Arc::clone(&parent_offer.options),
             boolean_options: Arc::clone(&parent_offer.boolean_options),
             number_options: Arc::clone(&parent_offer.number_options),
+            secret_options: Arc::clone(&parent_offer.secret_options),
             item: parent_offer.item.clone(),
+            folder_children: None,
         });
         if matches!(
             child.kind,
@@ -591,10 +1115,19 @@ pub fn match_submenu_children(
         }
         out.push(Some(LiveButton {
             target: crate::types::LiveAction::Inline(child_offer),
-            text: hit.matched,
-            full_text: selection.text.clone(),
+            text: matched,
+            full_text: if selection.deferred {
+                String::new()
+            } else {
+                selection.text.clone()
+            },
+            html: if selection.deferred {
+                None
+            } else {
+                selection.html.clone()
+            },
             process: selection.process.clone(),
-            deferred: None,
+            deferred: deferred_proc,
             can_paste: selection.can_paste(),
             can_cut: selection.can_cut(),
         }));
@@ -871,5 +1404,424 @@ mod tests {
         let children_rw = match_submenu_children(&sel, &offers[0], &HashMap::new());
         assert_eq!(children_rw.len(), 3);
         assert!(children_rw[1].is_none());
+    }
+
+    #[test]
+    fn compose_with_folders_groups_items_and_supports_deferred_hover() {
+        let mk_entry = |id: &str, name: &str| {
+            let val = serde_json::json!({
+                "name": name,
+                "actions": [{ "title": name, "command": "copy", "requirements": ["text"] }]
+            });
+            let built = Extension::from_value(&val).unwrap();
+            ExtensionEntry {
+                path: PathBuf::from(format!("{name}.mioclipext")),
+                identifier: Some(id.into()),
+                state: ExtensionState::Enabled,
+                warnings: Vec::new(),
+                error: None,
+                name: built.extension.name.clone(),
+                action_count: built.extension.actions.len(),
+                extension: Some(built.extension),
+            }
+        };
+        let folder_entry = ExtensionEntry {
+            path: PathBuf::new(),
+            identifier: Some("mioclip.folder.tools".into()),
+            state: ExtensionState::Enabled,
+            warnings: Vec::new(),
+            error: None,
+            name: "Tools".into(),
+            action_count: 2,
+            extension: None,
+        };
+        let entries = vec![
+            folder_entry,
+            mk_entry("ext.a", "Alpha"),
+            mk_entry("ext.b", "Beta"),
+            mk_entry("ext.c", "Gamma"),
+        ];
+        let folders = vec![settings::ExtensionFolder {
+            id: "mioclip.folder.tools".into(),
+            name: "Tools".into(),
+            icon: Some("wrench".into()),
+            items: vec!["ext.a".into(), "ext.b".into()],
+        }];
+
+        let offers = compose_with_folders(&entries, &folders, &HashMap::new(), &HashMap::new());
+        // Only the folder and Gamma appear at top level; Alpha & Beta are grouped inside.
+        assert_eq!(offers.len(), 2);
+        assert_eq!(offers[0].extension_id, "mioclip.folder.tools");
+        assert_eq!(offers[0].folder_children.as_ref().unwrap().len(), 2);
+        assert_eq!(offers[1].extension_id, "ext.c");
+
+        let mut sel = Selection::default();
+        sel.text = "hello".into();
+        let top = match_actions(&sel, &offers, &HashMap::new());
+        assert_eq!(top.len(), 2);
+        let children = match_offer_children(&sel, &offers[0], &HashMap::new());
+        assert_eq!(children.len(), 2);
+        assert_eq!(
+            children[0].as_ref().unwrap().offer(&offers).unwrap().action.title,
+            "Alpha"
+        );
+
+        // Deferred selection still exposes the folder and its general-text children for hover-expand.
+        sel.deferred = true;
+        sel.text.clear();
+        let top_def = match_actions(&sel, &offers, &HashMap::new());
+        assert_eq!(top_def.len(), 2);
+        let children_def = match_offer_children(&sel, &offers[0], &HashMap::new());
+        assert_eq!(children_def.len(), 2);
+        assert!(children_def[0].as_ref().unwrap().deferred.is_some());
+    }
+
+    #[test]
+    fn dynamic_module_populates_strips_secrets_and_executes_with_full_options() {
+        let root = std::env::temp_dir().join(format!(
+            "mioclip-mod-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let pkg = root.join("QuickCalc.mioclipext");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(
+            pkg.join("Config.yaml"),
+            r#"name: Quick Calc
+identifier: ext.quick.calc
+module: module.js
+entitlements: [dynamic]
+options:
+  - identifier: api_key
+    label: API Key
+    type: secret
+  - identifier: prefix
+    label: Prefix
+    type: string
+    default value: RES
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("module.js"),
+            r#"
+exports.actions = (input, options) => {
+  if (options.api_key !== undefined) {
+    return [{ title: "LEAKED", code: () => popclip.showText("LEAKED") }];
+  }
+  const expr = input.text.trim();
+  if (!/^\d+\s*\*\s*\d+$/.test(expr)) return [];
+  const val = String(eval(expr));
+  return [{
+    title: `= ${val}`,
+    icon: `text:= ${val}`,
+    code: (_inp, opts) => popclip.showText(`${opts.prefix}:${val}:${opts.api_key}`, { style: "large" })
+  }];
+};
+"#,
+        )
+        .unwrap();
+
+        let scanned = mioclip_ext::registry::scan_directory(&root).unwrap();
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].state, ExtensionState::Enabled, "{:?}", scanned[0].error);
+
+        let mut ext_opts = HashMap::new();
+        let mut inner = HashMap::new();
+        inner.insert("api_key".to_owned(), "TOP_SECRET".to_owned());
+        inner.insert("prefix".to_owned(), "RES".to_owned());
+        ext_opts.insert("ext.quick.calc".to_owned(), inner);
+
+        let offers = compose(&scanned, &HashMap::new(), &ext_opts);
+        assert_eq!(offers.len(), 1);
+        assert!(offers[0].secret_options.contains("api_key"));
+
+        let mut sel = Selection::default();
+        sel.text = "hello".into();
+        assert!(match_actions(&sel, &offers, &HashMap::new()).is_empty());
+
+        sel.text = "12 * 34".into();
+        let matched = match_actions(&sel, &offers, &HashMap::new());
+        assert_eq!(matched.len(), 1);
+        let btn = matched[0].as_ref().unwrap();
+        let crate::types::LiveAction::ModuleAction(ref target) = btn.target else {
+            panic!("expected ModuleAction");
+        };
+        assert_eq!(target.title, "= 408");
+        assert!(target.has_primary);
+
+        let mut fb = None;
+        crate::action_runner::run_module_action_with_callbacks(
+            target,
+            &btn.full_text,
+            &btn.text,
+            btn.html.as_deref(),
+            true,
+            true,
+            "notepad.exe",
+            mioclip_core::manifest::ProcessActionPolicy::default(),
+            mioclip_ext::keycombo::Modifiers::default(),
+            |f| fb = Some(f),
+        );
+        match fb.expect("expected feedback") {
+            crate::action_runner::ActionFeedback::Result {
+                text,
+                pastable,
+                large,
+                preview,
+            } => {
+                assert_eq!(text, "RES:408:TOP_SECRET");
+                assert!(!pastable);
+                assert!(large);
+                assert!(!preview);
+            }
+            other => panic!("unexpected feedback: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn primary_action_with_attached_submenu_preserves_primary_and_children() {
+        let val = serde_json::json!({
+            "name": "Quick Search",
+            "icon": "magnifyingglass",
+            "url": "https://www.google.com/search?q=***",
+            "submenu": [
+                { "title": "Bing", "url": "https://www.bing.com/search?q=***" },
+                { "title": "GitHub", "url": "https://github.com/search?q=***" }
+            ]
+        });
+        let built = Extension::from_value(&val).unwrap();
+        let entry = ExtensionEntry {
+            path: PathBuf::from("QuickSearch.mioclipext"),
+            identifier: Some("ext.quick.search".into()),
+            state: ExtensionState::Enabled,
+            warnings: Vec::new(),
+            error: None,
+            name: built.extension.name.clone(),
+            action_count: built.extension.actions.len(),
+            extension: Some(built.extension),
+        };
+        let offers = compose(&[entry], &HashMap::new(), &HashMap::new());
+        assert_eq!(offers.len(), 1);
+        assert!(matches!(
+            offers[0].action.kind,
+            mioclip_ext::runtime::CompiledKind::Url { .. }
+        ));
+        assert_eq!(offers[0].action.submenu.len(), 2);
+
+        let mut sel = Selection::default();
+        sel.text = "rust".into();
+        let top = match_actions(&sel, &offers, &HashMap::new());
+        assert_eq!(top.len(), 1);
+        let children = match_offer_children(&sel, &offers[0], &HashMap::new());
+        assert_eq!(children.len(), 2);
+        assert_eq!(
+            children[0].as_ref().unwrap().offer(&offers).unwrap().action.title,
+            "Bing"
+        );
+        assert_eq!(
+            children[1].as_ref().unwrap().offer(&offers).unwrap().action.title,
+            "GitHub"
+        );
+    }
+
+    #[test]
+    fn compose_with_nested_folders_supports_multi_level_and_blocks_cycles() {
+        let mk_ext = |id: &str, name: &str| {
+            let built = Extension::from_value(&serde_json::json!({
+                "name": name,
+                "actions": [{ "title": name, "command": "copy", "requirements": ["text"] }]
+            }))
+            .unwrap();
+            ExtensionEntry {
+                path: PathBuf::from(format!("{name}.mioclipext")),
+                identifier: Some(id.into()),
+                state: ExtensionState::Enabled,
+                warnings: Vec::new(),
+                error: None,
+                name: built.extension.name.clone(),
+                action_count: built.extension.actions.len(),
+                extension: Some(built.extension),
+            }
+        };
+        let mk_folder = |id: &str, name: &str| ExtensionEntry {
+            path: PathBuf::new(),
+            identifier: Some(id.into()),
+            state: ExtensionState::Enabled,
+            warnings: Vec::new(),
+            error: None,
+            name: name.into(),
+            action_count: 0,
+            extension: None,
+        };
+        let sep_entry = ExtensionEntry {
+            path: PathBuf::new(),
+            identifier: Some("mioclip.separator.1".into()),
+            state: ExtensionState::Enabled,
+            warnings: Vec::new(),
+            error: None,
+            name: "Separator".into(),
+            action_count: 0,
+            extension: None,
+        };
+
+        let entries = vec![
+            mk_folder("mioclip.folder.root", "RootFolder"),
+            mk_folder("mioclip.folder.sub", "SubFolder"),
+            mk_ext("ext.a", "Alpha"),
+            sep_entry,
+            mk_ext("ext.b", "Beta"),
+        ];
+        let folders = vec![
+            settings::ExtensionFolder {
+                id: "mioclip.folder.root".into(),
+                name: "RootFolder".into(),
+                icon: Some("folder".into()),
+                items: vec!["mioclip.folder.sub".into()],
+            },
+            settings::ExtensionFolder {
+                id: "mioclip.folder.sub".into(),
+                name: "SubFolder".into(),
+                icon: Some("folder".into()),
+                items: vec![
+                    "ext.a".into(),
+                    "mioclip.separator.1".into(),
+                    "ext.b".into(),
+                ],
+            },
+        ];
+
+        let offers = compose_with_folders(&entries, &folders, &HashMap::new(), &HashMap::new());
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0].extension_id, "mioclip.folder.root");
+
+        let mut sel = Selection::default();
+        sel.text = "hello".into();
+        let top = match_actions(&sel, &offers, &HashMap::new());
+        assert_eq!(top.len(), 1);
+
+        let level1 = match_offer_children(&sel, &offers[0], &HashMap::new());
+        assert_eq!(level1.len(), 1);
+        let sub_offer = offers[0].folder_children.as_ref().unwrap()[0].clone();
+        assert_eq!(sub_offer.extension_id, "mioclip.folder.sub");
+
+        let level2 = match_offer_children(&sel, &sub_offer, &HashMap::new());
+        assert_eq!(level2.len(), 3);
+        assert!(level2[1].is_none());
+
+        // Deferred hover-expand also traverses nested folders cleanly.
+        sel.deferred = true;
+        sel.text.clear();
+        assert_eq!(match_actions(&sel, &offers, &HashMap::new()).len(), 1);
+        assert_eq!(match_offer_children(&sel, &offers[0], &HashMap::new()).len(), 1);
+        assert_eq!(match_offer_children(&sel, &sub_offer, &HashMap::new()).len(), 3);
+
+        // Cycle A -> B -> A terminates safely without panic or stack overflow.
+        let cyclic_folders = vec![
+            settings::ExtensionFolder {
+                id: "mioclip.folder.a".into(),
+                name: "A".into(),
+                icon: None,
+                items: vec!["mioclip.folder.b".into()],
+            },
+            settings::ExtensionFolder {
+                id: "mioclip.folder.b".into(),
+                name: "B".into(),
+                icon: None,
+                items: vec!["mioclip.folder.a".into(), "ext.a".into()],
+            },
+        ];
+        let cyclic_entries = vec![
+            mk_folder("mioclip.folder.a", "A"),
+            mk_folder("mioclip.folder.b", "B"),
+            mk_ext("ext.a", "Alpha"),
+        ];
+        let _ = compose_with_folders(
+            &cyclic_entries,
+            &cyclic_folders,
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+    }
+
+    #[test]
+    fn apply_version_gate_marks_incompatible_entries_failed() {
+        let mk = |id: &str, min_ver: &str| {
+            let built = Extension::from_value(&serde_json::json!({
+                "name": id,
+                "identifier": id,
+                "mioclip version": min_ver,
+                "url": "https://example.com/***"
+            }))
+            .unwrap();
+            ExtensionEntry {
+                path: PathBuf::from(format!("{id}.mioclipext")),
+                name: built.extension.name.clone(),
+                identifier: Some(id.into()),
+                state: mioclip_ext::registry::ExtensionState::Enabled,
+                action_count: built.extension.actions.len(),
+                warnings: Vec::new(),
+                error: None,
+                extension: Some(built.extension),
+            }
+        };
+        let mut entries = vec![mk("ext.ok", "0.2.0"), mk("ext.future", "9.9.0")];
+        apply_version_gate(&mut entries, "0.2.0");
+
+        assert_eq!(entries[0].state, mioclip_ext::registry::ExtensionState::Enabled);
+        assert!(entries[0].error.is_none());
+        assert!(entries[0].extension.is_some());
+
+        assert_eq!(entries[1].state, mioclip_ext::registry::ExtensionState::Failed);
+        assert!(
+            entries[1]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("9.9.0"))
+        );
+        assert!(entries[1].extension.is_none());
+        assert_eq!(entries[1].action_count, 0);
+    }
+
+    #[test]
+    fn builtin_cut_matches_only_editable_non_hold_selections() {
+        let entries = builtin_entries();
+        assert!(entries.iter().any(|e| entry_id(e) == "mioclip.cut"));
+        let offers = compose(&entries, &HashMap::new(), &HashMap::new());
+        let has_cut = |buttons: &[Option<LiveButton>]| {
+            buttons.iter().flatten().any(|b| match b.target {
+                LiveAction::Top(idx) => offers[idx].extension_id == "mioclip.cut",
+                _ => false,
+            })
+        };
+
+        let mut editable = Selection::default();
+        editable.text = "hello".into();
+        editable.is_editable = true;
+        let matched_editable = match_actions(&editable, &offers, &HashMap::new());
+        assert!(has_cut(&matched_editable));
+
+        let mut readonly = Selection::default();
+        readonly.text = "hello".into();
+        readonly.is_editable = false;
+        let matched_readonly = match_actions(&readonly, &offers, &HashMap::new());
+        assert!(!has_cut(&matched_readonly));
+
+        let mut hold = Selection::default();
+        hold.text = "hello".into();
+        hold.is_editable = true;
+        hold.trigger_kind = Some(mioclip_core::hook::gesture::TriggerKind::Hold);
+        let matched_hold = match_actions(&hold, &offers, &HashMap::new());
+        assert!(!has_cut(&matched_hold));
     }
 }

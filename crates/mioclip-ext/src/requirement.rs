@@ -21,6 +21,8 @@ pub enum Requirement {
     Paste,
     /// The selection supports rich text.
     Formatting,
+    /// Selection carries HTML / Markdown rich content.
+    Html,
     /// Exactly one web URL. Narrows to it.
     Url,
     /// The whole selection is one web URL. Narrows to it.
@@ -49,6 +51,7 @@ pub struct Context<'a> {
     pub can_cut: bool,
     pub can_paste: bool,
     pub has_formatting: bool,
+    pub html: Option<&'a str>,
     /// Option values by identifier. Callers must have already rendered booleans
     /// as `"1"` / `"0"`, which is the form `option-<id>=<value>` compares to.
     pub options: &'a HashMap<String, String>,
@@ -61,6 +64,7 @@ impl Default for Context<'static> {
             can_cut: true,
             can_paste: true,
             has_formatting: false,
+            html: None,
             options: NONE.get(),
         }
     }
@@ -111,7 +115,7 @@ impl Requirements {
             !spec.negated
                 && matches!(
                     spec.requirement,
-                    Requirement::Text | Requirement::Cut | Requirement::Formatting
+                    Requirement::Text | Requirement::Cut | Requirement::Formatting | Requirement::Html
                 )
         })
     }
@@ -212,6 +216,7 @@ fn parse_one(lower: &str) -> Parsed {
         "cut" => Parsed::Known(Cut),
         "paste" => Parsed::Known(Paste),
         "formatting" => Parsed::Known(Formatting),
+        "html" | "markdown" => Parsed::Known(Html),
         "url" => Parsed::Known(Url),
         "isurl" => Parsed::Known(IsUrl),
         "urls" => Parsed::Known(Urls),
@@ -243,6 +248,7 @@ fn check(requirement: &Requirement, text: &str, ctx: &Context) -> Outcome {
         Cut => met(!text.trim().is_empty() && ctx.can_cut),
         Paste => met(ctx.can_paste),
         Formatting => met(ctx.has_formatting),
+        Html => met(ctx.html.is_some_and(|h| !h.trim().is_empty())),
 
         Url => match detect::find_urls(text).as_slice() {
             [one] => Outcome::Narrowed(detect::normalize_validated_url(one)),

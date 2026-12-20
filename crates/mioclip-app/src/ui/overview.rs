@@ -9,7 +9,7 @@ use crate::{
     backend::{ActionOffer, AppSnapshot, ExtensionItem},
     i18n::{english, t_owned},
     ui::{
-        action_bar::action_toolbar,
+        action_bar::action_toolbar_preview,
         controls::choice,
         extensions::extension_glyph,
         icons::IconName,
@@ -46,7 +46,7 @@ where
                 let active: Vec<&ExtensionItem> = snap
                     .extensions
                     .iter()
-                    .filter(|e| e.enabled && !e.separator && e.error.is_none())
+                    .filter(|e| e.enabled && !e.separator && !e.folder && e.error.is_none())
                     .collect();
                 let builtin_n = active.iter().filter(|e| e.builtin).count();
                 let local_n = active.len().saturating_sub(builtin_n);
@@ -192,13 +192,9 @@ where
                                 .test_id("overview-toolbar-preview")
                                 .items_center()
                                 .justify_center()
-                                .child(action_toolbar(
+                                .child(action_toolbar_preview(
                                     actions,
-                                    true,
                                     move || cf,
-                                    None,
-                                    None,
-                                    None,
                                     move |idx| on_act(idx),
                                 ))
                                 .into_element()
@@ -359,6 +355,13 @@ where
         })
 }
 
+fn localize_menu_entry(entry: &mut crate::backend::MenuEntry) {
+    entry.title = t_owned(&entry.title).to_string();
+    for child in &mut entry.children {
+        localize_menu_entry(child);
+    }
+}
+
 fn preview_actions_from(snap: &AppSnapshot) -> Vec<ActionOffer> {
     if let Some(raw) = &snap.preview {
         return raw
@@ -366,6 +369,9 @@ fn preview_actions_from(snap: &AppSnapshot) -> Vec<ActionOffer> {
             .cloned()
             .map(|mut a| {
                 a.title = t_owned(&a.title).to_string();
+                for child in &mut a.submenu {
+                    localize_menu_entry(child);
+                }
                 a
             })
             .collect();
@@ -392,8 +398,9 @@ fn preview_actions_from(snap: &AppSnapshot) -> Vec<ActionOffer> {
             icon,
             separator,
             deferred_wait: false,
-            has_submenu: false,
-            is_back: false,
+            has_submenu: entry.folder,
+            primary_action: false,
+            submenu: Vec::new(),
         });
         separator = false;
     }
