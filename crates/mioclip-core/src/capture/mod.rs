@@ -246,6 +246,13 @@ impl Engine {
                 &profile,
                 is_ibeam,
             );
+            tracing::debug!(
+                process = %process,
+                auto_ms,
+                elapsed_ms = win::tick_count().wrapping_sub(trigger.release_ms),
+                chars = text.chars().count(),
+                "captured text via auto-copy"
+            );
             return Some(Selection {
                 text,
                 is_editable,

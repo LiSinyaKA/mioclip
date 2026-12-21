@@ -537,6 +537,29 @@ fn key_input(vk: u16, up: bool) -> INPUT {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum AutoCopyOutcome {
+    Ready(String),
+    RetryEmpty(u32),
+    RetryStale,
+}
+
+fn classify_auto_copy_sample(
+    before_seq: u32,
+    locked_seq: u32,
+    seq_after: u32,
+    still_current: bool,
+    text: Option<String>,
+) -> AutoCopyOutcome {
+    if !fresh_copy(before_seq, locked_seq) || seq_after != locked_seq || !still_current {
+        return AutoCopyOutcome::RetryStale;
+    }
+    match text {
+        Some(t) if !t.trim().is_empty() => AutoCopyOutcome::Ready(t),
+        _ => AutoCopyOutcome::RetryEmpty(locked_seq),
+    }
+}
+
 // Polls an app's auto-copy clipboard write within `window_ms` for a fresh sequence owned by the window.
 pub(super) fn read_auto_copy(
     trigger: &crate::hook::gesture::Trigger,
@@ -545,40 +568,109 @@ pub(super) fn read_auto_copy(
     use crate::win;
     use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
     let hwnd = win::to_hwnd(trigger.hwnd);
-    let current = || {
-        win::foreground_window() == Some(hwnd)
-            && win::tick_count().wrapping_sub(trigger.release_ms) <= window_ms
-    };
+    let same_fg = || win::foreground_window().is_some_and(|fg| win::same_root_window(fg, hwnd));
+    let current = || same_fg() && win::tick_count().wrapping_sub(trigger.release_ms) <= window_ms;
+    let mut checked_seq: Option<u32> = None;
     while current() {
         let seq = sequence_number();
-        if fresh_copy(trigger.clipboard_sequence, seq)
-            && let Some(_guard) = ClipboardSession::open_with(1)
-        {
-            if sequence_number() != seq {
-                return None;
-            }
-            // SAFETY: read only window ownership while holding the clipboard.
-            unsafe {
-                if let Ok(owner) = GetClipboardOwner() {
-                    let (mut source, mut writer) = (0, 0);
-                    GetWindowThreadProcessId(hwnd, Some(&mut source));
-                    GetWindowThreadProcessId(owner, Some(&mut writer));
-                    if writer == 0 || source != writer {
-                        return None;
+        if fresh_copy(trigger.clipboard_sequence, seq) && checked_seq != Some(seq) {
+            let outcome = 'lock: {
+                let Some(_guard) = ClipboardSession::open_with(1) else {
+                    break 'lock None;
+                };
+                let locked_seq = sequence_number();
+                if !fresh_copy(trigger.clipboard_sequence, locked_seq)
+                    || checked_seq == Some(locked_seq)
+                {
+                    break 'lock None;
+                }
+                // SAFETY: read only window ownership while holding the clipboard.
+                unsafe {
+                    if let Ok(owner) = GetClipboardOwner() {
+                        let (mut source, mut writer) = (0, 0);
+                        GetWindowThreadProcessId(hwnd, Some(&mut source));
+                        GetWindowThreadProcessId(owner, Some(&mut writer));
+                        if writer == 0 || source != writer {
+                            tracing::debug!(
+                                before_seq = trigger.clipboard_sequence,
+                                locked_seq,
+                                source_pid = source,
+                                writer_pid = writer,
+                                "auto-copy aborted: clipboard owner does not match trigger window"
+                            );
+                            return None;
+                        }
                     }
                 }
+                let text = read_text_locked();
+                let seq_after = sequence_number();
+                Some(classify_auto_copy_sample(
+                    trigger.clipboard_sequence,
+                    locked_seq,
+                    seq_after,
+                    current(),
+                    text,
+                ))
+            };
+            // `_guard` is dropped before sleeping or retrying.
+            if let Some(outcome) = outcome {
+                match outcome {
+                    AutoCopyOutcome::Ready(text) => return Some(text),
+                    AutoCopyOutcome::RetryEmpty(empty_seq) => {
+                        checked_seq = Some(empty_seq);
+                    }
+                    AutoCopyOutcome::RetryStale => {}
+                }
             }
-            let text = read_text_locked()?;
-            return (current() && sequence_number() == seq && !text.trim().is_empty())
-                .then_some(text);
         }
         std::thread::sleep(std::time::Duration::from_millis(4));
     }
+    tracing::debug!(
+        before_seq = trigger.clipboard_sequence,
+        last_seq = sequence_number(),
+        checked_seq,
+        elapsed_ms = win::tick_count().wrapping_sub(trigger.release_ms),
+        window_ms,
+        same_fg = same_fg(),
+        "auto-copy window elapsed without readable text"
+    );
     None
 }
 
 fn fresh_copy(before: u32, after: u32) -> bool {
     before != 0 && after != 0 && before != after
+}
+
+#[test]
+fn auto_copy_sample_retries_transient_races_and_returns_ready_text() {
+    // Sequence advanced between pre-check and lock acquisition (e.g. EmptyClipboard -> SetClipboardData).
+    assert_eq!(
+        classify_auto_copy_sample(10, 12, 12, true, Some("hello".into())),
+        AutoCopyOutcome::Ready("hello".into())
+    );
+    // Transient empty clipboard or whitespace-only payload retries within window_ms.
+    assert_eq!(
+        classify_auto_copy_sample(10, 11, 11, true, None),
+        AutoCopyOutcome::RetryEmpty(11)
+    );
+    assert_eq!(
+        classify_auto_copy_sample(10, 11, 11, true, Some("   \n".into())),
+        AutoCopyOutcome::RetryEmpty(11)
+    );
+    // Mid-read sequence update does not poison checked_seq.
+    assert_eq!(
+        classify_auto_copy_sample(10, 11, 12, true, None),
+        AutoCopyOutcome::RetryStale
+    );
+    assert_eq!(
+        classify_auto_copy_sample(10, 11, 12, true, Some("partial".into())),
+        AutoCopyOutcome::RetryStale
+    );
+    // Expired window or lost foreground never emits Ready.
+    assert_eq!(
+        classify_auto_copy_sample(10, 12, 12, false, Some("hello".into())),
+        AutoCopyOutcome::RetryStale
+    );
 }
 
 #[test]
