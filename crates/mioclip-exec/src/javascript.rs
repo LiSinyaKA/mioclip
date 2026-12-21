@@ -554,17 +554,18 @@ pub(super) fn run_outcome(
         // 3. Native sleep (clamped to remaining deadline, abortable via cancel flag)
         let sleep_deadline = Arc::clone(&deadline_ms);
         let sleep_fn = Function::new(ctx.clone(), move |ms: u64| {
-            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let now = Instant::now();
+            let elapsed_ms = now.saturating_duration_since(started).as_millis() as u64;
             let limit_ms = sleep_deadline.load(Ordering::Relaxed);
             if elapsed_ms < limit_ms {
-                let target_end = started
+                let target_end = now
                     + Duration::from_millis(ms).min(Duration::from_millis(limit_ms - elapsed_ms));
                 while !crate::is_cancelled() {
-                    let now = Instant::now();
-                    if now >= target_end {
+                    let cur = Instant::now();
+                    if cur >= target_end {
                         break;
                     }
-                    std::thread::sleep((target_end - now).min(Duration::from_millis(25)));
+                    std::thread::sleep((target_end - cur).min(Duration::from_millis(25)));
                 }
             }
         })
@@ -2140,6 +2141,22 @@ return JSON.stringify({ states, readyState: xhr.readyState, hasGlobal: typeof XM
                 large: false,
                 preview: true,
             }
+        );
+    }
+
+    #[test]
+    fn javascript_sequential_sleeps_are_relative_to_call_time() {
+        let options = HashMap::new();
+        let inv = test_inv("test", "test", &options);
+        let code =
+            ScriptSource::Inline("mioclip.sleep(45); mioclip.sleep(45); return 'ok';".into());
+        let start = Instant::now();
+        let res = run(&code, None, None, &inv).unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(res, Some("ok".into()));
+        assert!(
+            elapsed >= Duration::from_millis(75),
+            "expected sequential sleeps to wait >= 75ms, got {elapsed:?}"
         );
     }
 }
