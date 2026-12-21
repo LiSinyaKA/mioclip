@@ -12,8 +12,8 @@
   },
   "author": "MioClip Team",
   "homepage": "https://github.com/mioclip/mioclip-rules",
-  "version": "1.2.2",
-  "updatedAt": "2026-12-19T11:30:00Z",
+  "version": "1.2.3",
+  "updatedAt": "2026-12-21T11:45:00Z",
   "minAppVersion": "0.1.0",
   "ttlSec": 43200,
   "rules": [
@@ -316,6 +316,40 @@
       }
     },
     {
+      "id": "windows-terminal",
+      "name": {
+        "zh": "Windows Terminal 终端与 TUI Agent 适配",
+        "en": "Windows Terminal & TUI Agent Adapter"
+      },
+      "description": {
+        "zh": "适配 Windows Terminal 划词自动复制与 TUI Agent（如 pi、Claude Code），改用 Ctrl+Shift+C 复制避免发送 Ctrl+C 中断终端进程。",
+        "en": "Captures selection auto-copy and TUI agent OSC 52 copies in Windows Terminal while using Ctrl+Shift+C instead of Ctrl+C."
+      },
+      "kind": "adapter",
+      "platforms": ["windows"],
+      "apiVersion": 1,
+      "priority": 5,
+      "match": {
+        "process": [
+          "windowsterminal.exe"
+        ]
+      },
+      "adapter": {
+        "autoCopyMs": 160,
+        "copyShortcut": "ctrl+shift+c",
+        "editable": "client_cursors",
+        "editableCursors": [
+          "ibeam",
+          "arrow",
+          "hidden"
+        ],
+        "clientAreaOnly": true,
+        "clientInsets": {
+          "top": 40
+        }
+      }
+    },
+    {
       "id": "ssh-posix-terminals",
       "name": {
         "zh": "SSH 与 POSIX 终端快捷方式适配",
@@ -400,7 +434,6 @@
           "gvim.exe",
           "nvim.exe",
           "emacs.exe",
-          "windowsterminal.exe",
           "devenv.exe",
           "clion.exe",
           "clion64.exe",

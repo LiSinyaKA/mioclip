@@ -15,7 +15,7 @@ fn seed_official_manifest_parses_cleanly_with_zero_incompatibilities() {
     assert_eq!(mgr.records.len(), 1);
     assert_eq!(mgr.records[0].id, OFFICIAL_SUBSCRIPTION_ID);
     let manifest = &mgr.manifests[OFFICIAL_SUBSCRIPTION_ID];
-    assert_eq!(manifest.items.len(), 12);
+    assert_eq!(manifest.items.len(), 13);
     assert!(
         manifest
             .items
@@ -24,7 +24,7 @@ fn seed_official_manifest_parses_cleanly_with_zero_incompatibilities() {
     );
 
     let compiled = mgr.compile(&Settings::default());
-    assert_eq!(compiled.active_rule_count(), 12);
+    assert_eq!(compiled.active_rule_count(), 13);
     assert!(compiled.is_process_disabled("gameviewer.exe"));
     assert!(compiled.is_process_disabled("gameviewerserver.exe"));
     assert_eq!(
@@ -57,6 +57,23 @@ fn seed_official_manifest_parses_cleanly_with_zero_incompatibilities() {
     assert_eq!(
         compiled.clipboard_policy_for_process("herdr-app.exe"),
         (None, false)
+    );
+    let wt_profile = compiled.resolve_capture_profile(
+        &mioclip_core::manifest::WindowSnapshot::from_process("windowsterminal.exe"),
+        None,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(wt_profile.auto_copy_ms, Some(160));
+    let wt_policy = compiled.action_policy_for_process("windowsterminal.exe");
+    assert_eq!(
+        wt_policy.copy_shortcut,
+        mioclip_core::manifest::CopyShortcut::CtrlShiftC
+    );
+    assert_eq!(
+        wt_policy.paste_shortcut,
+        mioclip_core::manifest::PasteShortcut::CtrlV
     );
     let mintty_policy = compiled.action_policy_for_process("mintty.exe");
     assert_eq!(
@@ -112,7 +129,7 @@ fn toggle_rule_and_preserve_cache_on_upgrade_required_sync_error() {
     mgr.set_rule_enabled(OFFICIAL_SUBSCRIPTION_ID, "herdr-terminal", false)
         .unwrap();
     let compiled = mgr.compile(&Settings::default());
-    assert_eq!(compiled.active_rule_count(), 11);
+    assert_eq!(compiled.active_rule_count(), 12);
     assert_eq!(
         compiled.clipboard_policy_for_process("herdr-app.exe"),
         (None, true)
@@ -134,7 +151,7 @@ fn toggle_rule_and_preserve_cache_on_upgrade_required_sync_error() {
     // Existing healthy cached rules continue working despite remote v2 error.
     assert_eq!(
         reloaded.compile(&Settings::default()).active_rule_count(),
-        11
+        12
     );
 
     let _ = fs::remove_dir_all(&dir);
@@ -204,7 +221,7 @@ fn seed_upgrade_replaces_older_cached_official_and_blocks_remote_downgrade() {
 
     let mut mgr = SubscriptionManager::load_in(Some(dir.clone()));
     let manifest = &mgr.manifests[OFFICIAL_SUBSCRIPTION_ID];
-    assert_eq!(manifest.version, "1.2.2");
+    assert_eq!(manifest.version, "1.2.3");
     assert!(manifest.items.iter().any(|i| i.id == "fork-git-client"));
     assert!(
         !manifest
@@ -227,7 +244,7 @@ fn seed_upgrade_replaces_older_cached_official_and_blocks_remote_downgrade() {
     }]);
 
     let after = SubscriptionManager::load_in(Some(dir.clone()));
-    assert_eq!(after.manifests[OFFICIAL_SUBSCRIPTION_ID].version, "1.2.2");
+    assert_eq!(after.manifests[OFFICIAL_SUBSCRIPTION_ID].version, "1.2.3");
     assert!(
         after.manifests[OFFICIAL_SUBSCRIPTION_ID]
             .items

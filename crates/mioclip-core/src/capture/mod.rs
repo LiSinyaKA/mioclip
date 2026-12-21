@@ -227,14 +227,17 @@ impl Engine {
             });
         }
 
-        // Auto-copy adapter path (e.g. terminals publishing selection directly on release)
-        if let Some(auto_ms) = profile.auto_copy_ms.filter(|&ms| ms > 0)
+        // Fast path for auto-copy adapters that skip UIA (e.g. Herdr GPUI terminal).
+        let auto_copy_eligible = profile.auto_copy_ms.filter(|&ms| ms > 0).is_some()
             && !triggered_by_user
             && win::same_root_window(trigger_hwnd, hwnd)
             && trigger.clipboard_sequence != 0
             && profile.mode != Some(crate::rules::AppCaptureMode::PureUia)
             && (self.clipboard_enabled
-                || profile.mode == Some(crate::rules::AppCaptureMode::Aggressive))
+                || profile.mode == Some(crate::rules::AppCaptureMode::Aggressive));
+        if profile.uia_skip
+            && auto_copy_eligible
+            && let Some(auto_ms) = profile.auto_copy_ms
             && let Some(text) = clipboard::read_auto_copy(trigger, auto_ms)
         {
             let (is_editable, _) = self.resolve_editability(
@@ -251,7 +254,7 @@ impl Engine {
                 auto_ms,
                 elapsed_ms = win::tick_count().wrapping_sub(trigger.release_ms),
                 chars = text.chars().count(),
-                "captured text via auto-copy"
+                "captured text via auto-copy (uia skipped)"
             );
             return Some(Selection {
                 text,
@@ -389,6 +392,33 @@ impl Engine {
             control_type = ?attempt.control_type,
             "UIA yielded no selection; falling through"
         );
+
+        // For non-uia_skip auto-copy adapters (e.g. Windows Terminal running TUI agents
+        // or copyOnSelect), check auto-copy only after UIA returns empty so normal UIA
+        // selections pay zero wait penalty.
+        if !profile.uia_skip
+            && auto_copy_eligible
+            && let Some(auto_ms) = profile.auto_copy_ms
+            && let Some(text) = clipboard::read_auto_copy(trigger, auto_ms)
+        {
+            let (is_editable, editable_ms) = resolve_editable();
+            tracing::debug!(
+                process = %process,
+                auto_ms,
+                uia_ms,
+                editable_ms,
+                elapsed_ms = win::tick_count().wrapping_sub(trigger.release_ms),
+                chars = text.chars().count(),
+                "captured text via auto-copy after UIA miss"
+            );
+            return Some(Selection {
+                text,
+                is_editable,
+                method: CaptureMethod::Clipboard,
+                pos_level: trigger.fallback_pos_level,
+                ..base
+            });
+        }
 
         let mut allow_synthetic_keys = if !profile.allow_ctrl_c {
             false
