@@ -812,10 +812,18 @@ where
             let row = rows.get(idx)?;
             let mut y = 0.0_f32;
             for r in &rows[..idx] {
-                y += if r.item.separator { 26.0 } else { 32.0 } + 1.0;
+                y += if r.item.separator {
+                    row::SEPARATOR_HEIGHT_PX
+                } else {
+                    row::ROW_HEIGHT_PX
+                } + row::ROW_GAP_PX;
             }
             if after {
-                y += if row.item.separator { 26.0 } else { 32.0 };
+                y += if row.item.separator {
+                    row::SEPARATOR_HEIGHT_PX
+                } else {
+                    row::ROW_HEIGHT_PX
+                };
             }
             let left = 10.0 + row.depth as f32 * row::INDENT_STEP_PX;
             Some((y.round() as i32 - 1, left.round() as i32))

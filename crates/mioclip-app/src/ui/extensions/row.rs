@@ -26,9 +26,19 @@ use crate::{
 
 use super::{DragTreeState, TreeDropTarget, TreeRow, extension_glyph};
 
-pub(super) const DRAG_ROW_STEP_PX: f32 = 32.0;
+pub(super) const ROW_HEIGHT_PX: f32 = 32.0;
+pub(super) const SEPARATOR_HEIGHT_PX: f32 = 26.0;
+pub(super) const ROW_GAP_PX: f32 = 1.0;
 pub(super) const INDENT_STEP_PX: f32 = 20.0;
 const MAX_FOLDER_DEPTH: usize = 4;
+
+fn row_height(row: &TreeRow) -> f32 {
+    if row.item.separator {
+        SEPARATOR_HEIGHT_PX
+    } else {
+        ROW_HEIGHT_PX
+    }
+}
 
 pub(super) struct RowCtx {
     pub(super) row: ReadSignal<TreeRow>,
@@ -116,13 +126,32 @@ fn compute_drop_target(
     rows: &[TreeRow],
     by_id: &HashMap<String, Rc<ExtensionItem>>,
 ) -> Option<TreeDropTarget> {
-    if rows.is_empty() {
+    if rows.is_empty() || start_row_idx >= rows.len() {
         return None;
     }
-    let pos_f = (start_row_idx as f32 + delta_y / DRAG_ROW_STEP_PX).max(0.0);
-    let target_idx = (pos_f.floor() as usize).min(rows.len() - 1);
-    let frac = (pos_f - pos_f.floor()).clamp(0.0, 1.0);
+    let mut start_top = 0.0_f32;
+    for r in &rows[..start_row_idx] {
+        start_top += row_height(r) + ROW_GAP_PX;
+    }
+    let start_center = start_top + row_height(&rows[start_row_idx]) * 0.5;
+    let cur_y = (start_center + delta_y).max(0.0);
+
+    let mut y = 0.0_f32;
+    let mut target_idx = rows.len() - 1;
+    let mut target_top = 0.0_f32;
+    for (idx, r) in rows.iter().enumerate() {
+        let h = row_height(r);
+        let next_y = y + h + ROW_GAP_PX;
+        if cur_y < next_y || idx + 1 == rows.len() {
+            target_idx = idx;
+            target_top = y;
+            break;
+        }
+        y = next_y;
+    }
     let target = &rows[target_idx];
+    let target_h = row_height(target);
+    let frac = ((cur_y - target_top) / target_h).clamp(0.0, 1.0);
 
     if target.item.id == dragging_id {
         return None;
@@ -207,12 +236,14 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
     let sel_sig = ctx.selected_id;
     let modal_sig = ctx.settings_modal_id;
     let searchable_flat = ctx.searchable_flat;
+    let draggable = ctx.draggable;
 
     let visual_state: Memo<RowVisualState> = computed(move || {
         let dragging = drag_state_bg
             .dragging_id
             .with(|d| d.as_deref() == Some(id_for_drag.as_str()));
-        let into = is_folder
+        let into = draggable
+            && is_folder
             && drag_state_bg
                 .drop_into_folder
                 .with(|d| d.as_deref() == Some(id_for_drop.as_str()));
@@ -268,7 +299,11 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
         .items_center()
         .w_full()
         .min_w(px(0.0))
-        .h(px(if is_sep { 26.0 } else { 32.0 }))
+        .h(px(if is_sep {
+            SEPARATOR_HEIGHT_PX
+        } else {
+            ROW_HEIGHT_PX
+        }))
         .pr(px(8.0))
         .gap(px(4.0))
         .rounded(px(6.0))
@@ -298,30 +333,35 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
     }
 
     if ctx.draggable {
+        let drag_dy_offset: Stored<f32> = stored(0.0);
         inner = inner
-            .claim_touches(TouchClaim::on_move().capture().ask(|req: &ClaimRequest| {
-                if req.event.gesture.delta.y.0.abs() > 5.0
-                    || req.event.gesture.delta.x.0.abs() > 5.0
-                {
-                    req.claim();
+            .claim_touches(
+                TouchClaim::on_move()
+                    .capture()
+                    .ask(move |req: &ClaimRequest| {
+                        if req.event.gesture.delta.y.0.abs() > 5.0
+                            || req.event.gesture.delta.x.0.abs() > 5.0
+                        {
+                            let _ = drag_dy_offset.try_with(|v| *v = req.event.gesture.delta.y.0);
+                            req.claim();
+                        }
+                    }),
+            )
+            .on_responder_grant(move |ev: &ResponderEvent| {
+                if ev.gesture.delta.y.0.abs() > 0.1 {
+                    let _ = drag_dy_offset.try_with(|v| *v = 0.0);
                 }
-            }))
-            .on_responder_grant(move |_: &ResponderEvent| {
                 drag_g.dragging_id.set(Some(id_g.clone()));
                 drag_g.drop_target.set(None);
             })
             .on_responder_move(move |ev: &ResponderEvent| {
                 let start_idx = row_idx_sig.get_untracked();
+                let scale = crate::ui::surface::ui_scale().max(0.5);
+                let dy =
+                    (ev.gesture.delta.y.0 + drag_dy_offset.try_with(|v| *v).unwrap_or(0.0)) / scale;
                 let next = rows_memo.with_untracked(|rows| {
                     by_id_memo.with_untracked(|by_id| {
-                        compute_drop_target(
-                            &id_m,
-                            is_folder,
-                            start_idx,
-                            ev.gesture.delta.y.0,
-                            rows,
-                            by_id,
-                        )
+                        compute_drop_target(&id_m, is_folder, start_idx, dy, rows, by_id)
                     })
                 });
                 if drag_m.drop_target.with_untracked(|cur| *cur != next) {
@@ -329,6 +369,7 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
                 }
             })
             .on_responder_release(move |_: &ResponderEvent| {
+                let _ = drag_dy_offset.try_with(|v| *v = 0.0);
                 let target = drag_r.drop_target.get_untracked();
                 drag_r.dragging_id.set(None);
                 drag_r.drop_target.set(None);
@@ -355,6 +396,7 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
                 }
             })
             .on_responder_terminate(move |_: &ResponderEvent| {
+                let _ = drag_dy_offset.try_with(|v| *v = 0.0);
                 drag_t.dragging_id.set(None);
                 drag_t.drop_target.set(None);
             });
@@ -789,14 +831,15 @@ mod tests {
         assert_eq!(folder_subtree_height(&by_id, "f1"), 1);
         assert_eq!(folder_subtree_height(&by_id, "f2"), 0);
 
-        // Dropping root_a near center of folder f1 nests into f1.
+        let step = ROW_HEIGHT_PX + ROW_GAP_PX;
+        // Dropping root_a center-to-center onto folder f1 (3 rows up = -3 * 33px) nests into f1.
         assert_eq!(
-            compute_drop_target("root_a", false, 3, -80.0, &rows, &by_id),
+            compute_drop_target("root_a", false, 3, -3.0 * step, &rows, &by_id),
             Some(TreeDropTarget::Into("f1".into()))
         );
         // Dropping folder f1 onto its own descendant leaf is rejected.
         assert_eq!(
-            compute_drop_target("f1", true, 0, 80.0, &rows, &by_id),
+            compute_drop_target("f1", true, 0, 2.0 * step, &rows, &by_id),
             None
         );
         // Reordering root_b before root_a adjusts index properly.
@@ -813,6 +856,44 @@ mod tests {
                 &by_id
             ),
             Some((Some("f1".into()), 0))
+        );
+    }
+
+    #[test]
+    fn drag_hits_adjacent_folder_center_and_handles_separators() {
+        let mut sep = (*mk_item("sep.1", false, None, &[])).clone();
+        sep.separator = true;
+        let items = vec![
+            mk_item("above", false, None, &[]),
+            mk_item("folder.mid", true, None, &[]),
+            Rc::new(sep),
+            mk_item("below", false, None, &[]),
+        ];
+        let by_id = build_index(&items);
+        let rows: Vec<TreeRow> = items
+            .iter()
+            .map(|it| TreeRow {
+                item: Rc::clone(it),
+                depth: 0,
+                collapsed: false,
+            })
+            .collect();
+
+        let step = ROW_HEIGHT_PX + ROW_GAP_PX;
+        // Dragging `above` (row 0) straight down 1 row (+33px) hits `folder.mid` dead-center.
+        assert_eq!(
+            compute_drop_target("above", false, 0, step, &rows, &by_id),
+            Some(TreeDropTarget::Into("folder.mid".into()))
+        );
+        // Dragging `below` (row 3) across a 26px separator (+1px gap) to `folder.mid` center.
+        let dy_across_sep = -(ROW_HEIGHT_PX * 0.5
+            + ROW_GAP_PX
+            + SEPARATOR_HEIGHT_PX
+            + ROW_GAP_PX
+            + ROW_HEIGHT_PX * 0.5);
+        assert_eq!(
+            compute_drop_target("below", false, 3, dy_across_sep, &rows, &by_id),
+            Some(TreeDropTarget::Into("folder.mid".into()))
         );
     }
 
@@ -843,7 +924,7 @@ mod tests {
             "r.199",
             false,
             300,
-            -300.0 * DRAG_ROW_STEP_PX + 16.0,
+            -300.0 * (ROW_HEIGHT_PX + ROW_GAP_PX),
             &rows,
             &by_id,
         );
