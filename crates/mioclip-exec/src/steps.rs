@@ -173,6 +173,9 @@ pub fn after(
 
         Step::ShowResult | Step::PreviewResult => {
             let text = need_result(step)?;
+            if text.is_empty() {
+                return Ok(Effect::None);
+            }
             write(text)?;
             Effect::ShowResult {
                 text: truncate(text, PREVIEW_LIMIT),
@@ -319,6 +322,37 @@ mod tests {
                 },
                 key: Key::Char('v'),
             })
+        );
+    }
+
+    #[test]
+    fn empty_show_result_is_a_noop() {
+        let options = std::collections::HashMap::new();
+        let inv = Invocation {
+            full_text: "hello",
+            matched: "hello",
+            html: None,
+            markdown: None,
+            options: &options,
+            boolean_options: None,
+            number_options: None,
+            item: None,
+            modifiers: Modifiers::default(),
+            can_paste: true,
+            can_cut: true,
+            app_name: "test",
+            process: "test.exe",
+            copy_shortcut: CopyShortcut::default(),
+            paste_shortcut: PasteShortcut::default(),
+            paste_settle_ms: None,
+        };
+        assert_eq!(
+            after(Step::ShowResult, Some(""), &inv, false).unwrap(),
+            Effect::None
+        );
+        assert_eq!(
+            after(Step::PreviewResult, Some(""), &inv, false).unwrap(),
+            Effect::None
         );
     }
 }

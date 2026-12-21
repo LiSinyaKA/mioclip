@@ -217,7 +217,7 @@ globalThis.mioclip = {{
     process: __mioclip_context.process,
     copy: noop, copyText: noop, paste: noop, pasteText: noop,
     readClipboard: function() {{ return ""; }},
-    openUrl: noop, openPath: noop, revealInFolder: noop, openHtml: noop, pressKey: noop, showText: noop,
+    openUrl: noop, openPath: noop, openHtml: noop, pressKey: noop, showText: noop,
     showSuccess: noop, showFailure: noop, showSettings: noop,
     sleep: noop, wait: noop,
     clipboard: {{ read: function() {{ return ""; }}, write: noop, get text() {{ return ""; }}, set text(v) {{}} }},

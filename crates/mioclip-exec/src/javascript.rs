@@ -376,6 +376,22 @@ pub(super) struct JsOutcome {
     pub failure_status: bool,
 }
 
+fn clean_path_candidate(raw: &str) -> &str {
+    raw.trim().trim_matches(['"', '\'', '`']).trim()
+}
+
+fn current_platform() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else {
+        std::env::consts::OS
+    }
+}
+
 pub(crate) fn build_input_json(inv: &Invocation<'_>) -> serde_json::Value {
     let urls: Vec<String> = mioclip_ext::detect::find_urls(inv.full_text)
         .into_iter()
@@ -383,12 +399,12 @@ pub(crate) fn build_input_json(inv: &Invocation<'_>) -> serde_json::Value {
         .collect();
     let emails: Vec<&str> = mioclip_ext::detect::find_emails(inv.full_text);
     let mut paths: Vec<String> = Vec::new();
-    let whole_exp = mioclip_ext::detect::expand_path(inv.full_text);
+    let whole_exp = mioclip_ext::detect::expand_path(clean_path_candidate(inv.full_text));
     if !whole_exp.trim().is_empty() && mioclip_ext::detect::path_exists(&whole_exp) {
         paths.push(whole_exp);
     } else if inv.full_text.contains('\n') {
         for line in inv.full_text.lines().take(20) {
-            let exp = mioclip_ext::detect::expand_path(line);
+            let exp = mioclip_ext::detect::expand_path(clean_path_candidate(line));
             if !exp.trim().is_empty() && mioclip_ext::detect::path_exists(&exp) {
                 paths.push(exp);
             }
@@ -441,6 +457,9 @@ pub(crate) fn build_context_json(inv: &Invocation<'_>) -> serde_json::Value {
         "appName": inv.app_name,
         "appIdentifier": inv.process,
         "process": inv.process,
+        "platform": current_platform(),
+        "language": mioclip_ext::user_language(),
+        "appVersion": env!("CARGO_PKG_VERSION"),
         "canPaste": inv.can_paste,
         "canCut": inv.can_cut,
         "hasFormatting": inv.html.is_some_and(|h| !h.trim().is_empty()),
@@ -536,21 +555,17 @@ pub(super) fn run_outcome(
             .set("__mioclip_native_open_url", open_url_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
-        // 1b. Native open local path and reveal in default file manager (non-blocking)
-        let open_path_fn = Function::new(ctx.clone(), |path: String| -> bool {
-            crate::open::path_in_default_app(&path)
+        // 1b. Native open local path (optional reveal in default file manager, non-blocking)
+        let open_path_fn = Function::new(ctx.clone(), |path: String, reveal: bool| -> bool {
+            if reveal {
+                crate::open::reveal_in_default_manager(&path)
+            } else {
+                crate::open::path_in_default_app(&path)
+            }
         })
         .map_err(|e| ExecError::JavaScript(e.to_string()))?;
         globals
             .set("__mioclip_native_open_path", open_path_fn)
-            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
-
-        let reveal_fn = Function::new(ctx.clone(), |path: String| -> bool {
-            crate::open::reveal_in_default_manager(&path)
-        })
-        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
-        globals
-            .set("__mioclip_native_reveal_in_folder", reveal_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
         // 2. Native key press
@@ -640,6 +655,9 @@ pub(super) fn run_outcome(
                 let show_window = parse_show_window(&opts_json);
                 let stdin_text = parse_stdin(&opts_json);
                 let mut command = Command::new(&cmd);
+                if let Some(cwd) = parse_cwd(&opts_json) {
+                    command.current_dir(cwd);
+                }
                 command.stdin(if stdin_text.is_some() {
                     std::process::Stdio::piped()
                 } else {
@@ -767,6 +785,9 @@ pub(super) fn run_outcome(
                 let show_window = parse_show_window(&opts_json);
                 let stdin_text = parse_stdin(&opts_json);
                 let mut command = Command::new(&cmd);
+                if let Some(cwd) = parse_cwd(&opts_json) {
+                    command.current_dir(cwd);
+                }
                 command.stdin(if stdin_text.is_some() {
                     std::process::Stdio::piped()
                 } else {
@@ -1113,11 +1134,9 @@ globalThis.mioclip = {{
     openUrl: function(url) {{
         return __mioclip_native_open_url(String(url));
     }},
-    openPath: function(path) {{
-        return __mioclip_native_open_path(String(path));
-    }},
-    revealInFolder: function(path) {{
-        return __mioclip_native_reveal_in_folder(String(path));
+    openPath: function(path, opts) {{
+        var reveal = !!(opts && typeof opts === "object" && opts.reveal);
+        return __mioclip_native_open_path(String(path), reveal);
     }},
     openHtml: function(html) {{
         return __mioclip_native_open_html(String(html));
@@ -1216,7 +1235,6 @@ globalThis.popclip = {{
     pasteText: globalThis.mioclip.pasteText,
     openUrl: globalThis.mioclip.openUrl,
     openPath: globalThis.mioclip.openPath,
-    revealInFolder: globalThis.mioclip.revealInFolder,
     openHtml: globalThis.mioclip.openHtml,
     showText: globalThis.mioclip.showText,
     showSuccess: globalThis.mioclip.showSuccess,
@@ -1517,6 +1535,19 @@ fn parse_stdin(opts_json: &str) -> Option<String> {
         return None;
     };
     val.get("stdin").and_then(|v| v.as_str()).map(str::to_owned)
+}
+
+fn parse_cwd(opts_json: &str) -> Option<String> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(opts_json) else {
+        return None;
+    };
+    let raw = val.get("cwd").and_then(|v| v.as_str())?;
+    let cleaned = clean_path_candidate(raw);
+    if cleaned.is_empty() {
+        return None;
+    }
+    let expanded = mioclip_ext::detect::expand_path(cleaned);
+    (!expanded.trim().is_empty()).then_some(expanded)
 }
 
 fn parse_show_window(opts_json: &str) -> bool {
@@ -2186,23 +2217,44 @@ return JSON.stringify({ states, readyState: xhr.readyState, hasGlobal: typeof XM
     }
 
     #[test]
-    fn javascript_exposes_open_path_and_reveal_in_folder() {
+    fn javascript_exposes_open_path_context_metadata_and_run_cwd() {
         let options = HashMap::new();
         let inv = test_inv("test", "test", &options);
-        let code = ScriptSource::Inline(
-            r#"return JSON.stringify({
+        let temp = std::env::temp_dir();
+        let temp_json = serde_json::to_string(&temp.to_string_lossy().into_owned()).unwrap();
+        let code = ScriptSource::Inline(format!(
+            r#"const runRes = mioclip.run("cmd", ["/c", "cd"], {{ cwd: {temp_json} }});
+            return JSON.stringify({{
                 hasOpenPath: typeof mioclip.openPath === "function" && typeof popclip.openPath === "function",
-                hasReveal: typeof mioclip.revealInFolder === "function" && typeof popclip.revealInFolder === "function",
+                hasRevealFn: typeof mioclip.revealInFolder !== "undefined",
                 missingOpen: mioclip.openPath("C:\\this\\does\\not\\exist\\mioclip.bin"),
-                missingReveal: mioclip.revealInFolder("C:\\this\\does\\not\\exist\\mioclip.bin")
-            });"#
-                .into(),
-        );
+                missingReveal: mioclip.openPath("C:\\this\\does\\not\\exist\\mioclip.bin", {{ reveal: true }}),
+                platform: mioclip.context.platform,
+                hasLanguage: typeof mioclip.context.language === "string",
+                appVersion: mioclip.context.appVersion,
+                runCode: runRes.code,
+                runCwd: runRes.stdout.trim()
+            }});"#
+        ));
         let res = run(&code, None, None, &inv).unwrap().unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&res).unwrap();
         assert_eq!(parsed["hasOpenPath"], true);
-        assert_eq!(parsed["hasReveal"], true);
+        assert_eq!(parsed["hasRevealFn"], false);
         assert_eq!(parsed["missingOpen"], false);
         assert_eq!(parsed["missingReveal"], false);
+        assert_eq!(parsed["platform"], "windows");
+        assert_eq!(parsed["hasLanguage"], true);
+        assert!(!parsed["appVersion"].as_str().unwrap().is_empty());
+        assert_eq!(parsed["runCode"], 0);
+        let expected_dir = temp
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_ascii_lowercase();
+        let actual_dir = parsed["runCwd"]
+            .as_str()
+            .unwrap()
+            .trim_end_matches(['\\', '/'])
+            .to_ascii_lowercase();
+        assert_eq!(actual_dir, expected_dir);
     }
 }
