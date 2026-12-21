@@ -175,13 +175,25 @@ pub(crate) fn result_bubble_frame_for(
         );
     }
     let bar_h = BarMetrics::for_size(bar_size).bar_h;
-    let win_x = (state.x - (total_w as f64 / 2.0)).round() as f32;
+    let mut win_x = (state.x - (total_w as f64 / 2.0)).round() as f32;
     let anchor_y = if state.place == BarPlace::Above {
         state.y - (card_h - bar_h) as f64
     } else {
         state.y
     };
-    let win_y = (anchor_y - BAR_PAD_TOP as f64).round() as f32;
+    let mut win_y = (anchor_y - BAR_PAD_TOP as f64).round() as f32;
+    if let Some([wl, wt, wr, wb]) = state.work_area {
+        let min_win_x = wl + 4.0 - BAR_PAD_X;
+        let max_win_x = wr - 4.0 - total_w + BAR_PAD_X;
+        if max_win_x >= min_win_x {
+            win_x = win_x.clamp(min_win_x, max_win_x);
+        }
+        let min_win_y = wt + 4.0 - BAR_PAD_TOP;
+        let max_win_y = wb - 4.0 - total_h + BAR_PAD_BOTTOM;
+        if max_win_y >= min_win_y {
+            win_y = win_y.clamp(min_win_y, max_win_y);
+        }
+    }
     (win_x, win_y, total_w, total_h)
 }
 
@@ -990,7 +1002,13 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                                     if !still_active {
                                                         return;
                                                     }
+                                                    if outcome == "cancelled" {
+                                                        return;
+                                                    }
                                                     ctrl_async.clear_pending();
+                                                    if outcome == "feedback" {
+                                                        return;
+                                                    }
                                                     if outcome == "done" {
                                                         if snapshot.get_untracked().click_feedback
                                                             == 1

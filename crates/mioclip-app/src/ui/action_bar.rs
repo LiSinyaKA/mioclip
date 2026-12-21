@@ -629,8 +629,8 @@ pub fn confirmation_pill(label: impl IntoReactive<SharedString>, anim: Option<&M
     v
 }
 
-const RESULT_MAX_DISPLAY_CHARS: usize = 240;
-const RESULT_MAX_DISPLAY_LINES: usize = 6;
+const RESULT_MAX_DISPLAY_CHARS: usize = 800;
+const RESULT_MAX_DISPLAY_LINES: usize = 16;
 const PREVIEW_MAX_DISPLAY_CHARS: usize = 2400;
 const PREVIEW_MAX_DISPLAY_LINES: usize = 18;
 
@@ -690,10 +690,20 @@ pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
         return (card_w, card_h);
     }
 
-    let (max_chars, max_lines, max_w) = if state.preview {
-        (PREVIEW_MAX_DISPLAY_CHARS, PREVIEW_MAX_DISPLAY_LINES, 480.0)
+    let (max_chars, max_lines, max_w, base_max_h): (usize, usize, f32, f32) = if state.preview {
+        (
+            PREVIEW_MAX_DISPLAY_CHARS,
+            PREVIEW_MAX_DISPLAY_LINES,
+            480.0,
+            440.0,
+        )
     } else {
-        (RESULT_MAX_DISPLAY_CHARS, RESULT_MAX_DISPLAY_LINES, 400.0)
+        (
+            RESULT_MAX_DISPLAY_CHARS,
+            RESULT_MAX_DISPLAY_LINES,
+            400.0,
+            320.0,
+        )
     };
     let display = truncate_result_text(&state.text, max_chars, max_lines);
     let mut max_line_px = 0.0_f32;
@@ -702,38 +712,45 @@ pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
         explicit_lines += 1;
         let line_px: f32 = line
             .chars()
-            .map(|c| if (c as u32) > 127 { 14.0 } else { 8.2 })
+            .map(|c| if (c as u32) > 127 { 14.5 } else { 8.4 })
             .sum();
         max_line_px = max_line_px.max(line_px);
     }
     explicit_lines = explicit_lines.max(1);
     let extra_w = if state.ok {
-        if state.pastable { 98.0 } else { 84.0 }
+        if state.pastable { 114.0 } else { 102.0 }
     } else {
-        84.0
+        96.0
     };
     let card_w = (max_line_px + extra_w).ceil().clamp(176.0, max_w);
     let content_w = (card_w - extra_w).max(80.0);
+    let wrap_w = (content_w * 0.88).max(80.0);
     let mut wrapped_lines = 0usize;
     for line in display.lines() {
         let line_px: f32 = line
             .chars()
-            .map(|c| if (c as u32) > 127 { 14.0 } else { 8.2 })
+            .map(|c| if (c as u32) > 127 { 14.5 } else { 8.4 })
             .sum();
-        wrapped_lines += ((line_px / content_w).ceil() as usize).max(1);
+        wrapped_lines += ((line_px / wrap_w).ceil() as usize).max(1);
     }
-    let total_lines = wrapped_lines.max(explicit_lines).clamp(1, max_lines);
-    let base_h = if total_lines == 1 {
-        BAR_HEIGHT
-    } else {
-        (total_lines as f32 * 21.0 + 22.0).max(BAR_HEIGHT)
-    };
+    let total_lines = wrapped_lines.max(explicit_lines).max(1);
     let paste_hint_h = if state.ok && state.pastable {
-        22.0
+        24.0
     } else {
         0.0
     };
-    (card_w, base_h + paste_hint_h)
+    let natural_h = if total_lines == 1 {
+        BAR_HEIGHT + paste_hint_h
+    } else {
+        (total_lines as f32 * 22.0 + 24.0 + paste_hint_h).max(BAR_HEIGHT)
+    };
+    let max_card_h = if let Some([_, wt, _, wb]) = state.work_area {
+        let avail = (wb - wt) - BAR_PAD_TOP - BAR_PAD_BOTTOM - 24.0;
+        base_max_h.min(avail.max(160.0))
+    } else {
+        base_max_h
+    };
+    (card_w, natural_h.min(max_card_h))
 }
 
 fn bubble_icon_btn(
@@ -987,10 +1004,18 @@ pub fn result_bubble(
                 .into_element()
         };
 
+        let max_text_h = (card_h - 16.0).max(24.0);
+        let text_scroll = scroll()
+            .flex_1()
+            .min_w(px(0.0))
+            .max_h(px(max_text_h))
+            .child(text_area);
+
         view()
             .test_id("result-bubble")
             .w(px(card_w))
-            .min_h(px(card_h))
+            .min_h(px(BAR_HEIGHT))
+            .max_h(px(card_h))
             .px(px(12.0))
             .py(px(7.0))
             .rounded(px(11.0))
@@ -1018,7 +1043,7 @@ pub fn result_bubble(
                     .justify_center()
                     .child(icon(IconName::X, 10.0, 2.8, rgb(0xFFFFFF)))
             }))
-            .child(text_area)
+            .child(text_scroll)
             .child(state.ok.then(|| {
                 bubble_icon_btn(IconName::Copy, copy_tip, "result-copy-btn", move || {
                     on_copy(text_to_copy.clone());
@@ -2351,10 +2376,10 @@ pub fn selection_bar_overlay(
                         let cp = on_cp.clone();
                         let ps = on_ps.clone();
                         let cl = on_cl.clone();
-                        return view()
+                        let align_bottom = res.place == BarPlace::Above;
+                        let wrapper = view()
                             .flex_1()
                             .items_center()
-                            .justify_start()
                             .pl(px(BAR_PAD_X))
                             .pr(px(BAR_PAD_X))
                             .pt(px(BAR_PAD_TOP))
@@ -2365,8 +2390,13 @@ pub fn selection_bar_overlay(
                                 move |txt| ps(txt),
                                 move || cl(),
                                 Some(&bar_motion),
-                            ))
-                            .into_element();
+                            ));
+                        return (if align_bottom {
+                            wrapper.justify_end()
+                        } else {
+                            wrapper.justify_start()
+                        })
+                        .into_element();
                     }
                     let current = actions.get();
                     let cur_bar_size = bs();
@@ -2586,18 +2616,61 @@ mod tests {
         let short = "zhōng wén";
         assert_eq!(result_display_text(short), short);
 
-        let long_cjk = "汉".repeat(300);
+        let long_cjk = "汉".repeat(RESULT_MAX_DISPLAY_CHARS + 60);
         let cut = result_display_text(&long_cjk);
         assert!(cut.ends_with('…'));
         assert_eq!(cut.chars().count(), RESULT_MAX_DISPLAY_CHARS + 1);
 
-        let many_lines = (1..=10)
+        let many_lines = (1..=(RESULT_MAX_DISPLAY_LINES + 4))
             .map(|i| format!("line {i}"))
             .collect::<Vec<_>>()
             .join("\n");
         let cut_lines = result_display_text(&many_lines);
         assert!(cut_lines.ends_with('…'));
         assert_eq!(cut_lines.lines().count(), RESULT_MAX_DISPLAY_LINES);
+    }
+
+    #[test]
+    fn result_bubble_size_fits_long_wrapped_cjk_and_caps_cleanly() {
+        let para = "MioClip 将 PopClip 工作流原生地带入 Windows:在任何应用程序中选择文本，光标旁边会出现一个轻量级操作栏——可随时搜索、翻译、复制、打开链接、格式化代码，或触发您自己的 QuickJS/shell 脚本。采用纯 Rust 和 NSH(nsh 0.1.1) Direct2D 原生 UI 运行时构建，MioClip 可完全消除 Electron/WebView 膨胀，实现 0 个空闲的唤醒/秒、0% 的空闲 CPU，以及后台托盘中的超低内存占用。";
+        let state = ResultBubbleState {
+            rev: 1,
+            x: 400.0,
+            y: 300.0,
+            place: BarPlace::Below,
+            text: para.into(),
+            ok: true,
+            pastable: false,
+            large: false,
+            preview: false,
+            work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
+        };
+        let (w, h) = result_bubble_size(&state);
+        assert_eq!(w, 400.0);
+        assert!(
+            h >= 210.0,
+            "expected >= 210.0 for long wrapped CJK, got {h}"
+        );
+
+        let huge_std = ResultBubbleState {
+            text: "汉".repeat(1500),
+            ..state.clone()
+        };
+        assert!(result_bubble_size(&huge_std).1 <= 320.0);
+
+        let huge_preview = ResultBubbleState {
+            text: "汉".repeat(1500),
+            preview: true,
+            ..state.clone()
+        };
+        assert!(result_bubble_size(&huge_preview).1 <= 440.0);
+
+        let tiny_area = ResultBubbleState {
+            text: "汉".repeat(1500),
+            work_area: Some([0.0, 0.0, 800.0, 220.0]),
+            ..state
+        };
+        assert!(result_bubble_size(&tiny_area).1 <= 168.0);
     }
 
     #[test]

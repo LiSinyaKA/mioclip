@@ -878,7 +878,7 @@ impl Model {
                 "title": d.title,
                 "icon": d.icon,
                 "separator": d.separator,
-                "deferredWait": false,
+                "deferredWait": d.has_primary,
                 "primaryAction": d.has_primary && !nested.is_empty(),
                 "children": nested,
             }));
@@ -931,6 +931,7 @@ impl Model {
                 let title = mod_t.title.clone();
                 let icon = mod_t.icon.clone();
                 let has_primary = mod_t.has_primary && !nested.is_empty();
+                let deferred_wait = mod_t.has_primary;
                 extra_buttons.push(btn);
                 extra_roots.push(root_idx);
                 entries.push(json!({
@@ -938,7 +939,7 @@ impl Model {
                     "title": title,
                     "icon": icon,
                     "separator": pending_sep,
-                    "deferredWait": false,
+                    "deferredWait": deferred_wait,
                     "primaryAction": has_primary,
                     "children": nested,
                 }));
@@ -975,9 +976,11 @@ impl Model {
             }
             let id = (top_count + extra_buttons.len()) as u32;
             let deferred_wait = !is_pure_sub
-                && btn.deferred.is_some()
-                && deferred_policy
-                    .is_some_and(|p| !action_runner::is_direct_keystroke_builtin(&offer.action, p));
+                && (is_async_script_action(&offer.action)
+                    || (btn.deferred.is_some()
+                        && deferred_policy.is_some_and(|p| {
+                            !action_runner::is_direct_keystroke_builtin(&offer.action, p)
+                        })));
             extra_buttons.push(btn);
             extra_roots.push(root_idx);
             entries.push(json!({
@@ -1115,22 +1118,31 @@ impl Model {
     }
 }
 
+fn is_async_script_action(action: &mioclip_ext::CompiledAction) -> bool {
+    matches!(
+        action.kind,
+        mioclip_ext::runtime::CompiledKind::JavaScript { .. }
+            | mioclip_ext::runtime::CompiledKind::Module { .. }
+            | mioclip_ext::runtime::CompiledKind::Shell { .. }
+    )
+}
+
 fn deliver_feedback(
     anchor: Option<PopupAnchor>,
     _prev_view: Option<BarFrame>,
     _parent_index: usize,
     cancel: &std::sync::atomic::AtomicBool,
     feedback: action_runner::ActionFeedback,
-) {
+) -> bool {
     if cancel.load(Ordering::Acquire) {
-        return;
+        return false;
     }
     let Some((x, y, place, source_hwnd, work_area)) = anchor else {
-        return;
+        return false;
     };
     #[cfg(windows)]
     if win::foreground_window() != Some(win::to_hwnd(source_hwnd)) {
-        return;
+        return false;
     }
     match feedback {
         action_runner::ActionFeedback::Result {
@@ -1163,6 +1175,7 @@ fn deliver_feedback(
             })
             .to_string();
             EVENT_WAITER.notify();
+            true
         }
         action_runner::ActionFeedback::OpenSettings { extension_id } => {
             let mut m = MODEL.lock().unwrap();
@@ -1180,6 +1193,7 @@ fn deliver_feedback(
             })
             .to_string();
             EVENT_WAITER.notify();
+            true
         }
         action_runner::ActionFeedback::Reappear => {
             let shared = MODEL.lock().unwrap().shared.clone();
@@ -1187,6 +1201,7 @@ fn deliver_feedback(
                 std::thread::sleep(std::time::Duration::from_millis(120));
                 shared.request_hotkey_capture();
             });
+            true
         }
         action_runner::ActionFeedback::Error { message } => {
             let mut m = MODEL.lock().unwrap();
@@ -1210,6 +1225,7 @@ fn deliver_feedback(
             })
             .to_string();
             EVENT_WAITER.notify();
+            true
         }
     }
 }
@@ -1557,10 +1573,11 @@ fn deliver(event: Message) {
                 mioclip_ext::runtime::CompiledKind::Submenu { .. }
             );
         let deferred_wait = !is_pure_sub
-            && button.deferred.is_some()
-            && deferred_policy
-                .as_ref()
-                .is_some_and(|p| !action_runner::is_direct_keystroke_builtin(&offer.action, p));
+            && (is_async_script_action(&offer.action)
+                || (button.deferred.is_some()
+                    && deferred_policy.as_ref().is_some_and(|p| {
+                        !action_runner::is_direct_keystroke_builtin(&offer.action, p)
+                    })));
         top_meta.push(TopMeta::Offer {
             offer: Box::new(offer),
             separator,
@@ -1618,7 +1635,7 @@ fn deliver(event: Message) {
                         "title": mod_t.title,
                         "icon": mod_t.icon,
                         "separator": *separator,
-                        "deferredWait": false,
+                        "deferredWait": mod_t.has_primary,
                         "hasSubmenu": !submenu.is_empty(),
                         "primaryAction": mod_t.has_primary && !submenu.is_empty(),
                         "submenu": submenu,
@@ -1976,7 +1993,9 @@ impl AppBackend for LiveBackend {
                             job,
                             modifiers,
                             |_| {},
-                            move |fb| deliver_feedback(anchor, pv, parent_index, &c_fb, fb),
+                            move |fb| {
+                                let _ = deliver_feedback(anchor, pv, parent_index, &c_fb, fb);
+                            },
                         );
                     });
                 });
@@ -2012,7 +2031,9 @@ impl AppBackend for LiveBackend {
                             &process,
                             policy,
                             modifiers,
-                            move |fb| deliver_feedback(anchor, pv, parent_index, &c_fb, fb),
+                            move |fb| {
+                                let _ = deliver_feedback(anchor, pv, parent_index, &c_fb, fb);
+                            },
                         );
                     });
                 });
@@ -2051,9 +2072,14 @@ impl AppBackend for LiveBackend {
                     prev_view,
                     parent_index,
                 } => {
+                    let (tx, rx) = async_channel::bounded::<&'static str>(1);
                     std::thread::spawn(move || {
                         let pv = Some(prev_view);
                         let c_fb = Arc::clone(&cancel);
+                        let c_done = Arc::clone(&cancel);
+                        let feedback_delivered =
+                            Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        let fb_flag = Arc::clone(&feedback_delivered);
                         mioclip_exec::with_cancel(Arc::clone(&cancel), || {
                             action_runner::run_module_action_with_callbacks(
                                 &target,
@@ -2065,11 +2091,25 @@ impl AppBackend for LiveBackend {
                                 &process,
                                 policy,
                                 modifiers,
-                                move |fb| deliver_feedback(anchor, pv, parent_index, &c_fb, fb),
+                                move |fb| {
+                                    if deliver_feedback(anchor, pv, parent_index, &c_fb, fb) {
+                                        fb_flag.store(true, Ordering::Release);
+                                    }
+                                },
                             );
                         });
+                        let code = if c_done.load(Ordering::Acquire) {
+                            "cancelled"
+                        } else if feedback_delivered.load(Ordering::Acquire) {
+                            "feedback"
+                        } else if stay {
+                            "stay"
+                        } else {
+                            "done"
+                        };
+                        let _ = tx.send_blocking(code);
                     });
-                    if stay { "stay".into() } else { "done".into() }
+                    rx.recv().await.unwrap_or("done").to_owned()
                 }
                 PreparedAction::RunJob {
                     job,
@@ -2080,7 +2120,13 @@ impl AppBackend for LiveBackend {
                     prev_view,
                     parent_index,
                 } => {
-                    if !needs_deferred_wait {
+                    let is_async_job = job
+                        .inline_offer
+                        .as_deref()
+                        .or_else(|| job.actions.get(job.index))
+                        .is_some_and(|o| is_async_script_action(&o.action));
+                    let wait_completion = needs_deferred_wait || is_async_job;
+                    if !wait_completion {
                         std::thread::spawn(move || {
                             let pv = Some(prev_view);
                             let c_fb = Arc::clone(&cancel);
@@ -2089,7 +2135,10 @@ impl AppBackend for LiveBackend {
                                     job,
                                     modifiers,
                                     |_| {},
-                                    move |fb| deliver_feedback(anchor, pv, parent_index, &c_fb, fb),
+                                    move |fb| {
+                                        let _ =
+                                            deliver_feedback(anchor, pv, parent_index, &c_fb, fb);
+                                    },
                                 );
                             });
                         });
@@ -2099,23 +2148,41 @@ impl AppBackend for LiveBackend {
                     std::thread::spawn(move || {
                         let pv = Some(prev_view);
                         let c_fb = Arc::clone(&cancel);
+                        let c_done = Arc::clone(&cancel);
+                        let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        let sent_ready = Arc::clone(&sent);
+                        let tx_ready = tx.clone();
+                        let feedback_delivered =
+                            Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        let fb_flag = Arc::clone(&feedback_delivered);
                         mioclip_exec::with_cancel(Arc::clone(&cancel), || {
                             action_runner::run_job_with_callbacks(
                                 job,
                                 modifiers,
                                 move |ok| {
-                                    let code = if !ok {
-                                        "empty"
-                                    } else if stay {
-                                        "stay"
-                                    } else {
-                                        "done"
-                                    };
-                                    let _ = tx.send_blocking(code);
+                                    if !ok && !sent_ready.swap(true, Ordering::AcqRel) {
+                                        let _ = tx_ready.send_blocking("empty");
+                                    }
                                 },
-                                move |fb| deliver_feedback(anchor, pv, parent_index, &c_fb, fb),
+                                move |fb| {
+                                    if deliver_feedback(anchor, pv, parent_index, &c_fb, fb) {
+                                        fb_flag.store(true, Ordering::Release);
+                                    }
+                                },
                             );
                         });
+                        if !sent.swap(true, Ordering::AcqRel) {
+                            let code = if c_done.load(Ordering::Acquire) {
+                                "cancelled"
+                            } else if feedback_delivered.load(Ordering::Acquire) {
+                                "feedback"
+                            } else if stay {
+                                "stay"
+                            } else {
+                                "done"
+                            };
+                            let _ = tx.send_blocking(code);
+                        }
                     });
                     rx.recv().await.unwrap_or("empty").to_owned()
                 }
