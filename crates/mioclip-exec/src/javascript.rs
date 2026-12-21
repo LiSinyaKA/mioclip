@@ -452,7 +452,7 @@ pub(crate) fn build_input_json(inv: &Invocation<'_>) -> serde_json::Value {
     })
 }
 
-pub(crate) fn build_context_json(inv: &Invocation<'_>) -> serde_json::Value {
+pub(crate) fn build_context_json(inv: &Invocation<'_>, base: Option<&Path>) -> serde_json::Value {
     serde_json::json!({
         "appName": inv.app_name,
         "appIdentifier": inv.process,
@@ -460,6 +460,8 @@ pub(crate) fn build_context_json(inv: &Invocation<'_>) -> serde_json::Value {
         "platform": current_platform(),
         "language": mioclip_ext::user_language(),
         "appVersion": env!("CARGO_PKG_VERSION"),
+        "extensionDir": base.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        "dataDir": "",
         "canPaste": inv.can_paste,
         "canCut": inv.can_cut,
         "hasFormatting": inv.html.is_some_and(|h| !h.trim().is_empty()),
@@ -1353,6 +1355,22 @@ pub(super) fn run_outcome(
             .set("__mioclip_native_log", log_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
+        let ensure_data_dir_fn = Function::new(ctx.clone(), || -> String {
+            let Some((root, ext_id)) = crate::current_data_dir_target() else {
+                return String::new();
+            };
+            let dir = crate::storage::extension_data_dir(&root, &ext_id);
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                tracing::warn!(error = %e, path = %dir.display(), "failed to create extension dataDir");
+                return String::new();
+            }
+            dir.to_string_lossy().into_owned()
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_ensure_data_dir", ensure_data_dir_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
         // 10. Construct options object (convert declared booleans/numbers; keep other values as strings)
         let options_obj = rquickjs::Object::new(ctx.clone())
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
@@ -1386,7 +1404,8 @@ pub(super) fn run_outcome(
 
         // 11. Inject environment bootstrap
         let input_json = serde_json::to_string(&build_input_json(inv)).unwrap_or_else(|_| "{}".into());
-        let context_json = serde_json::to_string(&build_context_json(inv)).unwrap_or_else(|_| "{}".into());
+        let context_json =
+            serde_json::to_string(&build_context_json(inv, base)).unwrap_or_else(|_| "{}".into());
         let modifiers_json = serde_json::to_string(&build_modifiers_json(inv)).unwrap_or_else(|_| "{}".into());
         let identifier_json =
             serde_json::to_string(identifier.unwrap_or_default()).unwrap_or_else(|_| "\"\"".into());
@@ -1618,6 +1637,20 @@ globalThis.fetch = globalThis.mioclip.fetch;
 globalThis.mioclip.pasteboard = globalThis.mioclip.clipboard;
 globalThis.mioclip.run.supportsStdin = true;
 globalThis.mioclip.spawn.supportsStdin = true;
+
+(function() {{
+    var __cachedDataDir = null;
+    Object.defineProperty(globalThis.mioclip.context, "dataDir", {{
+        enumerable: true,
+        configurable: true,
+        get: function() {{
+            if (__cachedDataDir === null) {{
+                __cachedDataDir = __mioclip_native_ensure_data_dir();
+            }}
+            return __cachedDataDir;
+        }}
+    }});
+}})();
 
 // PopClip standard specification alignment
 globalThis.popclip = {{
@@ -2772,6 +2805,56 @@ return JSON.stringify({ states, readyState: xhr.readyState, hasGlobal: typeof XM
         assert_eq!(v2["tok"]["access"], "xyz");
         assert_eq!(v2["removed"], true);
         assert!(v2["after"].is_null());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn javascript_extension_dir_and_lazy_data_dir() {
+        let root = std::env::temp_dir().join(format!("mioclip_js_dirs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ext_base = root.join("Demo.mioclipext");
+        let data_root = root.join("local-data");
+        let expected_data_dir = crate::storage::extension_data_dir(&data_root, "com.example.demo");
+        let options = HashMap::new();
+        let inv = test_inv("test", "test", &options);
+
+        // 1. Not reading dataDir must NOT create it on disk.
+        let idle_code = ScriptSource::Inline("return mioclip.context.extensionDir;".into());
+        let ext_dir_out = crate::with_extension_scope(
+            None,
+            Some(data_root.clone()),
+            "com.example.demo".into(),
+            || run(&idle_code, Some(&ext_base), Some("com.example.demo"), &inv).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ext_dir_out, ext_base.to_string_lossy().into_owned());
+        assert!(!expected_data_dir.exists());
+
+        // 2. Reading dataDir lazily creates the unique directory and allows fs writes inside it.
+        let access_code = ScriptSource::Inline(
+            r#"const d = mioclip.context.dataDir;
+            const d2 = popclip.context.dataDir;
+            mioclip.fs.writeText(d + "/cache.txt", "ok");
+            return JSON.stringify({ d, d2, exists: mioclip.fs.exists(d + "/cache.txt") });"#
+                .into(),
+        );
+        let out =
+            crate::with_extension_scope(None, Some(data_root), "com.example.demo".into(), || {
+                run(
+                    &access_code,
+                    Some(&ext_base),
+                    Some("com.example.demo"),
+                    &inv,
+                )
+                .unwrap()
+            })
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["d"], expected_data_dir.to_string_lossy().into_owned());
+        assert_eq!(v["d2"], v["d"]);
+        assert_eq!(v["exists"], true);
+        assert!(expected_data_dir.is_dir());
 
         let _ = std::fs::remove_dir_all(&root);
     }

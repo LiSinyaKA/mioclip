@@ -163,12 +163,19 @@ pub enum ExecError {
 /// can update the floating result bubble in real time before the script returns.
 pub type LiveShowCallback = std::sync::Arc<dyn Fn(String, bool, bool, bool) + Send + Sync>;
 
+#[derive(Clone)]
+struct ExtensionScope {
+    storage_dir: Option<std::path::PathBuf>,
+    data_dir: Option<std::path::PathBuf>,
+    extension_id: String,
+}
+
 std::thread_local! {
     static ACTIVE_CANCEL: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
         const { std::cell::RefCell::new(None) };
     static ACTIVE_LIVE_SHOW: std::cell::RefCell<Option<LiveShowCallback>> =
         const { std::cell::RefCell::new(None) };
-    static ACTIVE_STORAGE: std::cell::RefCell<Option<(std::path::PathBuf, String)>> =
+    static ACTIVE_EXTENSION_SCOPE: std::cell::RefCell<Option<ExtensionScope>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -195,28 +202,55 @@ pub(crate) fn emit_live_show(text: String, pastable: bool, large: bool, preview:
     });
 }
 
+/// Runs `f` with a per-extension local storage and data directory scope active on the current worker thread.
+pub fn with_extension_scope<R>(
+    storage_dir: Option<std::path::PathBuf>,
+    data_dir: Option<std::path::PathBuf>,
+    extension_id: String,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct Guard(Option<ExtensionScope>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ACTIVE_EXTENSION_SCOPE.with(|slot| {
+                *slot.borrow_mut() = self.0.take();
+            });
+        }
+    }
+    let next = Some(ExtensionScope {
+        storage_dir,
+        data_dir,
+        extension_id,
+    });
+    let prev = ACTIVE_EXTENSION_SCOPE.with(|slot| slot.replace(next));
+    let _guard = Guard(prev);
+    f()
+}
+
 /// Runs `f` with a per-extension local storage target active on the current worker thread.
 pub fn with_storage_scope<R>(
     storage_dir: Option<std::path::PathBuf>,
     extension_id: String,
     f: impl FnOnce() -> R,
 ) -> R {
-    struct Guard(Option<(std::path::PathBuf, String)>);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            ACTIVE_STORAGE.with(|slot| {
-                *slot.borrow_mut() = self.0.take();
-            });
-        }
-    }
-    let next = storage_dir.map(|dir| (dir, extension_id));
-    let prev = ACTIVE_STORAGE.with(|slot| slot.replace(next));
-    let _guard = Guard(prev);
-    f()
+    let data_dir = storage_dir.as_ref().map(|d| d.join("data"));
+    with_extension_scope(storage_dir, data_dir, extension_id, f)
 }
 
 pub(crate) fn current_storage_target() -> Option<(std::path::PathBuf, String)> {
-    ACTIVE_STORAGE.with(|slot| slot.borrow().clone())
+    ACTIVE_EXTENSION_SCOPE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|s| s.storage_dir.clone().map(|d| (d, s.extension_id.clone())))
+    })
+}
+
+pub(crate) fn current_data_dir_target() -> Option<(std::path::PathBuf, String)> {
+    ACTIVE_EXTENSION_SCOPE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|s| s.data_dir.clone().map(|d| (d, s.extension_id.clone())))
+    })
 }
 
 /// Runs `f` with a cooperative cancellation flag active on the current worker thread.

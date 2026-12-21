@@ -192,8 +192,8 @@ pub fn populate_module(
     let context = Context::full(&runtime).map_err(|e| ExecError::JavaScript(e.to_string()))?;
     let input_json =
         serde_json::to_string(&javascript::build_input_json(inv)).unwrap_or_else(|_| "{}".into());
-    let context_json =
-        serde_json::to_string(&javascript::build_context_json(inv)).unwrap_or_else(|_| "{}".into());
+    let context_json = serde_json::to_string(&javascript::build_context_json(inv, base))
+        .unwrap_or_else(|_| "{}".into());
     let modifiers_json = serde_json::to_string(&javascript::build_modifiers_json(inv))
         .unwrap_or_else(|_| "{}".into());
     let options_json =

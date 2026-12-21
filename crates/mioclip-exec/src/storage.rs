@@ -27,7 +27,7 @@ fn now_unix_secs() -> u64 {
         .as_secs()
 }
 
-fn sanitize_id(id: &str) -> String {
+pub(crate) fn sanitize_id(id: &str) -> String {
     let trimmed = id.trim();
     let mut modified = trimmed.is_empty();
     let mut out = String::with_capacity(trimmed.len() + 18);
@@ -56,6 +56,11 @@ fn sanitize_id(id: &str) -> String {
         out.push_str(&format!("{hash:016x}"));
     }
     out
+}
+
+/// Returns the unique machine-local data directory path for `ext_id`.
+pub fn extension_data_dir(base_dir: &Path, ext_id: &str) -> PathBuf {
+    base_dir.join(sanitize_id(ext_id))
 }
 
 fn storage_file(dir: &Path, ext_id: &str) -> PathBuf {

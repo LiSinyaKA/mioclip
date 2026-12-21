@@ -1377,6 +1377,11 @@ pub fn storage_dir() -> Option<PathBuf> {
     local_dir().map(|dir| dir.join("storage"))
 }
 
+/// Directory for per-extension machine-local user/cache files (`mioclip.context.dataDir`).
+pub fn extension_data_dir() -> Option<PathBuf> {
+    local_dir().map(|dir| dir.join("data"))
+}
+
 /// Where extensions are looked for.
 pub fn extensions_dir() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("extensions"))

@@ -222,8 +222,9 @@ where
         paste_shortcut: job.policy.paste_shortcut,
         paste_settle_ms: job.policy.paste_settle_ms,
     };
-    let run_result = mioclip_exec::with_storage_scope(
+    let run_result = mioclip_exec::with_extension_scope(
         crate::settings::storage_dir(),
+        crate::settings::extension_data_dir(),
         offer.extension_id.clone(),
         || mioclip_exec::run(action, &invocation),
     );
@@ -323,8 +324,9 @@ pub fn run_module_action_with_callbacks<E>(
         paste_shortcut: policy.paste_shortcut,
         paste_settle_ms: policy.paste_settle_ms,
     };
-    let run_result = mioclip_exec::with_storage_scope(
+    let run_result = mioclip_exec::with_extension_scope(
         crate::settings::storage_dir(),
+        crate::settings::extension_data_dir(),
         target.extension_id.clone(),
         || {
             mioclip_exec::module_rt::execute_module_action(
