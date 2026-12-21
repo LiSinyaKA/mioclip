@@ -163,6 +163,62 @@ pub(super) fn run(
     Ok((!trimmed.is_empty()).then(|| trimmed.to_string()))
 }
 
+fn is_posix_shell(lower: &str) -> bool {
+    matches!(lower, "sh" | "bash" | "zsh")
+        || lower.ends_with("/sh")
+        || lower.ends_with("/bash")
+        || lower.ends_with("/zsh")
+}
+
+/// Resolves `(program, extra_args, inline_suffix)` for a shell script interpreter
+/// on Windows (`is_windows = true`) or macOS/Linux (`is_windows = false`).
+fn resolve_interpreter_for(
+    interpreter: Option<&str>,
+    is_windows: bool,
+) -> (String, Vec<&'static str>, &'static str) {
+    let raw = interpreter.map(str::trim).filter(|s| !s.is_empty());
+    let Some(raw) = raw else {
+        return if is_windows {
+            (
+                "powershell.exe".into(),
+                vec!["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
+                ".ps1",
+            )
+        } else {
+            ("/bin/sh".into(), vec![], ".sh")
+        };
+    };
+    let lower = raw.to_ascii_lowercase();
+    if is_windows {
+        match lower.as_str() {
+            "powershell" | "powershell.exe" => (
+                "powershell.exe".into(),
+                vec!["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
+                ".ps1",
+            ),
+            "pwsh" | "pwsh.exe" => (
+                "pwsh.exe".into(),
+                vec!["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
+                ".ps1",
+            ),
+            "cmd" | "cmd.exe" => ("cmd.exe".into(), vec!["/c"], ".cmd"),
+            "python" | "python3" => ("python.exe".into(), vec![], ".py"),
+            "node" => ("node.exe".into(), vec![], ".js"),
+            other if is_posix_shell(other) => (raw.into(), vec![], ".sh"),
+            _ => (raw.into(), vec![], ".ps1"),
+        }
+    } else {
+        match lower.as_str() {
+            "sh" => ("/bin/sh".into(), vec![], ".sh"),
+            other if is_posix_shell(other) => (raw.into(), vec![], ".sh"),
+            "pwsh" | "pwsh.exe" => ("pwsh".into(), vec!["-NoProfile", "-File"], ".ps1"),
+            "python" | "python3" => (lower, vec![], ".py"),
+            "node" => ("node".into(), vec![], ".js"),
+            _ => (raw.into(), vec![], ".sh"),
+        }
+    }
+}
+
 /// Resolve interpreter, arguments and script path.
 ///
 /// Inline scripts are written to a temporary file — passing them via `-Command`
@@ -173,18 +229,9 @@ fn plan(
     interpreter: Option<&str>,
     base: Option<&Path>,
 ) -> Result<(PathBuf, Vec<String>, Option<PathBuf>), crate::ExecError> {
+    let (program, extra, suffix) = resolve_interpreter_for(interpreter, cfg!(windows));
     let (script, temp_script) = match source {
         ScriptSource::Inline(code) => {
-            let suffix = match interpreter
-                .unwrap_or_default()
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "python" | "python3" => ".py",
-                "node" => ".js",
-                "cmd" => ".cmd",
-                _ => ".ps1",
-            };
             let path = std::env::temp_dir().join(format!("mioclip-{}-{suffix}", unique_name()));
             std::fs::write(&path, code).map_err(|e| crate::ExecError::Io(e.to_string()))?;
             (path.clone(), Some(path))
@@ -202,21 +249,6 @@ fn plan(
         }
     };
 
-    let named = interpreter.unwrap_or("powershell").to_ascii_lowercase();
-    let (program, extra): (&str, Vec<&str>) = match named.as_str() {
-        "powershell" | "powershell.exe" => (
-            "powershell.exe",
-            vec!["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
-        ),
-        "pwsh" | "pwsh.exe" => (
-            "pwsh.exe",
-            vec!["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
-        ),
-        "cmd" | "cmd.exe" => ("cmd.exe", vec!["/c"]),
-        "python" | "python3" => ("python.exe", vec![]),
-        "node" => ("node.exe", vec![]),
-        other => (other, vec![]),
-    };
     let args = extra
         .into_iter()
         .map(String::from)
@@ -272,6 +304,87 @@ fn percent_encode(text: &str) -> Result<String, ()> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod cross_platform_tests {
+    use super::resolve_interpreter_for;
+
+    #[test]
+    fn resolves_windows_interpreters_and_suffixes() {
+        assert_eq!(
+            resolve_interpreter_for(None, true),
+            (
+                "powershell.exe".into(),
+                vec!["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
+                ".ps1"
+            )
+        );
+        assert_eq!(
+            resolve_interpreter_for(Some("pwsh"), true),
+            (
+                "pwsh.exe".into(),
+                vec!["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
+                ".ps1"
+            )
+        );
+        assert_eq!(
+            resolve_interpreter_for(Some("cmd"), true),
+            ("cmd.exe".into(), vec!["/c"], ".cmd")
+        );
+        assert_eq!(
+            resolve_interpreter_for(Some("python3"), true),
+            ("python.exe".into(), vec![], ".py")
+        );
+        assert_eq!(
+            resolve_interpreter_for(Some("node"), true),
+            ("node.exe".into(), vec![], ".js")
+        );
+        assert_eq!(
+            resolve_interpreter_for(Some("bash"), true),
+            ("bash".into(), vec![], ".sh")
+        );
+    }
+
+    #[test]
+    fn resolves_unix_interpreters_and_suffixes() {
+        assert_eq!(
+            resolve_interpreter_for(None, false),
+            ("/bin/sh".into(), vec![], ".sh")
+        );
+        assert_eq!(
+            resolve_interpreter_for(Some("sh"), false),
+            ("/bin/sh".into(), vec![], ".sh")
+        );
+        assert_eq!(
+            resolve_interpreter_for(Some("/bin/zsh"), false),
+            ("/bin/zsh".into(), vec![], ".sh")
+        );
+        assert_eq!(
+            resolve_interpreter_for(Some("bash"), false),
+            ("bash".into(), vec![], ".sh")
+        );
+        assert_eq!(
+            resolve_interpreter_for(Some("pwsh"), false),
+            ("pwsh".into(), vec!["-NoProfile", "-File"], ".ps1")
+        );
+        assert_eq!(
+            resolve_interpreter_for(Some("python"), false),
+            ("python".into(), vec![], ".py")
+        );
+        assert_eq!(
+            resolve_interpreter_for(Some("python3"), false),
+            ("python3".into(), vec![], ".py")
+        );
+        assert_eq!(
+            resolve_interpreter_for(Some("node"), false),
+            ("node".into(), vec![], ".js")
+        );
+        assert_eq!(
+            resolve_interpreter_for(Some("/usr/local/bin/custom"), false),
+            ("/usr/local/bin/custom".into(), vec![], ".sh")
+        );
+    }
 }
 
 #[cfg(all(test, windows))]
