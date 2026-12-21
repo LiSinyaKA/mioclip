@@ -35,6 +35,10 @@ pub enum Requirement {
     Emails,
     /// An existing local path. Narrows to the expanded form.
     Path,
+    /// An existing local regular file. Narrows to the expanded form.
+    File,
+    /// An existing local directory. Narrows to the expanded form.
+    Folder,
     /// An extension option equals a value. Booleans arrive as `"1"` / `"0"`.
     Option { id: String, value: String },
 }
@@ -151,7 +155,9 @@ impl Requirements {
             | Requirement::IsUrl
             | Requirement::Email
             | Requirement::Emails
-            | Requirement::Path => false,
+            | Requirement::Path
+            | Requirement::File
+            | Requirement::Folder => false,
         })
     }
 
@@ -258,6 +264,8 @@ fn parse_one(lower: &str) -> Parsed {
         "email" => Parsed::Known(Email),
         "emails" => Parsed::Known(Emails),
         "path" => Parsed::Known(Path),
+        "file" => Parsed::Known(File),
+        "folder" | "dir" | "directory" => Parsed::Known(Folder),
         // Present in five shipped PopClip extensions but in none of its docs.
         // Treated as the documented equivalents, with a warning so the guess is
         // visible rather than silent.
@@ -271,6 +279,10 @@ fn parse_one(lower: &str) -> Parsed {
         ),
         _ => Parsed::Unknown,
     }
+}
+
+fn clean_path_candidate(text: &str) -> &str {
+    text.trim().trim_matches(['"', '\'', '`']).trim()
 }
 
 fn check(requirement: &Requirement, text: &str, ctx: &Context) -> Outcome {
@@ -305,8 +317,24 @@ fn check(requirement: &Requirement, text: &str, ctx: &Context) -> Outcome {
         Emails => met(!detect::find_emails(text).is_empty()),
 
         Path => {
-            let expanded = detect::expand_path(text);
+            let expanded = detect::expand_path(clean_path_candidate(text));
             if detect::path_exists(&expanded) {
+                Outcome::Narrowed(expanded)
+            } else {
+                Outcome::Unmet
+            }
+        }
+        File => {
+            let expanded = detect::expand_path(clean_path_candidate(text));
+            if detect::path_is_file(&expanded) {
+                Outcome::Narrowed(expanded)
+            } else {
+                Outcome::Unmet
+            }
+        }
+        Folder => {
+            let expanded = detect::expand_path(clean_path_candidate(text));
+            if detect::path_is_dir(&expanded) {
                 Outcome::Narrowed(expanded)
             } else {
                 Outcome::Unmet
@@ -532,7 +560,33 @@ mod tests {
         assert!(!parse(&["url"]).matches_deferred(&editable_ok));
         assert!(!parse(&["email"]).matches_deferred(&editable_ok));
         assert!(!parse(&["path"]).matches_deferred(&editable_ok));
+        assert!(!parse(&["file"]).matches_deferred(&editable_ok));
+        assert!(!parse(&["folder"]).matches_deferred(&editable_ok));
         assert!(parse(&["cut"]).matches_deferred(&editable_ok));
         assert!(!parse(&["cut"]).matches_deferred(&readonly_ok));
+    }
+
+    #[test]
+    fn file_and_folder_requirements_distinguish_and_trim() {
+        let dir = std::env::temp_dir().join(format!("mioclip_req_path_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("demo.txt");
+        std::fs::write(&file, b"hello").unwrap();
+
+        let wrapped_file = format!("  `{}`  ", file.display());
+        let wrapped_dir = format!("  \"{}\"  ", dir.display());
+
+        assert!(parse(&["file"]).evaluate(&wrapped_file, &ctx()).is_some());
+        assert!(parse(&["folder"]).evaluate(&wrapped_file, &ctx()).is_none());
+        assert!(parse(&["folder"]).evaluate(&wrapped_dir, &ctx()).is_some());
+        assert!(parse(&["dir"]).evaluate(&wrapped_dir, &ctx()).is_some());
+        assert!(
+            parse(&["directory"])
+                .evaluate(&wrapped_dir, &ctx())
+                .is_some()
+        );
+        assert!(parse(&["file"]).evaluate(&wrapped_dir, &ctx()).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

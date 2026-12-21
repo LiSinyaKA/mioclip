@@ -264,15 +264,19 @@ pub fn expand_path(raw: &str) -> String {
 
     let mut expanded = expand_env_vars(trimmed);
 
-    if let Some(rest) = expanded.strip_prefix('~')
-        && let Ok(home) = std::env::var("USERPROFILE")
-    {
-        let rest = rest.trim_start_matches(['/', '\\']);
-        expanded = if rest.is_empty() {
-            home
-        } else {
-            format!("{home}\\{rest}")
-        };
+    if expanded == "~" || expanded.starts_with("~/") || expanded.starts_with("~\\") {
+        let home = std::env::var("USERPROFILE")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var("HOME").ok().filter(|v| !v.is_empty()));
+        if let Some(home) = home {
+            let rest = expanded[1..].trim_start_matches(['/', '\\']);
+            expanded = if rest.is_empty() {
+                home
+            } else {
+                format!("{home}{}{rest}", std::path::MAIN_SEPARATOR)
+            };
+        }
     }
 
     collapse_dot_segments(&expanded)
@@ -357,13 +361,27 @@ fn collapse_dot_segments(path: &str) -> String {
     }
 }
 
+fn is_candidate_path(expanded: &str) -> bool {
+    !expanded.is_empty() && expanded.len() <= 1024 && !expanded.contains(['\r', '\n'])
+}
+
 /// Whether the text names a file or directory that exists right now.
 ///
 /// Existence is part of the requirement, not a nicety: PopClip's `path`
 /// requirement is documented as "must exist on the local file system", which is
 /// what stops every sentence containing a backslash from looking like a path.
 pub fn path_exists(expanded: &str) -> bool {
-    !expanded.is_empty() && std::path::Path::new(expanded).exists()
+    is_candidate_path(expanded) && std::path::Path::new(expanded).exists()
+}
+
+/// Whether the expanded path names an existing regular file.
+pub fn path_is_file(expanded: &str) -> bool {
+    is_candidate_path(expanded) && std::path::Path::new(expanded).is_file()
+}
+
+/// Whether the expanded path names an existing directory.
+pub fn path_is_dir(expanded: &str) -> bool {
+    is_candidate_path(expanded) && std::path::Path::new(expanded).is_dir()
 }
 
 #[cfg(test)]
@@ -577,8 +595,40 @@ mod tests {
     fn existence_check_is_real() {
         let temp = std::env::temp_dir();
         assert!(path_exists(temp.to_str().unwrap()));
+        assert!(path_is_dir(temp.to_str().unwrap()));
+        assert!(!path_is_file(temp.to_str().unwrap()));
         assert!(!path_exists(r"C:\this\does\not\exist\anywhere\at\all"));
         assert!(!path_exists(""));
+        assert!(!path_exists("line1\nline2"));
+    }
+
+    #[test]
+    fn expands_tilde_cross_platform_only_for_home_prefix() {
+        let home = std::env::var("USERPROFILE")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var("HOME").ok().filter(|v| !v.is_empty()))
+            .expect("USERPROFILE or HOME should be set");
+        assert_eq!(expand_path("~"), home);
+        let expected_sub = format!("{home}{0}.agents{0}skills", std::path::MAIN_SEPARATOR);
+        assert_eq!(
+            expand_path("~/.agents/skills").replace('/', std::path::MAIN_SEPARATOR_STR),
+            expected_sub
+        );
+        assert_eq!(expand_path("~foo/bar"), "~foo/bar");
+    }
+
+    #[test]
+    fn path_is_file_distinguishes_files_and_dirs() {
+        let dir = std::env::temp_dir().join(format!("mioclip_detect_file_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("sample.txt");
+        std::fs::write(&file, b"ok").unwrap();
+        assert!(path_is_file(file.to_str().unwrap()));
+        assert!(!path_is_dir(file.to_str().unwrap()));
+        assert!(path_is_dir(dir.to_str().unwrap()));
+        assert!(!path_is_file(dir.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

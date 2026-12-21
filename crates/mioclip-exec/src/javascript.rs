@@ -536,6 +536,23 @@ pub(super) fn run_outcome(
             .set("__mioclip_native_open_url", open_url_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
+        // 1b. Native open local path and reveal in default file manager (non-blocking)
+        let open_path_fn = Function::new(ctx.clone(), |path: String| -> bool {
+            crate::open::path_in_default_app(&path)
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_open_path", open_path_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
+        let reveal_fn = Function::new(ctx.clone(), |path: String| -> bool {
+            crate::open::reveal_in_default_manager(&path)
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_reveal_in_folder", reveal_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
         // 2. Native key press
         let press_key_fn = Function::new(ctx.clone(), |combo_str: String| -> bool {
             match mioclip_ext::keycombo::parse_step(&combo_str) {
@@ -1096,6 +1113,12 @@ globalThis.mioclip = {{
     openUrl: function(url) {{
         return __mioclip_native_open_url(String(url));
     }},
+    openPath: function(path) {{
+        return __mioclip_native_open_path(String(path));
+    }},
+    revealInFolder: function(path) {{
+        return __mioclip_native_reveal_in_folder(String(path));
+    }},
     openHtml: function(html) {{
         return __mioclip_native_open_html(String(html));
     }},
@@ -1192,6 +1215,8 @@ globalThis.popclip = {{
     copyText: globalThis.mioclip.copyText,
     pasteText: globalThis.mioclip.pasteText,
     openUrl: globalThis.mioclip.openUrl,
+    openPath: globalThis.mioclip.openPath,
+    revealInFolder: globalThis.mioclip.revealInFolder,
     openHtml: globalThis.mioclip.openHtml,
     showText: globalThis.mioclip.showText,
     showSuccess: globalThis.mioclip.showSuccess,
@@ -2158,5 +2183,26 @@ return JSON.stringify({ states, readyState: xhr.readyState, hasGlobal: typeof XM
             elapsed >= Duration::from_millis(75),
             "expected sequential sleeps to wait >= 75ms, got {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn javascript_exposes_open_path_and_reveal_in_folder() {
+        let options = HashMap::new();
+        let inv = test_inv("test", "test", &options);
+        let code = ScriptSource::Inline(
+            r#"return JSON.stringify({
+                hasOpenPath: typeof mioclip.openPath === "function" && typeof popclip.openPath === "function",
+                hasReveal: typeof mioclip.revealInFolder === "function" && typeof popclip.revealInFolder === "function",
+                missingOpen: mioclip.openPath("C:\\this\\does\\not\\exist\\mioclip.bin"),
+                missingReveal: mioclip.revealInFolder("C:\\this\\does\\not\\exist\\mioclip.bin")
+            });"#
+                .into(),
+        );
+        let res = run(&code, None, None, &inv).unwrap().unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&res).unwrap();
+        assert_eq!(parsed["hasOpenPath"], true);
+        assert_eq!(parsed["hasReveal"], true);
+        assert_eq!(parsed["missingOpen"], false);
+        assert_eq!(parsed["missingReveal"], false);
     }
 }

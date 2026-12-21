@@ -20,7 +20,6 @@ pub mod module_rt;
 pub mod shell;
 pub mod steps;
 
-#[cfg(windows)]
 mod open;
 #[cfg(windows)]
 mod send;
@@ -34,7 +33,11 @@ use mioclip_ext::url;
 
 pub use builtin::Builtin;
 #[cfg(windows)]
-pub use open::{dir_in_default_manager as open_dir_in_default_manager, url as open_url};
+pub use open::dir_in_default_manager as open_dir_in_default_manager;
+pub use open::{
+    path_in_default_app as open_path_in_default_app,
+    reveal_in_default_manager as open_reveal_in_default_manager, url as open_url,
+};
 #[cfg(windows)]
 pub use send::current_modifiers;
 
