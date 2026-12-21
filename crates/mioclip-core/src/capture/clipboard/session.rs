@@ -5,7 +5,7 @@ use windows::Win32::System::DataExchange::{
     SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::System::Ole::{CF_TEXT, CF_UNICODETEXT};
+use windows::Win32::System::Ole::{CF_DIB, CF_TEXT, CF_UNICODETEXT};
 
 use super::{OPEN_ATTEMPTS, OPEN_RETRY_MS, OPEN_SPIN_ATTEMPTS, sleep_ms};
 
@@ -255,6 +255,91 @@ pub fn write_text(text: &str) -> bool {
     true
 }
 
+/// Builds a Windows `CF_DIB` payload (`BITMAPINFOHEADER` + bottom-up BGRA pixels)
+/// alpha-composited onto `#FFFFFF` so transparent images paste cleanly everywhere.
+pub(crate) fn build_cf_dib(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let pixel_bytes = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
+    let mut out = Vec::with_capacity(40 + pixel_bytes);
+    out.extend_from_slice(&40u32.to_le_bytes()); // biSize
+    out.extend_from_slice(&(width as i32).to_le_bytes()); // biWidth
+    out.extend_from_slice(&(height as i32).to_le_bytes()); // biHeight (bottom-up)
+    out.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+    out.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
+    out.extend_from_slice(&0u32.to_le_bytes()); // biCompression (BI_RGB)
+    out.extend_from_slice(&(pixel_bytes as u32).to_le_bytes()); // biSizeImage
+    out.extend_from_slice(&0i32.to_le_bytes()); // biXPelsPerMeter
+    out.extend_from_slice(&0i32.to_le_bytes()); // biYPelsPerMeter
+    out.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
+    out.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+
+    let row_stride = (width as usize).saturating_mul(4);
+    for y in (0..height as usize).rev() {
+        let row_start = y * row_stride;
+        if row_start + row_stride > rgba.len() {
+            out.resize(out.len() + row_stride, 0xFF);
+            continue;
+        }
+        let row = &rgba[row_start..row_start + row_stride];
+        for px in row.as_chunks::<4>().0 {
+            let a = px[3] as u32;
+            let inv_a = 255 - a;
+            let r = ((px[0] as u32 * a + 255 * inv_a) / 255) as u8;
+            let g = ((px[1] as u32 * a + 255 * inv_a) / 255) as u8;
+            let b = ((px[2] as u32 * a + 255 * inv_a) / 255) as u8;
+            out.extend_from_slice(&[b, g, r, 0xFF]);
+        }
+    }
+    out
+}
+
+fn write_clipboard_bytes(format: u32, bytes: &[u8]) -> bool {
+    let Ok(hglobal) = (unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) }) else {
+        return false;
+    };
+    let ptr = unsafe { GlobalLock(hglobal) } as *mut u8;
+    if ptr.is_null() {
+        let _ = unsafe { GlobalFree(Some(hglobal)) };
+        return false;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+        let _ = GlobalUnlock(hglobal);
+    }
+    if unsafe { SetClipboardData(format, Some(HANDLE(hglobal.0))) }.is_err() {
+        let _ = unsafe { GlobalFree(Some(hglobal)) };
+        return false;
+    }
+    true
+}
+
+/// Writes an RGBA image to the Windows clipboard as `CF_DIB`, plus optional `"PNG"` format.
+pub fn write_image(rgba: &[u8], width: u32, height: u32, png_bytes: Option<&[u8]>) -> bool {
+    if width == 0 || height == 0 || rgba.len() < (width as usize) * (height as usize) * 4 {
+        return false;
+    }
+    let dib = build_cf_dib(rgba, width, height);
+    let Some(_session) = ClipboardSession::open() else {
+        return false;
+    };
+    let _ = unsafe { EmptyClipboard() };
+    if !write_clipboard_bytes(CF_DIB.0 as u32, &dib) {
+        return false;
+    }
+    if let Some(png) = png_bytes.filter(|b| !b.is_empty()) {
+        use std::sync::OnceLock;
+        use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+        static PNG_FMT: OnceLock<u32> = OnceLock::new();
+        let fmt =
+            *PNG_FMT.get_or_init(|| unsafe { RegisterClipboardFormatW(windows::core::w!("PNG")) });
+        if fmt != 0 {
+            let _ = write_clipboard_bytes(fmt, png);
+        }
+    }
+    true
+}
+
 /// Read the Windows `"HTML Format"` (`CF_HTML`) fragment from the clipboard, if present.
 pub fn read_html() -> Option<String> {
     let _session = ClipboardSession::open()?;
@@ -422,5 +507,24 @@ mod html_tests {
             crate::html_to_markdown(&read),
             "## Title\n\nHello **World** & [link](https://example.com)"
         );
+    }
+
+    #[test]
+    fn build_cf_dib_is_bottom_up_bgra_over_white() {
+        // 1x2 image: top row red (opaque), bottom row transparent blue (alpha=0 -> white)
+        let rgba = [
+            255, 0, 0, 255, // top row
+            0, 0, 255, 0, // bottom row
+        ];
+        let dib = super::build_cf_dib(&rgba, 1, 2);
+        assert_eq!(dib.len(), 40 + 8);
+        assert_eq!(u32::from_le_bytes(dib[0..4].try_into().unwrap()), 40);
+        assert_eq!(i32::from_le_bytes(dib[4..8].try_into().unwrap()), 1);
+        assert_eq!(i32::from_le_bytes(dib[8..12].try_into().unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(dib[14..16].try_into().unwrap()), 32);
+        // First pixel in bottom-up DIB is bottom row (alpha 0 -> white)
+        assert_eq!(&dib[40..44], &[255, 255, 255, 255]);
+        // Second pixel is top row (red -> BGRA)
+        assert_eq!(&dib[44..48], &[0, 0, 255, 255]);
     }
 }

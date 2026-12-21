@@ -1256,9 +1256,12 @@ dependencies = [
  "byteorder-lite",
  "color_quant",
  "gif",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1580,6 +1583,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "base64 0.22.1",
+ "image",
  "mioclip-core",
  "mioclip-exec",
  "mioclip-ext",
@@ -1590,11 +1594,13 @@ dependencies = [
  "nsh-platform-windows",
  "nsh-testing",
  "nsh-updater",
+ "resvg",
  "semver",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
+ "tiny-skia",
  "tracing",
  "tracing-subscriber",
  "ureq",
@@ -3381,6 +3387,7 @@ checksum = "977d0a4abdef933f424a99fe09f95576e089b90aebc6f016a3bc813762493e91"
 dependencies = [
  "base64 0.23.1",
  "data-url",
+ "flate2",
  "fontdb",
  "harfrust",
  "imagesize",

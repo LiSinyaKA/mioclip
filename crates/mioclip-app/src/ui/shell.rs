@@ -1167,8 +1167,25 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                                 on_done: Box::new(move || close_done()),
                                             });
                                         },
-                                        move |txt| {
-                                            let _ = b_res_copy.copy_text(&txt);
+                                        move |payload| {
+                                            match payload {
+                                                crate::ui::action_bar::ResultCopyPayload::Text(
+                                                    txt,
+                                                ) => {
+                                                    let _ = b_res_copy.copy_text(&txt);
+                                                }
+                                                crate::ui::action_bar::ResultCopyPayload::Image {
+                                                    svg,
+                                                    data_uri,
+                                                    size,
+                                                } => {
+                                                    let _ = b_res_copy.copy_image(
+                                                        svg.as_deref(),
+                                                        data_uri.as_deref(),
+                                                        size,
+                                                    );
+                                                }
+                                            }
                                             let res_cur = result_state.get_untracked();
                                             let rev_now = res_cur
                                                 .as_ref()

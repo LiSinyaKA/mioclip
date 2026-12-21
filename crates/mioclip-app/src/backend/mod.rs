@@ -67,6 +67,15 @@ pub trait AppBackend: Send + Sync + 'static {
         let _ = text;
         true
     }
+    fn copy_image(
+        &self,
+        svg: Option<&str>,
+        data_uri: Option<&str>,
+        size: Option<(f32, f32)>,
+    ) -> bool {
+        let _ = (svg, data_uri, size);
+        false
+    }
     fn paste_text(&self, text: &str) -> bool {
         let _ = text;
         true
@@ -2072,6 +2081,26 @@ impl AppBackend for LiveBackend {
         mioclip_core::capture::clipboard::write_text(text)
     }
 
+    fn copy_image(
+        &self,
+        svg: Option<&str>,
+        data_uri: Option<&str>,
+        size: Option<(f32, f32)>,
+    ) -> bool {
+        let Some((rgba, w, h, png)) = rasterize_image_for_clipboard(svg, data_uri, size) else {
+            return false;
+        };
+        #[cfg(windows)]
+        {
+            mioclip_core::capture::clipboard::write_image(&rgba, w, h, png.as_deref())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (rgba, w, h, png);
+            false
+        }
+    }
+
     fn paste_text(&self, text: &str) -> bool {
         let owned = text.to_owned();
         let (policy, source_hwnd) = {
@@ -2805,6 +2834,54 @@ impl AppBackend for LiveBackend {
     }
 }
 
+pub(crate) type RasterizedImage = (Vec<u8>, u32, u32, Option<Vec<u8>>);
+
+pub(crate) fn rasterize_image_for_clipboard(
+    svg: Option<&str>,
+    data_uri: Option<&str>,
+    size: Option<(f32, f32)>,
+) -> Option<RasterizedImage> {
+    if let Some(markup) = svg.filter(|s| !s.trim().is_empty()) {
+        let tree = resvg::usvg::Tree::from_str(markup, &resvg::usvg::Options::default()).ok()?;
+        let svg_size = tree.size();
+        if svg_size.width() <= 0.0 || svg_size.height() <= 0.0 {
+            return None;
+        }
+        let (req_w, req_h) = size.unwrap_or((220.0, 220.0));
+        // Render at 2x for crisp QR codes and vector graphics in chat/docs apps.
+        let target_w = (req_w * 2.0).round().clamp(256.0, 1024.0);
+        let target_h = (req_h * 2.0).round().clamp(256.0, 1024.0);
+        let scale = (target_w / svg_size.width()).min(target_h / svg_size.height());
+        let out_w = (svg_size.width() * scale).round().clamp(1.0, 1024.0) as u32;
+        let out_h = (svg_size.height() * scale).round().clamp(1.0, 1024.0) as u32;
+        let mut pixmap = tiny_skia::Pixmap::new(out_w, out_h)?;
+        pixmap.fill(tiny_skia::Color::WHITE);
+        let tx = ((out_w as f32 - svg_size.width() * scale) * 0.5).max(0.0);
+        let ty = ((out_h as f32 - svg_size.height() * scale) * 0.5).max(0.0);
+        let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(tx, ty);
+        resvg::render(&tree, transform, &mut pixmap.as_mut());
+        let png = pixmap.encode_png().ok();
+        return Some((pixmap.take(), out_w, out_h, png));
+    }
+
+    if let Some(uri) = data_uri.filter(|s| !s.trim().is_empty()) {
+        use base64::Engine as _;
+        let (header, payload) = uri.split_once(',')?;
+        let is_png = header.to_ascii_lowercase().starts_with("data:image/png");
+        let clean: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(clean)
+            .ok()?;
+        let img = image::load_from_memory(&raw).ok()?;
+        let rgba = img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        let png = if is_png { Some(raw) } else { None };
+        return Some((rgba.into_raw(), w, h, png));
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse_filter_extensions;
@@ -2942,5 +3019,27 @@ mod tests {
         assert_eq!(locked.len(), 1);
         assert_eq!(locked[0].0.action.title, "Locked");
         assert_eq!(locked[0].1.len(), 1);
+    }
+
+    #[test]
+    fn rasterizes_svg_and_png_data_uri_for_clipboard() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#FFFFFF"/><rect x="2" y="2" width="6" height="6" fill="#000000"/></svg>"##;
+        let (rgba, w, h, png) =
+            super::rasterize_image_for_clipboard(Some(svg), None, Some((220.0, 220.0)))
+                .expect("svg rasterize");
+        assert_eq!((w, h), (440, 440));
+        assert_eq!(rgba.len(), 440 * 440 * 4);
+        assert!(png.as_ref().is_some_and(|b| b.starts_with(b"\x89PNG")));
+
+        use base64::Engine as _;
+        let uri = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png.unwrap())
+        );
+        let (rgba2, w2, h2, png2) =
+            super::rasterize_image_for_clipboard(None, Some(&uri), None).expect("png decode");
+        assert_eq!((w2, h2), (440, 440));
+        assert_eq!(rgba2.len(), 440 * 440 * 4);
+        assert!(png2.is_some());
     }
 }

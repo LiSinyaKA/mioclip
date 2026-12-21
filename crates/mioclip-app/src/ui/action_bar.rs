@@ -873,9 +873,19 @@ fn bubble_icon_btn(
     )
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResultCopyPayload {
+    Text(String),
+    Image {
+        svg: Option<String>,
+        data_uri: Option<String>,
+        size: Option<(f32, f32)>,
+    },
+}
+
 pub fn result_bubble(
     state: ResultBubbleState,
-    on_copy: impl Fn(String) + 'static,
+    on_copy: impl Fn(ResultCopyPayload) + 'static,
     on_paste: impl Fn(String) + 'static,
     on_close: impl Fn() + 'static,
     anim: Option<&Motion>,
@@ -1003,7 +1013,9 @@ pub fn result_bubble(
                             .justify_center()
                             .rounded(px(7.0))
                             .hover(|s| s.bg(rgb(0xFFFFFF).opacity(0.14)))
-                            .on_press(move || on_copy(text_to_copy.clone()))
+                            .on_press(move || {
+                                on_copy(ResultCopyPayload::Text(text_to_copy.clone()))
+                            })
                             .child(icon(IconName::Copy, 14.5, 2.0, || {
                                 AdaptiveColor::from(rgb(0xFFFFFF))
                             }))
@@ -1031,11 +1043,9 @@ pub fn result_bubble(
         let max_img_h = (card_h - 74.0).max(100.0);
         let img_h = raw_h.clamp(120.0, 420.0).min(max_img_h);
         let is_svg_media = image_svg.is_some();
-        let copy_payload = if !text_to_copy.trim().is_empty() {
-            Some(text_to_copy.clone())
-        } else {
-            image_svg.clone()
-        };
+        let copy_svg = image_svg.clone();
+        let copy_data_uri = image_data_uri.clone();
+        let copy_img_tip: SharedString = if en { "Copy image" } else { "复制图片" }.into();
         let caption_text = truncate_result_text(&text_to_copy, 120, 1);
         let media_el: AnyElement = if let Some(markup) = image_svg {
             svg(ImageSrc::svg_markup(&markup))
@@ -1100,16 +1110,18 @@ pub fn result_bubble(
                             .flex_row()
                             .items_center()
                             .gap(px(2.0))
-                            .child(copy_payload.map(|payload| {
-                                bubble_icon_btn(
-                                    IconName::Copy,
-                                    copy_tip,
-                                    "result-copy-btn",
-                                    move || {
-                                        on_copy(payload.clone());
-                                    },
-                                )
-                            }))
+                            .child(bubble_icon_btn(
+                                IconName::Copy,
+                                copy_img_tip,
+                                "result-copy-btn",
+                                move || {
+                                    on_copy(ResultCopyPayload::Image {
+                                        svg: copy_svg.clone(),
+                                        data_uri: copy_data_uri.clone(),
+                                        size: image_size,
+                                    });
+                                },
+                            ))
                             .child(bubble_icon_btn(
                                 IconName::X,
                                 close_tip,
@@ -1230,7 +1242,7 @@ pub fn result_bubble(
             .child(text_scroll)
             .child(state.ok.then(|| {
                 bubble_icon_btn(IconName::Copy, copy_tip, "result-copy-btn", move || {
-                    on_copy(text_to_copy.clone());
+                    on_copy(ResultCopyPayload::Text(text_to_copy.clone()));
                 })
             }))
             .child(bubble_icon_btn(
@@ -2321,7 +2333,7 @@ pub fn selection_bar_overlay(
     ui_scale: impl Fn() -> f32 + 'static,
     on_action: impl Fn(u32) + 'static,
     on_cancel: impl Fn() + 'static,
-    on_copy_result: impl Fn(String) + 'static,
+    on_copy_result: impl Fn(ResultCopyPayload) + 'static,
     on_paste_result: impl Fn(String) + 'static,
     on_close_result: impl Fn() + 'static,
 ) -> View {
@@ -2331,7 +2343,7 @@ pub fn selection_bar_overlay(
     let ui_scale: Rc<dyn Fn() -> f32> = Rc::new(ui_scale);
     let on_action: Rc<dyn Fn(u32)> = Rc::new(on_action);
     let on_cancel: Rc<dyn Fn()> = Rc::new(on_cancel);
-    let on_copy_result: Rc<dyn Fn(String)> = Rc::new(on_copy_result);
+    let on_copy_result: Rc<dyn Fn(ResultCopyPayload)> = Rc::new(on_copy_result);
     let on_paste_result: Rc<dyn Fn(String)> = Rc::new(on_paste_result);
     let on_close_result: Rc<dyn Fn()> = Rc::new(on_close_result);
 
@@ -2617,7 +2629,7 @@ pub fn selection_bar_overlay(
                         let (cw, ch) = result_bubble_size(&res);
                         let bubble = result_bubble(
                             res,
-                            move |txt| cp(txt),
+                            move |payload| cp(payload),
                             move |txt| ps(txt),
                             move || cl(),
                             Some(&bar_motion),

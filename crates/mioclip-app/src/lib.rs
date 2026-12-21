@@ -407,7 +407,12 @@ pub fn PopClipParityOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> i
             || 1.0,
             move |id| last_action.set(Some(id)),
             || {},
-            move |txt| last_copied.set(txt),
+            move |payload| match payload {
+                crate::ui::action_bar::ResultCopyPayload::Text(txt) => last_copied.set(txt),
+                crate::ui::action_bar::ResultCopyPayload::Image { .. } => {
+                    last_copied.set("[image]".to_owned())
+                }
+            },
             move |txt| last_pasted.set(txt),
             move || result.set(None),
         ))

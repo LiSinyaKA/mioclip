@@ -26,11 +26,14 @@ nsh-updater = "=0.10.1"
 anyhow.workspace = true
 async-channel = "2"
 base64 = "0.22"
+image = { version = "0.25.10", default-features = false, features = ["png", "gif", "jpeg", "webp"] }
+resvg = "0.48.1"
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 tempfile = "3"
+tiny-skia = "0.12.0"
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }
 ureq.workspace = true
