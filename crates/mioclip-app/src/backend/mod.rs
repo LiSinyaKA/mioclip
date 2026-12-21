@@ -1279,6 +1279,43 @@ fn deliver_feedback(
             EVENT_WAITER.notify();
             true
         }
+        action_runner::ActionFeedback::Image {
+            svg,
+            data_uri,
+            caption,
+            width,
+            height,
+        } => {
+            let mut m = MODEL.lock().unwrap();
+            let rev = m.revision.wrapping_add(1);
+            m.revision = rev;
+            m.buttons.clear();
+            m.button_roots.clear();
+            m.current_labels.clear();
+            m.source = source_hwnd;
+            m.shared.set_bar_hwnd(0);
+            mioclip_core::hook::MouseHook::set_bar_active(true);
+            m.event = json!({
+                "kind": "result",
+                "x": x,
+                "y": y,
+                "place": place,
+                "rev": rev,
+                "text": caption,
+                "ok": true,
+                "pastable": false,
+                "large": false,
+                "preview": false,
+                "imageSvg": svg,
+                "imageDataUri": data_uri,
+                "imageWidth": width,
+                "imageHeight": height,
+                "workArea": work_area,
+            })
+            .to_string();
+            EVENT_WAITER.notify();
+            true
+        }
         action_runner::ActionFeedback::OpenSettings { extension_id } => {
             let mut m = MODEL.lock().unwrap();
             let rev = m.revision.wrapping_add(1);

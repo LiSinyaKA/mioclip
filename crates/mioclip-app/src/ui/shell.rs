@@ -141,6 +141,12 @@ pub(crate) fn parse_toolbar_event(raw: &str) -> ToolbarEvent {
                 pastable: res.pastable,
                 large: res.large,
                 preview: res.preview,
+                image_svg: res.image_svg,
+                image_data_uri: res.image_data_uri,
+                image_size: res
+                    .image_width
+                    .zip(res.image_height)
+                    .map(|(w, h)| (w as f32, h as f32)),
                 work_area: res.work_area,
             });
         }

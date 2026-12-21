@@ -452,6 +452,14 @@ pub struct ResultPayload {
     #[serde(default)]
     pub preview: bool,
     #[serde(default)]
+    pub image_svg: Option<String>,
+    #[serde(default)]
+    pub image_data_uri: Option<String>,
+    #[serde(default)]
+    pub image_width: Option<u16>,
+    #[serde(default)]
+    pub image_height: Option<u16>,
+    #[serde(default)]
     pub work_area: Option<[f32; 4]>,
 }
 

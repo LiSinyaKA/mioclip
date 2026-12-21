@@ -11,6 +11,7 @@ repository.workspace = true
 mioclip-core.workspace = true
 mioclip-ext.workspace = true
 anyhow.workspace = true
+base64 = "0.22"
 thiserror.workspace = true
 tracing.workspace = true
 rquickjs = { package = "quickjs-jit", version = "=0.15.0", default-features = false, features = ["std"] }

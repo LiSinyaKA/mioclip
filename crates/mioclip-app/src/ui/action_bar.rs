@@ -4,7 +4,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use nsh_base::{button, theme};
 use nsh_core::canvas::LineCap;
-use nsh_core::element::{AnimatedValue, Painter, Radians};
+use nsh_core::element::{AnimatedValue, ImageSrc, Painter, Radians};
 use nsh_core::prelude::*;
 
 use crate::backend::iconify::{
@@ -181,6 +181,9 @@ pub struct ResultBubbleState {
     pub pastable: bool,
     pub large: bool,
     pub preview: bool,
+    pub image_svg: Option<String>,
+    pub image_data_uri: Option<String>,
+    pub image_size: Option<(f32, f32)>,
     pub work_area: Option<[f32; 4]>,
 }
 
@@ -726,6 +729,26 @@ pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
     if !state.ok && state.text.trim().is_empty() {
         return (104.0, 35.0);
     }
+    if state.ok && (state.image_svg.is_some() || state.image_data_uri.is_some()) {
+        let (raw_w, raw_h) = state.image_size.unwrap_or((220.0, 220.0));
+        let img_w = raw_w.clamp(120.0, 420.0);
+        let mut img_h = raw_h.clamp(120.0, 420.0);
+        let has_caption = !state.text.trim().is_empty();
+        let footer_h = if has_caption { 42.0 } else { 36.0 };
+        let frame_pad = 36.0;
+        let max_card_h = if let Some([_, wt, _, wb]) = state.work_area {
+            let avail = (wb - wt) - BAR_PAD_TOP - BAR_PAD_BOTTOM - 24.0;
+            480.0_f32.min(avail.max(180.0))
+        } else {
+            480.0
+        };
+        if img_h + footer_h + frame_pad > max_card_h {
+            img_h = (max_card_h - footer_h - frame_pad).max(100.0);
+        }
+        let card_w = (img_w + 36.0).max(200.0);
+        let card_h = img_h + footer_h + frame_pad;
+        return (card_w, card_h);
+    }
     if state.large {
         let display = truncate_result_text(&state.text, 400, 6);
         let mut max_line_px = 0.0_f32;
@@ -869,6 +892,10 @@ pub fn result_bubble(
     let close_tip: SharedString = if en { "Close" } else { "关闭" }.into();
     let is_fail_pill = !state.ok && state.text.trim().is_empty();
     let is_large = state.large && state.ok;
+    let is_image = state.ok && (state.image_svg.is_some() || state.image_data_uri.is_some());
+    let image_svg = state.image_svg.clone();
+    let image_data_uri = state.image_data_uri.clone();
+    let image_size = state.image_size;
     let display_text = if is_large {
         truncate_result_text(&state.text, 400, 6)
     } else if state.preview {
@@ -996,6 +1023,99 @@ pub fn result_bubble(
                             .child(icon(IconName::X, 14.5, 2.0, || {
                                 AdaptiveColor::from(rgb(0xFFFFFF))
                             })),
+                    ),
+            )
+    } else if is_image {
+        let (raw_w, raw_h) = image_size.unwrap_or((220.0, 220.0));
+        let img_w = raw_w.clamp(120.0, 420.0);
+        let max_img_h = (card_h - 74.0).max(100.0);
+        let img_h = raw_h.clamp(120.0, 420.0).min(max_img_h);
+        let is_svg_media = image_svg.is_some();
+        let copy_payload = if !text_to_copy.trim().is_empty() {
+            Some(text_to_copy.clone())
+        } else {
+            image_svg.clone()
+        };
+        let caption_text = truncate_result_text(&text_to_copy, 120, 1);
+        let media_el: AnyElement = if let Some(markup) = image_svg {
+            svg(ImageSrc::svg_markup(&markup))
+                .w(px(img_w))
+                .h(px(img_h))
+                .into_element()
+        } else if let Some(uri) = image_data_uri {
+            image(ImageSrc::from(SharedString::from(uri)))
+                .w(px(img_w))
+                .h(px(img_h))
+                .into_element()
+        } else {
+            view().into_element()
+        };
+        view()
+            .test_id("result-bubble")
+            .w(px(card_w))
+            .min_h(px(card_h))
+            .p(px(12.0))
+            .gap(px(8.0))
+            .rounded(px(14.0))
+            .bg(move || theme().popover)
+            .border_1()
+            .border_color(move || theme().border)
+            .shadow_xl()
+            .child(
+                view()
+                    .w_full()
+                    .p(px(6.0))
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(move || theme().border.opacity(0.6))
+                    .items_center()
+                    .justify_center()
+                    .style_with(move |s| {
+                        if is_svg_media {
+                            s.bg(rgb(0xFFFFFF))
+                        } else {
+                            s.bg(move || theme().muted.opacity(0.5))
+                        }
+                    })
+                    .child(media_el),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        text(caption_text)
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(move || theme().muted_foreground)
+                            .truncate(),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(copy_payload.map(|payload| {
+                                bubble_icon_btn(
+                                    IconName::Copy,
+                                    copy_tip,
+                                    "result-copy-btn",
+                                    move || {
+                                        on_copy(payload.clone());
+                                    },
+                                )
+                            }))
+                            .child(bubble_icon_btn(
+                                IconName::X,
+                                close_tip,
+                                "result-close-btn",
+                                on_close,
+                            )),
                     ),
             )
     } else {
@@ -2803,6 +2923,9 @@ mod tests {
             pastable: false,
             large: false,
             preview: false,
+            image_svg: None,
+            image_data_uri: None,
+            image_size: None,
             work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
         };
         let (w, h) = result_bubble_size(&state);
@@ -2828,9 +2951,27 @@ mod tests {
         let tiny_area = ResultBubbleState {
             text: "汉".repeat(1500),
             work_area: Some([0.0, 0.0, 800.0, 220.0]),
-            ..state
+            ..state.clone()
         };
         assert!(result_bubble_size(&tiny_area).1 <= 168.0);
+
+        let img_state = ResultBubbleState {
+            text: "https://mioclip.github.io/".into(),
+            image_svg: Some(
+                "<svg viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\"/></svg>".into(),
+            ),
+            image_size: Some((240.0, 240.0)),
+            ..state.clone()
+        };
+        let (iw, ih) = result_bubble_size(&img_state);
+        assert_eq!(iw, 276.0);
+        assert!((300.0..=480.0).contains(&ih));
+
+        let img_tiny = ResultBubbleState {
+            work_area: Some([0.0, 0.0, 800.0, 240.0]),
+            ..img_state
+        };
+        assert!(result_bubble_size(&img_tiny).1 <= 190.0);
     }
 
     #[test]

@@ -421,6 +421,15 @@ if (typeof __target.keyCombo === "string" && __target.keyCombo.trim()) {{
     if outcome.failure_status {
         return Ok(Effect::ShowStatus { ok: false });
     }
+    if let Some(img) = outcome.show_image {
+        return Ok(Effect::ShowImage {
+            svg: img.svg,
+            data_uri: img.data_uri,
+            caption: img.caption,
+            width: img.width,
+            height: img.height,
+        });
+    }
     match fallback_after {
         Some(step) => steps::after(step, outcome.text.as_deref(), inv, restore_pasteboard),
         None if outcome.explicit_show => {

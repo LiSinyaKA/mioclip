@@ -372,6 +372,7 @@ pub(super) struct JsOutcome {
     pub explicit_show: bool,
     pub show_large: bool,
     pub show_preview: bool,
+    pub show_image: Option<crate::ImagePayload>,
     pub show_settings: bool,
     pub failure_status: bool,
 }
@@ -662,6 +663,7 @@ pub(super) fn run_outcome(
     let explicit_show: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
     let show_large: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
     let show_preview: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
+    let show_image: Rc<RefCell<Option<crate::ImagePayload>>> = Rc::new(RefCell::new(None));
     let show_settings: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
     let explicit_failure: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
 
@@ -1324,6 +1326,47 @@ pub(super) fn run_outcome(
             .set("__mioclip_native_show_failure", show_failure_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
+        let show_image_slot = Rc::clone(&show_image);
+        let show_image_fn = Function::new(
+            ctx.clone(),
+            move |src: String, caption: String, width: f64, height: f64| -> bool {
+                match crate::media::resolve_image_source(&src) {
+                    Ok(resolved) => {
+                        let w = if width.is_finite() && width > 0.0 {
+                            width.round().clamp(120.0, 420.0) as u16
+                        } else {
+                            220
+                        };
+                        let h = if height.is_finite() && height > 0.0 {
+                            height.round().clamp(120.0, 420.0) as u16
+                        } else {
+                            w
+                        };
+                        let (svg, data_uri) = match resolved {
+                            crate::media::ResolvedImage::Svg(s) => (Some(s), None),
+                            crate::media::ResolvedImage::DataUri(u) => (None, Some(u)),
+                        };
+                        *show_image_slot.borrow_mut() = Some(crate::ImagePayload {
+                            svg,
+                            data_uri,
+                            caption,
+                            width: w,
+                            height: h,
+                        });
+                        true
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "mioclip.showImage rejected media");
+                        false
+                    }
+                }
+            },
+        )
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_show_image", show_image_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
         let settings_slot = Rc::clone(&show_settings);
         let show_settings_fn = Function::new(ctx.clone(), move || {
             *settings_slot.borrow_mut() = true;
@@ -1530,6 +1573,13 @@ globalThis.mioclip = {{
     showSettings: function() {{
         __mioclip_native_show_settings();
     }},
+    showImage: function(src, opts) {{
+        var o = (opts && typeof opts === "object") ? opts : null;
+        var caption = (o && typeof o.caption !== "undefined" && o.caption !== null) ? String(o.caption) : "";
+        var w = (o && typeof o.width === "number") ? o.width : 0;
+        var h = (o && typeof o.height === "number") ? o.height : 0;
+        return !!__mioclip_native_show_image(String(src || ""), caption, w, h);
+    }},
     sleep: function(ms) {{
         __mioclip_native_sleep(Number(ms) || 0);
     }},
@@ -1679,7 +1729,8 @@ globalThis.popclip = {{
     showText: globalThis.mioclip.showText,
     showSuccess: globalThis.mioclip.showSuccess,
     showFailure: globalThis.mioclip.showFailure,
-    showSettings: globalThis.mioclip.showSettings
+    showSettings: globalThis.mioclip.showSettings,
+    showImage: globalThis.mioclip.showImage
 }};
 
 // PopClip global pasteboard object
@@ -1914,6 +1965,7 @@ globalThis.sleep = function(ms) {{
             explicit_show: *explicit_show.borrow(),
             show_large: *show_large.borrow(),
             show_preview: *show_preview.borrow(),
+            show_image: show_image.borrow().clone(),
             show_settings: *show_settings.borrow(),
             failure_status,
         })
@@ -2857,5 +2909,26 @@ return JSON.stringify({ states, readyState: xhr.readyState, hasGlobal: typeof XM
         assert!(expected_data_dir.is_dir());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn javascript_show_image_supports_svg_and_rejects_invalid() {
+        let options = HashMap::new();
+        let inv = test_inv("test", "test", &options);
+        let code = ScriptSource::Inline(
+            r##"const ok = mioclip.showImage('<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#000"/></svg>', { caption: 'QR', width: 240 });
+            const bad = mioclip.showImage('<svg><script>alert(1)</script></svg>');
+            return JSON.stringify({ ok, bad });"##
+                .into(),
+        );
+        let out = run_outcome(&code, None, None, &inv).unwrap();
+        let v: serde_json::Value = serde_json::from_str(out.text.as_deref().unwrap()).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["bad"], false);
+        let img = out.show_image.expect("show_image populated");
+        assert!(img.svg.is_some());
+        assert!(img.data_uri.is_none());
+        assert_eq!(img.caption, "QR");
+        assert_eq!((img.width, img.height), (240, 240));
     }
 }

@@ -48,6 +48,13 @@ pub enum ActionFeedback {
         large: bool,
         preview: bool,
     },
+    Image {
+        svg: Option<String>,
+        data_uri: Option<String>,
+        caption: String,
+        width: u16,
+        height: u16,
+    },
     OpenSettings {
         extension_id: String,
     },
@@ -253,6 +260,29 @@ where
                 preview,
             });
         }
+        Ok(mioclip_exec::Effect::ShowImage {
+            svg,
+            data_uri,
+            caption,
+            width,
+            height,
+        }) => {
+            tracing::info!(
+                action = %action.title,
+                has_svg = svg.is_some(),
+                has_data_uri = data_uri.is_some(),
+                width,
+                height,
+                "action produced UI image card"
+            );
+            on_feedback(ActionFeedback::Image {
+                svg,
+                data_uri,
+                caption,
+                width,
+                height,
+            });
+        }
         Ok(mioclip_exec::Effect::ShowStatus { ok: false }) => {
             tracing::info!(action = %action.title, "action requested failure status pill");
             on_feedback(ActionFeedback::Error {
@@ -352,6 +382,21 @@ pub fn run_module_action_with_callbacks<E>(
                 pastable,
                 large,
                 preview,
+            });
+        }
+        Ok(mioclip_exec::Effect::ShowImage {
+            svg,
+            data_uri,
+            caption,
+            width,
+            height,
+        }) => {
+            on_feedback(ActionFeedback::Image {
+                svg,
+                data_uri,
+                caption,
+                width,
+                height,
             });
         }
         Ok(mioclip_exec::Effect::ShowStatus { ok: false }) => {

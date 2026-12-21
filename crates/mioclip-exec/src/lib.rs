@@ -17,6 +17,7 @@ pub mod builtin;
 pub mod fs_ops;
 pub mod http;
 pub mod javascript;
+pub mod media;
 pub mod module_rt;
 pub mod shell;
 pub mod steps;
@@ -102,6 +103,14 @@ pub enum Effect {
         large: bool,
         preview: bool,
     },
+    /// Show an inline SVG or base64 raster image card inside the floating bubble.
+    ShowImage {
+        svg: Option<String>,
+        data_uri: Option<String>,
+        caption: String,
+        width: u16,
+        height: u16,
+    },
     /// A tick or a cross.
     ShowStatus {
         ok: bool,
@@ -112,12 +121,22 @@ pub enum Effect {
     Reappear,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImagePayload {
+    pub svg: Option<String>,
+    pub data_uri: Option<String>,
+    pub caption: String,
+    pub width: u16,
+    pub height: u16,
+}
+
 #[derive(Default)]
 struct PerformOutcome {
     text: Option<String>,
     explicit_show: bool,
     show_large: bool,
     show_preview: bool,
+    show_image: Option<ImagePayload>,
     show_settings: bool,
     failure_status: bool,
 }
@@ -296,6 +315,15 @@ pub fn run(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Effect, Exec
     if outcome.failure_status {
         return Ok(Effect::ShowStatus { ok: false });
     }
+    if let Some(img) = outcome.show_image {
+        return Ok(Effect::ShowImage {
+            svg: img.svg,
+            data_uri: img.data_uri,
+            caption: img.caption,
+            width: img.width,
+            height: img.height,
+        });
+    }
     match action.after {
         Some(step) => steps::after(
             step,
@@ -382,6 +410,7 @@ fn perform(action: &CompiledAction, inv: &Invocation<'_>) -> Result<PerformOutco
                 explicit_show: out.explicit_show,
                 show_large: out.show_large,
                 show_preview: out.show_preview,
+                show_image: out.show_image,
                 show_settings: out.show_settings,
                 failure_status: out.failure_status,
             })
@@ -406,6 +435,22 @@ fn perform(action: &CompiledAction, inv: &Invocation<'_>) -> Result<PerformOutco
                     explicit_show: true,
                     show_large: large,
                     show_preview: preview,
+                    ..Default::default()
+                }),
+                Effect::ShowImage {
+                    svg,
+                    data_uri,
+                    caption,
+                    width,
+                    height,
+                } => Ok(PerformOutcome {
+                    show_image: Some(ImagePayload {
+                        svg,
+                        data_uri,
+                        caption,
+                        width,
+                        height,
+                    }),
                     ..Default::default()
                 }),
                 Effect::ShowSettings => Ok(PerformOutcome {
