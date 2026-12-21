@@ -12,6 +12,7 @@ https://github.com/user-attachments/assets/214e61ce-216a-46f3-bc83-5e834202355a
     <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024%20(1.92+)-ea580c?style=flat-square&logo=rust&logoColor=white&labelColor=18181b" alt="Rust 2024" /></a>
     <a href="https://github.com/longbridge/nsh"><img src="https://img.shields.io/badge/UI-NSH%20Native-6366f1?style=flat-square&labelColor=18181b" alt="UI: NSH Native" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-0ea5e9?style=flat-square&labelColor=18181b" alt="License: GPL-3.0" /></a>
+    <a href="https://linux.do"><img src="https://img.shields.io/badge/Community-LINUX%20DO-0066FF?style=flat-square&labelColor=18181b" alt="LINUX DO 社区" /></a>
   </p>
 
   <p>
@@ -159,3 +160,5 @@ python scripts\update_tld.py         # 从 IANA 同步最新顶级域名表
 遵循 [GPL-3.0](LICENSE) 开源许可协议。
 
 选区捕获启发与部分 Win32 适配逻辑移植自 [selection-hook](https://github.com/0xfullex/selection-hook)（MIT），详情见 [NOTICE](NOTICE)；扩展配置语义参考并兼容 [PopClip](https://www.popclip.app)。
+
+社区交流与开源推广感谢 [LINUX DO](https://linux.do) 社区支持。

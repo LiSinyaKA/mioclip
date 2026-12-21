@@ -12,6 +12,7 @@ https://github.com/user-attachments/assets/e6093967-b928-4fc1-a837-b2071c18d9e9
     <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024%20(1.92+)-ea580c?style=flat-square&logo=rust&logoColor=white&labelColor=18181b" alt="Rust 2024" /></a>
     <a href="https://github.com/longbridge/nsh"><img src="https://img.shields.io/badge/UI-NSH%20Native-6366f1?style=flat-square&labelColor=18181b" alt="UI: NSH Native" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-0ea5e9?style=flat-square&labelColor=18181b" alt="License: GPL-3.0" /></a>
+    <a href="https://linux.do"><img src="https://img.shields.io/badge/Community-LINUX%20DO-0066FF?style=flat-square&labelColor=18181b" alt="LINUX DO Community" /></a>
   </p>
 
   <p>
@@ -159,3 +160,5 @@ python scripts\update_tld.py         # Sync IANA top-level domain table
 Licensed under [GPL-3.0](LICENSE).
 
 Selection-capture heuristics and Win32 edge-case workarounds draw from [selection-hook](https://github.com/0xfullex/selection-hook) (MIT); see [NOTICE](NOTICE). Extension semantics align cleanly with [PopClip](https://www.popclip.app).
+
+Community discussion and open-source promotion on [LINUX DO](https://linux.do).
