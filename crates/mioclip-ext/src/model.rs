@@ -172,7 +172,27 @@ pub struct Action {
     pub auto_unwrap: bool,
     /// Optional submenu attached alongside a primary action (opened via right-click).
     pub submenu: Vec<Action>,
+    /// Optional OS restriction for this action; empty means all platforms.
+    pub platforms: Vec<Platform>,
     pub kind: ActionKind,
+}
+
+impl Action {
+    /// Whether this action is supported on the current compiling / running OS.
+    pub fn is_supported_on_current_os(&self) -> bool {
+        if !Platform::platforms_supported_on_current_os(&self.platforms) {
+            return false;
+        }
+        if let ActionKind::Submenu { items } = &self.kind
+            && self.submenu_option.is_none()
+            && !items.is_empty()
+        {
+            return items.iter().any(|c| {
+                !matches!(c.kind, ActionKind::Separator) && c.is_supported_on_current_os()
+            });
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,7 +299,16 @@ pub struct OptionDef {
     pub label: Option<String>,
     pub description: Option<String>,
     pub default_value: Option<String>,
+    /// Optional OS restriction for this option; empty means all platforms.
+    pub platforms: Vec<Platform>,
     pub kind: OptionType,
+}
+
+impl OptionDef {
+    /// Whether this option applies on the current compiling / running OS.
+    pub fn is_supported_on_current_os(&self) -> bool {
+        Platform::platforms_supported_on_current_os(&self.platforms)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -297,6 +326,29 @@ impl Platform {
             "linux" => Some(Self::Linux),
             _ => None,
         }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Windows => "Windows",
+            Self::MacOS => "macOS",
+            Self::Linux => "Linux",
+        }
+    }
+
+    /// Empty list means universal (all platforms).
+    pub fn platforms_supported_on_current_os(platforms: &[Self]) -> bool {
+        if platforms.is_empty() {
+            return true;
+        }
+        #[cfg(target_os = "windows")]
+        return platforms.contains(&Self::Windows);
+        #[cfg(target_os = "macos")]
+        return platforms.contains(&Self::MacOS);
+        #[cfg(target_os = "linux")]
+        return platforms.contains(&Self::Linux);
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        return true;
     }
 }
 
@@ -317,19 +369,49 @@ pub struct Extension {
 
 impl Extension {
     /// Whether this extension is supported on the current compiling / running OS.
-    /// If `platforms` is empty, it is considered universal (all platforms).
+    /// If `platforms` is empty, it is universal unless every action targets other OSes.
     pub fn is_supported_on_current_os(&self) -> bool {
-        if self.platforms.is_empty() {
-            return true;
+        if !Platform::platforms_supported_on_current_os(&self.platforms) {
+            return false;
         }
-        #[cfg(target_os = "windows")]
-        return self.platforms.contains(&Platform::Windows);
-        #[cfg(target_os = "macos")]
-        return self.platforms.contains(&Platform::MacOS);
-        #[cfg(target_os = "linux")]
-        return self.platforms.contains(&Platform::Linux);
-        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-        return true;
+        if !self.actions.is_empty() && self.actions.iter().all(|a| !a.is_supported_on_current_os())
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Human-readable error message when this extension cannot run on the current OS.
+    pub fn unsupported_platform_message(&self) -> Option<String> {
+        if self.is_supported_on_current_os() {
+            return None;
+        }
+        let mut target = Vec::new();
+        if !self.platforms.is_empty() {
+            for &p in &self.platforms {
+                if !target.contains(&p) {
+                    target.push(p);
+                }
+            }
+        } else {
+            let mut found = Vec::new();
+            collect_action_platforms(&self.actions, &mut found);
+            for p in [Platform::Windows, Platform::MacOS, Platform::Linux] {
+                if found.contains(&p) {
+                    target.push(p);
+                }
+            }
+        }
+        if target.is_empty() {
+            Some("不支持当前系统 / Unsupported platform".to_string())
+        } else {
+            let list = target
+                .iter()
+                .map(|p| p.display_name())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Some(format!("仅支持 {list} 平台 / Supported on {list} only"))
+        }
     }
 
     /// Returns `Some(required_version)` if `min_mioclip_version` is strictly newer
@@ -402,6 +484,22 @@ impl Extension {
             },
             warnings,
         })
+    }
+}
+
+fn collect_action_platforms(actions: &[Action], out: &mut Vec<Platform>) {
+    for action in actions {
+        for &p in &action.platforms {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        if let ActionKind::Submenu { items } = &action.kind {
+            collect_action_platforms(items, out);
+        }
+        if !action.submenu.is_empty() {
+            collect_action_platforms(&action.submenu, out);
+        }
     }
 }
 
@@ -488,6 +586,7 @@ fn build_action_at_depth(
             submenu_option: None,
             auto_unwrap: true,
             submenu: Vec::new(),
+            platforms: Vec::new(),
             kind: ActionKind::Separator,
         });
     }
@@ -584,6 +683,7 @@ fn build_action_at_depth(
             .and_then(Value::as_bool)
             .unwrap_or(true),
         submenu: attached_submenu,
+        platforms: build_platforms(value.get("platforms")),
         kind,
     })
 }
@@ -894,6 +994,7 @@ fn build_options(root: &Value, warnings: &mut Vec<String>) -> Vec<OptionDef> {
                     OptionType::Secret => None,
                     _ => default_value,
                 },
+                platforms: build_platforms(item.get("platforms")),
                 kind,
             })
         })
@@ -1815,6 +1916,73 @@ mod tests {
         assert_eq!(
             gated.extension.actions[0].requirements,
             Requirements::default_text()
+        );
+    }
+
+    #[test]
+    fn parses_option_and_action_platforms_and_gates_extension() {
+        let (current_os, other_os, other_label) = if cfg!(target_os = "windows") {
+            ("windows", "macos", "macOS")
+        } else {
+            ("macos", "windows", "Windows")
+        };
+
+        assert_eq!(crate::key::normalize("platform"), "platforms");
+
+        let ext = build(json!({
+            "name": "Cross Platform",
+            "options": [
+                { "identifier": "shared", "type": "string" },
+                { "identifier": "cur_path", "type": "path", "platforms": [current_os] },
+                { "identifier": "other_path", "type": "path", "platforms": [other_os] }
+            ],
+            "actions": [
+                { "title": "Cur", "url": "https://a.example", "platforms": [current_os] },
+                { "title": "Other", "url": "https://b.example", "platforms": [other_os] }
+            ]
+        }))
+        .extension;
+
+        assert!(ext.is_supported_on_current_os());
+        assert_eq!(ext.unsupported_platform_message(), None);
+        assert!(ext.options[0].platforms.is_empty());
+        assert!(ext.options[0].is_supported_on_current_os());
+        assert_eq!(ext.options[1].platforms.len(), 1);
+        assert!(ext.options[1].is_supported_on_current_os());
+        assert!(!ext.options[2].is_supported_on_current_os());
+        assert_eq!(ext.actions[0].platforms.len(), 1);
+        assert!(ext.actions[0].is_supported_on_current_os());
+        assert!(!ext.actions[1].is_supported_on_current_os());
+
+        let top_gated = build(json!({
+            "name": "Top Gated",
+            "platforms": [other_os],
+            "url": "https://b.example"
+        }))
+        .extension;
+        assert!(!top_gated.is_supported_on_current_os());
+        assert_eq!(
+            top_gated.unsupported_platform_message().as_deref(),
+            Some(format!("仅支持 {other_label} 平台 / Supported on {other_label} only").as_str())
+        );
+
+        let all_actions_gated = build(json!({
+            "name": "All Actions Gated",
+            "actions": [
+                { "title": "Other", "url": "https://b.example", "platforms": [other_os] },
+                {
+                    "title": "Other Menu",
+                    "submenu": [
+                        { "title": "Child", "url": "https://c.example", "platforms": [other_os] }
+                    ]
+                }
+            ]
+        }))
+        .extension;
+        assert!(!all_actions_gated.is_supported_on_current_os());
+        assert_eq!(
+            all_actions_gated.unsupported_platform_message().as_deref(),
+            Some(format!("仅支持 {other_label} 平台 / Supported on {other_label} only").as_str())
         );
     }
 }

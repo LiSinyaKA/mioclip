@@ -30,6 +30,7 @@ pub fn describe_item(
     let fields: Vec<ExtensionField> = ext
         .into_iter()
         .flat_map(|e| &e.options)
+        .filter(|def| def.is_supported_on_current_os())
         .map(|def| {
             let mut field = ExtensionField {
                 id: def.identifier.clone(),

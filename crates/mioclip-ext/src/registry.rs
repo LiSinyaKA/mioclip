@@ -225,7 +225,11 @@ pub fn load_entry(path: PathBuf) -> ExtensionEntry {
                 name: extension.name.clone(),
                 identifier: extension.identifier.clone(),
                 state: ExtensionState::Enabled,
-                action_count: extension.actions.len(),
+                action_count: extension
+                    .actions
+                    .iter()
+                    .filter(|a| a.is_supported_on_current_os())
+                    .count(),
                 warnings: loaded.warnings.into_iter().chain(warnings).collect(),
                 error: None,
                 extension: Some(extension),

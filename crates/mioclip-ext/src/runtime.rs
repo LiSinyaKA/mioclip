@@ -143,9 +143,17 @@ pub fn compile_extension_in(
     let mut actions = Vec::with_capacity(extension.actions.len());
     let mut warnings = Vec::new();
     for action in &extension.actions {
+        if !action.is_supported_on_current_os() {
+            continue;
+        }
         let (compiled, mut w) = compile_action_in(action, base)?;
-        actions.push(compiled);
         warnings.append(&mut w);
+        if matches!(&compiled.kind, CompiledKind::Submenu { items } if items.is_empty())
+            && compiled.submenu_option.is_none()
+        {
+            continue;
+        }
+        actions.push(compiled);
     }
     Ok(Compiled { actions, warnings })
 }
@@ -253,8 +261,16 @@ fn compile_submenu_items(
 ) -> Result<Vec<CompiledAction>, CompileError> {
     let mut compiled_items = Vec::with_capacity(items.len());
     for child in items {
+        if !child.is_supported_on_current_os() {
+            continue;
+        }
         let (c, mut cw) = compile_action_in(child, base)?;
         warnings.append(&mut cw);
+        if matches!(&c.kind, CompiledKind::Submenu { items } if items.is_empty())
+            && c.submenu_option.is_none()
+        {
+            continue;
+        }
         if matches!(c.kind, CompiledKind::Separator) {
             if !compiled_items.is_empty()
                 && !matches!(
@@ -454,5 +470,44 @@ mod tests {
         );
         assert!(matches!(items[1].kind, CompiledKind::Separator));
         assert_eq!(items[2].title, "Italic");
+    }
+
+    #[test]
+    fn filters_actions_and_submenu_items_by_platform_and_cleans_separators() {
+        let (current_os, other_os) = if cfg!(target_os = "windows") {
+            ("windows", "macos")
+        } else {
+            ("macos", "windows")
+        };
+
+        let compiled = compile(json!({
+            "name": "Cross",
+            "actions": [
+                { "title": "OtherTop", "url": "https://other.example", "platforms": [other_os] },
+                {
+                    "title": "Menu",
+                    "submenu": [
+                        { "title": "OtherSub1", "url": "https://a.example", "platforms": [other_os] },
+                        { "separator": true },
+                        { "title": "CurrentSub", "url": "https://b.example", "platforms": [current_os] },
+                        { "separator": true },
+                        { "title": "OtherSub2", "url": "https://c.example", "platforms": [other_os] },
+                        {
+                            "title": "EmptyNested",
+                            "submenu": [
+                                { "title": "NestedOther", "url": "https://d.example", "platforms": [other_os] }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }));
+
+        assert_eq!(compiled.actions.len(), 1);
+        let CompiledKind::Submenu { items } = &compiled.actions[0].kind else {
+            panic!("expected submenu");
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "CurrentSub");
     }
 }

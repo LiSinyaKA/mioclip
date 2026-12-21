@@ -115,10 +115,9 @@ fn stage_for_app_version(
         .extension
         .as_ref()
         .context("扩展配置无效 / Invalid extension config")?;
-    ensure!(
-        ext.is_supported_on_current_os(),
-        "不支持当前系统 / Unsupported platform"
-    );
+    if let Some(msg) = ext.unsupported_platform_message() {
+        anyhow::bail!(msg);
+    }
     if let Some(req) = ext.required_app_upgrade(current_app_version) {
         anyhow::bail!(
             "需要 MioClip v{req} 或更高版本，请先更新主程序 / Requires MioClip v{req} or later"

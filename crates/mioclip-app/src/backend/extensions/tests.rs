@@ -755,3 +755,38 @@ fn folder_set_icon_uses_folder_field_and_never_writes_extension_icons() {
     assert_eq!(prefs.extension_folders[0].icon, None);
     assert!(!prefs.extension_icons.contains_key(&fid));
 }
+
+#[test]
+fn describe_item_hides_options_for_other_platforms() {
+    let (current_os, other_os) = if cfg!(target_os = "windows") {
+        ("windows", "macos")
+    } else {
+        ("macos", "windows")
+    };
+
+    let built = mioclip_ext::Extension::from_value(&json!({
+        "name": "Cross",
+        "identifier": "ext.cross",
+        "options": [
+            { "identifier": "shared", "type": "string" },
+            { "identifier": "cur_only", "type": "path", "platforms": [current_os] },
+            { "identifier": "other_only", "type": "path", "platforms": [other_os] }
+        ],
+        "actions": [{ "title": "Go", "url": "https://example.com/?q={mioclip text}" }]
+    }))
+    .unwrap();
+    let entry = ExtensionEntry {
+        path: std::path::PathBuf::from("Cross.mioclipext"),
+        identifier: Some("ext.cross".into()),
+        state: mioclip_ext::registry::ExtensionState::Enabled,
+        warnings: Vec::new(),
+        error: None,
+        name: built.extension.name.clone(),
+        action_count: built.extension.actions.len(),
+        extension: Some(built.extension),
+    };
+
+    let item = describe_item(&entry, &Settings::default());
+    let ids: Vec<&str> = item.fields.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(ids, vec!["shared", "cur_only"]);
+}

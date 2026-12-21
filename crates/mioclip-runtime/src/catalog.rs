@@ -33,6 +33,7 @@ pub fn load_all(settings: &Settings) -> (Vec<ExtensionEntry>, Vec<Offer>) {
             Err(e) => tracing::warn!("could not scan {}: {e}", dir.display()),
         }
     }
+    apply_platform_gate(&mut entries);
     apply_version_gate(&mut entries, mioclip_core::manifest::CURRENT_APP_VERSION);
 
     // Restore user-saved separators from settings.extension_order
@@ -103,7 +104,9 @@ fn resolve_extension_options(
 ) -> Arc<HashMap<String, String>> {
     let mut map = HashMap::new();
     for def in &extension.options {
-        if !matches!(def.kind, mioclip_ext::model::OptionType::Heading) {
+        if def.is_supported_on_current_os()
+            && !matches!(def.kind, mioclip_ext::model::OptionType::Heading)
+        {
             map.insert(def.identifier.clone(), option_value(def, stored));
         }
     }
@@ -115,7 +118,10 @@ fn resolve_boolean_options(extension: &Extension) -> Arc<HashSet<String>> {
     let mut set: HashSet<String> = extension
         .options
         .iter()
-        .filter(|def| matches!(def.kind, mioclip_ext::model::OptionType::Boolean))
+        .filter(|def| {
+            def.is_supported_on_current_os()
+                && matches!(def.kind, mioclip_ext::model::OptionType::Boolean)
+        })
         .map(|def| def.identifier.clone())
         .collect();
     set.shrink_to_fit();
@@ -127,10 +133,11 @@ fn resolve_number_options(extension: &Extension) -> Arc<HashSet<String>> {
         .options
         .iter()
         .filter(|def| {
-            matches!(
-                def.kind,
-                OptionType::Number { .. } | OptionType::Range { .. }
-            )
+            def.is_supported_on_current_os()
+                && matches!(
+                    def.kind,
+                    OptionType::Number { .. } | OptionType::Range { .. }
+                )
         })
         .map(|def| def.identifier.clone())
         .collect();
@@ -142,7 +149,7 @@ fn resolve_secret_options(extension: &Extension) -> Arc<HashSet<String>> {
     let mut set: HashSet<String> = extension
         .options
         .iter()
-        .filter(|def| matches!(def.kind, OptionType::Secret))
+        .filter(|def| def.is_supported_on_current_os() && matches!(def.kind, OptionType::Secret))
         .map(|def| def.identifier.clone())
         .collect();
     set.shrink_to_fit();
@@ -604,6 +611,9 @@ fn expand_from_option(
         tracing::warn!(extension = %ext_id, option = %opt_id, "from option references unknown option");
         return Vec::new();
     };
+    if !opt_def.is_supported_on_current_os() {
+        return Vec::new();
+    }
     let OptionType::List { fields, .. } = &opt_def.kind else {
         tracing::warn!(extension = %ext_id, option = %opt_id, "from option must reference a list option");
         return Vec::new();
@@ -659,6 +669,22 @@ fn expand_from_option(
         });
     }
     out
+}
+
+/// Marks entries that do not support the current OS as failed so synced or
+/// manually dropped extensions cannot be force-enabled or touch `disabled_extensions`.
+pub fn apply_platform_gate(entries: &mut [ExtensionEntry]) {
+    for entry in entries {
+        let Some(ext) = entry.extension.as_ref() else {
+            continue;
+        };
+        if let Some(msg) = ext.unsupported_platform_message() {
+            entry.state = mioclip_ext::registry::ExtensionState::Failed;
+            entry.error = Some(msg);
+            entry.extension = None;
+            entry.action_count = 0;
+        }
+    }
 }
 
 /// Marks entries whose `mioclip version` exceeds `current_app_version` as failed
@@ -1444,7 +1470,9 @@ pub fn flatten_options(
             continue;
         };
         for def in &extension.options {
-            if !matches!(def.kind, mioclip_ext::model::OptionType::Heading) {
+            if def.is_supported_on_current_os()
+                && !matches!(def.kind, mioclip_ext::model::OptionType::Heading)
+            {
                 flat.insert(def.identifier.clone(), option_value(def, per));
             }
         }
@@ -2599,5 +2627,85 @@ exports.actions = (input, options) => {
         // 4. Blank non-editable selection -> 0 buttons.
         let matched_ro = match_actions(&blank_readonly, &offers_sub, &HashMap::new());
         assert!(matched_ro.is_empty());
+    }
+
+    #[test]
+    fn platform_gate_blocks_unsupported_extensions_and_prevents_force_enable() {
+        let (other_os, other_label) = if cfg!(target_os = "windows") {
+            ("macos", "macOS")
+        } else {
+            ("windows", "Windows")
+        };
+
+        let built = Extension::from_value(&serde_json::json!({
+            "name": "Other OS Ext",
+            "identifier": "ext.other.os",
+            "platforms": [other_os],
+            "url": "https://example.com/?q={mioclip text}"
+        }))
+        .unwrap();
+        let mut entries = vec![ExtensionEntry {
+            path: PathBuf::from("Other.mioclipext"),
+            identifier: Some("ext.other.os".into()),
+            state: ExtensionState::Enabled,
+            warnings: Vec::new(),
+            error: None,
+            name: built.extension.name.clone(),
+            action_count: built.extension.actions.len(),
+            extension: Some(built.extension),
+        }];
+
+        apply_platform_gate(&mut entries);
+        assert_eq!(entries[0].state, ExtensionState::Failed);
+        assert_eq!(entries[0].action_count, 0);
+        assert!(entries[0].extension.is_none());
+        assert_eq!(
+            entries[0].error.as_deref(),
+            Some(format!("仅支持 {other_label} 平台 / Supported on {other_label} only").as_str())
+        );
+
+        entries[0].enable();
+        assert_eq!(entries[0].state, ExtensionState::Failed);
+    }
+
+    #[test]
+    fn option_resolution_skips_other_platform_options() {
+        let (current_os, other_os) = if cfg!(target_os = "windows") {
+            ("windows", "macos")
+        } else {
+            ("macos", "windows")
+        };
+
+        let built = Extension::from_value(&serde_json::json!({
+            "name": "Cross Opts",
+            "identifier": "ext.cross.opts",
+            "options": [
+                { "identifier": "shared", "type": "string", "default value": "all" },
+                { "identifier": "cur_only", "type": "string", "platforms": [current_os], "default value": "cur" },
+                { "identifier": "other_only", "type": "string", "platforms": [other_os], "default value": "other" }
+            ],
+            "actions": [{ "title": "Go", "url": "https://example.com/?q={mioclip text}" }]
+        }))
+        .unwrap();
+        let entry = ExtensionEntry {
+            path: PathBuf::from("Cross.mioclipext"),
+            identifier: Some("ext.cross.opts".into()),
+            state: ExtensionState::Enabled,
+            warnings: Vec::new(),
+            error: None,
+            name: built.extension.name.clone(),
+            action_count: built.extension.actions.len(),
+            extension: Some(built.extension.clone()),
+        };
+
+        let resolved = resolve_extension_options(&built.extension, None);
+        assert_eq!(resolved.get("shared").map(String::as_str), Some("all"));
+        assert_eq!(resolved.get("cur_only").map(String::as_str), Some("cur"));
+        assert!(!resolved.contains_key("other_only"));
+
+        let flat = flatten_options(&[entry], &HashMap::new());
+        assert_eq!(flat.get("shared").map(String::as_str), Some("all"));
+        assert_eq!(flat.get("cur_only").map(String::as_str), Some("cur"));
+        assert!(!flat.contains_key("other_only"));
     }
 }
