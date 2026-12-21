@@ -487,6 +487,11 @@ impl Model {
                 iconify::prefetch_iconify_icon(&prefix, &name);
             }
         }
+        for folder in &self.prefs.extension_folders {
+            if let Some((prefix, name)) = iconify::parse_iconify_id(folder.icon.as_deref()) {
+                iconify::prefetch_iconify_icon(&prefix, &name);
+            }
+        }
         for entry in &self.entries {
             if let Some(ext) = &entry.extension {
                 if let Some((prefix, name)) = iconify::parse_iconify_id(ext.icon.as_deref()) {

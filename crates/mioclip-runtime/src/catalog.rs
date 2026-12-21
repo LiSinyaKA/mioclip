@@ -432,10 +432,12 @@ fn build_folder_offer(
     if !has_real || children.is_empty() {
         return None;
     }
-    let icon = custom_icons
-        .get(&folder.id)
-        .cloned()
-        .or_else(|| folder.icon.clone())
+    let icon = folder
+        .icon
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
         .or_else(|| Some("folder".into()));
     let folder_action = CompiledAction {
         title: folder.name.clone(),

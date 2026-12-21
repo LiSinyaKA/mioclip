@@ -22,10 +22,32 @@ use serde_json::{Map, Value, json};
 pub struct ExtensionFolder {
     pub id: String,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     #[serde(default)]
     pub items: Vec<String>,
+}
+
+/// Normalizes a folder's persisted icon value. Default `"folder"` and empty strings
+/// collapse to `None` so `settings.json` stays clean and omits redundant defaults.
+fn normalize_folder_icon(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "folder")
+        .map(str::to_owned)
+}
+
+fn dedup_preserve_order(items: &mut Vec<String>) {
+    let mut seen = std::collections::HashSet::with_capacity(items.len());
+    items.retain(|id| seen.insert(id.clone()));
+}
+
+fn prune_empty_nested_maps(
+    map: &std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+) -> std::collections::HashMap<&str, &std::collections::HashMap<String, String>> {
+    map.iter()
+        .filter(|(_, inner)| !inner.is_empty())
+        .map(|(k, v)| (k.as_str(), v))
+        .collect()
 }
 
 /// Bumped when a change needs migrating rather than merely defaulting.
@@ -468,12 +490,17 @@ impl Settings {
     /// to start over one bad value would be the wrong trade for a tray app the
     /// user expects to be running already.
     pub fn from_value(value: &Value) -> (Self, Vec<String>) {
+        let (settings, warnings, _) = Self::from_value_with_migration(value);
+        (settings, warnings)
+    }
+
+    fn from_value_with_migration(value: &Value) -> (Self, Vec<String>, bool) {
         let mut settings = Self::default();
         let mut warnings = Vec::new();
 
         let Some(map) = value.as_object() else {
             warnings.push("settings file is not a JSON object; using defaults".into());
-            return (settings, warnings);
+            return (settings, warnings, false);
         };
 
         if let Some(version) = map.get("version").and_then(Value::as_u64)
@@ -519,6 +546,8 @@ impl Settings {
         };
         string_list("extension order", &mut settings.extension_order);
         string_list("disabled extensions", &mut settings.disabled_extensions);
+        dedup_preserve_order(&mut settings.extension_order);
+        dedup_preserve_order(&mut settings.disabled_extensions);
 
         match map.get("app rules") {
             Some(Value::Object(by_os)) => {
@@ -817,7 +846,9 @@ impl Settings {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
 
-        (settings, warnings)
+        let migrated_folder_icons = Self::migrate_legacy_folder_icons(&mut settings);
+
+        (settings, warnings, migrated_folder_icons)
     }
 
     fn parse_nested_string_map(
@@ -888,8 +919,8 @@ impl Settings {
             "hold trigger ms": self.hold_trigger_ms,
             "extension order": self.extension_order,
             "disabled extensions": self.disabled_extensions,
-            "extension options": self.extension_options,
-            "local extension options": self.local_extension_options,
+            "extension options": prune_empty_nested_maps(&self.extension_options),
+            "local extension options": prune_empty_nested_maps(&self.local_extension_options),
             "extension sources": self.extension_sources,
             "extension icons": self.extension_icons,
             "extension folders": self.extension_folders,
@@ -961,7 +992,8 @@ impl Settings {
 
     /// Serialized contents of `local/secrets.json`.
     pub fn secret_value(&self) -> Value {
-        serde_json::to_value(&self.secret_extension_options).unwrap_or_else(|_| json!({}))
+        serde_json::to_value(prune_empty_nested_maps(&self.secret_extension_options))
+            .unwrap_or_else(|_| json!({}))
     }
 
     /// The only export intended for synchronization.
@@ -996,11 +1028,17 @@ impl Settings {
         shared
     }
 
+    // =========================================================================
+    // TEMPORARY LEGACY MIGRATIONS
+    // Safe to delete this entire block (plus `mod legacy_migration_tests`) once
+    // pre-v0.4.0 installations and backups have cycled out.
+    // =========================================================================
+
     /// Temporary v0.2.0 -> v0.3.0 migration:
     /// Copies legacy toolbar geometry keys (`bar size`, `bar offset`, `bar offset x`)
     /// from pre-0.3.0 `settings.json` into `local/locals.json` when absent in `local`.
-    /// Safe to remove after a few releases once v0.2.0 installs have upgraded.
     const LEGACY_SHARED_BAR_KEYS: [&str; 3] = ["bar size", "bar offset", "bar offset x"];
+    const LEGACY_FOLDER_ID_PREFIX: &str = "mioclip.folder.";
 
     fn migrate_v020_bar_keys_to_local(shared: &Value, local: &mut Value) -> bool {
         let is_legacy_schema = shared.get("version").and_then(Value::as_u64).unwrap_or(1) <= 1;
@@ -1026,12 +1064,49 @@ impl Settings {
         migrated
     }
 
+    /// Temporary pre-v0.3.1 migration:
+    /// Moves legacy folder icon overrides out of `extension_icons` into `folder.icon`,
+    /// collapses redundant default `"folder"` / empty strings to `None`, and drops
+    /// orphaned `mioclip.folder.*` entries from `extension_icons`.
+    fn migrate_legacy_folder_icons(settings: &mut Settings) -> bool {
+        let mut migrated = false;
+        for folder in &mut settings.extension_folders {
+            if let Some(legacy) = settings.extension_icons.remove(&folder.id) {
+                migrated = true;
+                if !legacy.trim().is_empty() {
+                    folder.icon = normalize_folder_icon(Some(&legacy));
+                } else {
+                    folder.icon = normalize_folder_icon(folder.icon.as_deref());
+                }
+            } else {
+                let normalized = normalize_folder_icon(folder.icon.as_deref());
+                if normalized != folder.icon {
+                    folder.icon = normalized;
+                    migrated = true;
+                }
+            }
+        }
+        let before = settings.extension_icons.len();
+        settings
+            .extension_icons
+            .retain(|id, _| !id.starts_with(Self::LEGACY_FOLDER_ID_PREFIX));
+        if settings.extension_icons.len() != before {
+            migrated = true;
+        }
+        migrated
+    }
+
+    // =========================================================================
+    // END TEMPORARY LEGACY MIGRATIONS
+    // =========================================================================
+
     pub fn load(path: &Path) -> (Self, Vec<String>) {
         let mut warnings = Vec::new();
         let shared = Self::read_file(path, &mut warnings);
         let mut local = Self::read_file(&Self::locals_path(path), &mut warnings);
         let migrated_v020 = Self::migrate_v020_bar_keys_to_local(&shared, &mut local);
-        let (mut settings, validation) = Self::from_value(&Self::combine(shared, local));
+        let (mut settings, validation, migrated_folder_icons) =
+            Self::from_value_with_migration(&Self::combine(shared, local));
         warnings.extend(validation);
         if let Value::Object(secrets_obj) =
             Self::read_file(&Self::secrets_path(path), &mut warnings)
@@ -1050,6 +1125,12 @@ impl Settings {
             if let Err(e) = Self::write_file(path, &settings.sync_value()) {
                 warnings.push(format!("failed to clean migrated keys from settings: {e}"));
             }
+        } else if migrated_folder_icons
+            && let Err(e) = Self::write_file(path, &settings.sync_value())
+        {
+            warnings.push(format!(
+                "failed to clean migrated folder icons from settings: {e}"
+            ));
         }
         (settings, warnings)
     }
@@ -1854,6 +1935,167 @@ mod tests {
         assert_eq!(reloaded.bar_size, BarSize::Large);
         assert_eq!(reloaded.bar_offset, 16);
         assert_eq!(reloaded.bar_offset_x, -12);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clean_serialization_omits_empty_option_maps_and_default_folder_icon() {
+        let mut prefs = Settings::default();
+        prefs
+            .extension_options
+            .insert("ext.empty".into(), Default::default());
+        prefs
+            .extension_options
+            .insert("ext.keep".into(), [("k".into(), "v".into())].into());
+        prefs
+            .local_extension_options
+            .insert("ext.local_empty".into(), Default::default());
+        prefs
+            .secret_extension_options
+            .insert("ext.secret_empty".into(), Default::default());
+        prefs.secret_extension_options.insert(
+            "ext.secret_keep".into(),
+            [("token".into(), "abc".into())].into(),
+        );
+        prefs.extension_folders = vec![
+            ExtensionFolder {
+                id: "mioclip.folder.default".into(),
+                name: "Default".into(),
+                icon: None,
+                items: vec![],
+            },
+            ExtensionFolder {
+                id: "mioclip.folder.custom".into(),
+                name: "Custom".into(),
+                icon: Some("iconify:solar:translate-bold".into()),
+                items: vec![],
+            },
+        ];
+
+        let sync = prefs.to_value();
+        assert!(sync["extension options"].get("ext.empty").is_none());
+        assert_eq!(sync["extension options"]["ext.keep"]["k"], "v");
+        assert!(
+            sync["local extension options"]
+                .as_object()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(sync["extension folders"][0].get("icon").is_none());
+        assert_eq!(
+            sync["extension folders"][1]["icon"],
+            "iconify:solar:translate-bold"
+        );
+
+        let secrets = prefs.secret_value();
+        assert!(secrets.get("ext.secret_empty").is_none());
+        assert_eq!(secrets["ext.secret_keep"]["token"], "abc");
+    }
+
+    #[test]
+    fn from_value_deduplicates_order_and_disabled_lists() {
+        let (parsed, warnings) = Settings::from_value(&json!({
+            "extension order": ["a", "b", "a", "c", "b"],
+            "disabled extensions": ["x", "x", "y"]
+        }));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(parsed.extension_order, vec!["a", "b", "c"]);
+        assert_eq!(parsed.disabled_extensions, vec!["x", "y"]);
+    }
+}
+
+#[cfg(test)]
+mod legacy_migration_tests {
+    use super::*;
+
+    #[test]
+    fn migrates_legacy_folder_icons_and_removes_orphans_without_touching_local_or_secrets() {
+        let dir = std::env::temp_dir().join("mioclip-settings-migrate-folder-icons");
+        let _ = std::fs::remove_dir_all(&dir);
+        let local_dir = dir.join("local");
+        std::fs::create_dir_all(&local_dir).unwrap();
+        let path = dir.join("settings.json");
+        let locals_path = Settings::locals_path(&path);
+        let secrets_path = Settings::secrets_path(&path);
+
+        let locals_raw = "{\n  \"theme\": 2\n}\n";
+        let secrets_raw = "{\n  \"demo\": {\n    \"token\": \"keep-me\"\n  }\n}\n";
+        std::fs::write(&locals_path, locals_raw).unwrap();
+        std::fs::write(&secrets_path, secrets_raw).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&json!({
+                "version": 1,
+                "extension folders": [
+                    {
+                        "id": "mioclip.folder.1",
+                        "name": "Translate",
+                        "icon": "folder",
+                        "items": ["ext.a"]
+                    },
+                    {
+                        "id": "mioclip.folder.2",
+                        "name": "Plain",
+                        "icon": "folder",
+                        "items": []
+                    }
+                ],
+                "extension icons": {
+                    "mioclip.folder.1": "iconify:solar:translate-bold",
+                    "mioclip.folder.deleted": "star",
+                    "com.example.ext": "sparkles"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let (loaded, warnings) = Settings::load(&path);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            loaded.extension_folders[0].icon.as_deref(),
+            Some("iconify:solar:translate-bold")
+        );
+        assert_eq!(loaded.extension_folders[1].icon, None);
+        assert!(!loaded.extension_icons.contains_key("mioclip.folder.1"));
+        assert!(
+            !loaded
+                .extension_icons
+                .contains_key("mioclip.folder.deleted")
+        );
+        assert_eq!(
+            loaded
+                .extension_icons
+                .get("com.example.ext")
+                .map(String::as_str),
+            Some("sparkles")
+        );
+
+        let saved_shared: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved_shared["extension folders"][0]["icon"],
+            "iconify:solar:translate-bold"
+        );
+        assert!(saved_shared["extension folders"][1].get("icon").is_none());
+        assert!(
+            saved_shared["extension icons"]
+                .get("mioclip.folder.1")
+                .is_none()
+        );
+        assert!(
+            saved_shared["extension icons"]
+                .get("mioclip.folder.deleted")
+                .is_none()
+        );
+        assert_eq!(
+            saved_shared["extension icons"]["com.example.ext"],
+            "sparkles"
+        );
+
+        // Must never touch locals.json or secrets.json when only folder icons migrate.
+        assert_eq!(std::fs::read_to_string(&locals_path).unwrap(), locals_raw);
+        assert_eq!(std::fs::read_to_string(&secrets_path).unwrap(), secrets_raw);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

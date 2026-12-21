@@ -698,3 +698,60 @@ fn create_folder_and_separator_after_selection_and_top_fallback() {
     let f_top = create_folder_after(&entries, &mut prefs, "Top", Some("ext.c")).unwrap();
     assert_eq!(prefs.extension_order[0], f_top);
 }
+
+#[test]
+fn folder_set_icon_uses_folder_field_and_never_writes_extension_icons() {
+    let mut prefs = Settings::default();
+    let fid = create_folder(&[], &mut prefs, "翻译", None).unwrap();
+    assert_eq!(prefs.extension_folders[0].icon, None);
+
+    let folder_entry = ExtensionEntry {
+        path: std::path::PathBuf::from(format!("mioclip-folder://{fid}")),
+        identifier: Some(fid.clone()),
+        state: mioclip_ext::registry::ExtensionState::Enabled,
+        warnings: Vec::new(),
+        error: None,
+        name: "翻译".into(),
+        action_count: 0,
+        extension: None,
+    };
+    let entries = vec![folder_entry.clone()];
+
+    // Default icon state
+    let d0 = describe(&folder_entry, &prefs);
+    assert_eq!(d0["icon"], "folder");
+    assert_eq!(d0["defaultIcon"], "folder");
+    assert!(d0["customIcon"].is_null());
+
+    // Set custom Iconify icon -> stored on folder.icon only
+    set_icon(
+        &entries,
+        &mut prefs,
+        &json!([fid, "iconify:solar:translate-bold"]).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        prefs.extension_folders[0].icon.as_deref(),
+        Some("iconify:solar:translate-bold")
+    );
+    assert!(!prefs.extension_icons.contains_key(&fid));
+    let d1 = describe(&folder_entry, &prefs);
+    assert_eq!(d1["icon"], "iconify:solar:translate-bold");
+    assert_eq!(d1["customIcon"], "iconify:solar:translate-bold");
+    assert_eq!(d1["defaultIcon"], "folder");
+
+    // Reset with empty string -> folder.icon becomes None
+    set_icon(&entries, &mut prefs, &json!([fid, ""]).to_string()).unwrap();
+    assert_eq!(prefs.extension_folders[0].icon, None);
+    assert!(!prefs.extension_icons.contains_key(&fid));
+    let d2 = describe(&folder_entry, &prefs);
+    assert_eq!(d2["icon"], "folder");
+    assert!(d2["customIcon"].is_null());
+    assert_eq!(d2["defaultIcon"], "folder");
+
+    // Reset with explicit "folder" -> folder.icon becomes None
+    set_icon(&entries, &mut prefs, &json!([fid, "star"]).to_string()).unwrap();
+    set_icon(&entries, &mut prefs, &json!([fid, "folder"]).to_string()).unwrap();
+    assert_eq!(prefs.extension_folders[0].icon, None);
+    assert!(!prefs.extension_icons.contains_key(&fid));
+}

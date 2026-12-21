@@ -213,16 +213,22 @@ pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
         .iter()
         .find(|f| f.items.iter().any(|child| child == &id))
         .map(|f| f.id.clone());
-    let folder_default_icon = folder
-        .and_then(|f| f.icon.as_deref())
-        .or(folder.map(|_| "folder"))
-        .map(str::to_owned);
-    let default_icon = folder_default_icon
-        .as_ref()
-        .or_else(|| ext.and_then(|e| e.icon.as_ref()))
-        .or_else(|| ext.and_then(|e| e.actions.first().and_then(|a| a.icon.as_ref())));
-    let custom_icon = settings.extension_icons.get(&id);
-    let icon = custom_icon.or(default_icon);
+    let folder_default_icon = "folder".to_owned();
+    let (default_icon, custom_icon) = if let Some(folder) = folder {
+        let custom = folder
+            .icon
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "folder");
+        (Some(&folder_default_icon), custom)
+    } else {
+        let default = ext
+            .and_then(|e| e.icon.as_ref())
+            .or_else(|| ext.and_then(|e| e.actions.first().and_then(|a| a.icon.as_ref())));
+        let custom = settings.extension_icons.get(&id).map(String::as_str);
+        (default, custom)
+    };
+    let icon = custom_icon.or_else(|| default_icon.map(String::as_str));
     json!({
         "version": ext.and_then(|e| e.version.as_ref()),
         "online": settings.extension_sources.contains_key(&id),
@@ -534,6 +540,21 @@ pub fn set_icon(
         return Err("分隔线不支持自定义图标".into());
     }
     let icon = raw_icon.trim();
+    if is_folder(entry) {
+        let folder = prefs
+            .extension_folders
+            .iter_mut()
+            .find(|f| f.id == id)
+            .ok_or("找不到文件夹")?;
+        prefs.extension_icons.remove(&id);
+        if icon.is_empty() || icon == "folder" {
+            folder.icon = None;
+            return Ok(());
+        }
+        validate_icon_value(icon)?;
+        folder.icon = Some(icon.to_string());
+        return Ok(());
+    }
     if icon.is_empty() {
         prefs.extension_icons.remove(&id);
         return Ok(());
@@ -703,7 +724,7 @@ pub fn create_folder_after(
         } else {
             name.to_owned()
         },
-        icon: Some("folder".into()),
+        icon: None,
         items: Vec::new(),
     });
     insert_id_after(entries, prefs, &id, after_id, true);
@@ -757,7 +778,7 @@ pub fn create_folder(
         } else {
             name.to_owned()
         },
-        icon: Some("folder".into()),
+        icon: None,
         items: Vec::new(),
     });
     if let Some(pid) = parent_folder {
