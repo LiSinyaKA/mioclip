@@ -2111,15 +2111,33 @@ impl AppBackend for LiveBackend {
                 std::thread::spawn(move || {
                     let pv = Some(prev_view);
                     let c_fb = Arc::clone(&cancel);
+                    let c_live = Arc::clone(&cancel);
+                    let live_cb: mioclip_exec::LiveShowCallback =
+                        Arc::new(move |text, pastable, large, preview| {
+                            let _ = deliver_feedback(
+                                anchor,
+                                None,
+                                parent_index,
+                                &c_live,
+                                action_runner::ActionFeedback::Result {
+                                    text,
+                                    pastable,
+                                    large,
+                                    preview,
+                                },
+                            );
+                        });
                     mioclip_exec::with_cancel(Arc::clone(&cancel), || {
-                        action_runner::run_job_with_callbacks(
-                            job,
-                            modifiers,
-                            |_| {},
-                            move |fb| {
-                                let _ = deliver_feedback(anchor, pv, parent_index, &c_fb, fb);
-                            },
-                        );
+                        mioclip_exec::with_live_show(live_cb, || {
+                            action_runner::run_job_with_callbacks(
+                                job,
+                                modifiers,
+                                |_| {},
+                                move |fb| {
+                                    let _ = deliver_feedback(anchor, pv, parent_index, &c_fb, fb);
+                                },
+                            );
+                        });
                     });
                 });
                 if stay { "stay".into() } else { "done".into() }
@@ -2143,21 +2161,39 @@ impl AppBackend for LiveBackend {
                 std::thread::spawn(move || {
                     let pv = Some(prev_view);
                     let c_fb = Arc::clone(&cancel);
+                    let c_live = Arc::clone(&cancel);
+                    let live_cb: mioclip_exec::LiveShowCallback =
+                        Arc::new(move |text, pastable, large, preview| {
+                            let _ = deliver_feedback(
+                                anchor,
+                                None,
+                                parent_index,
+                                &c_live,
+                                action_runner::ActionFeedback::Result {
+                                    text,
+                                    pastable,
+                                    large,
+                                    preview,
+                                },
+                            );
+                        });
                     mioclip_exec::with_cancel(Arc::clone(&cancel), || {
-                        action_runner::run_module_action_with_callbacks(
-                            &target,
-                            &full_text,
-                            &matched,
-                            html.as_deref(),
-                            can_paste,
-                            can_cut,
-                            &process,
-                            policy,
-                            modifiers,
-                            move |fb| {
-                                let _ = deliver_feedback(anchor, pv, parent_index, &c_fb, fb);
-                            },
-                        );
+                        mioclip_exec::with_live_show(live_cb, || {
+                            action_runner::run_module_action_with_callbacks(
+                                &target,
+                                &full_text,
+                                &matched,
+                                html.as_deref(),
+                                can_paste,
+                                can_cut,
+                                &process,
+                                policy,
+                                modifiers,
+                                move |fb| {
+                                    let _ = deliver_feedback(anchor, pv, parent_index, &c_fb, fb);
+                                },
+                            );
+                        });
                     });
                 });
                 if stay { "stay".into() } else { "done".into() }
@@ -2203,23 +2239,44 @@ impl AppBackend for LiveBackend {
                         let feedback_delivered =
                             Arc::new(std::sync::atomic::AtomicBool::new(false));
                         let fb_flag = Arc::clone(&feedback_delivered);
+                        let c_live = Arc::clone(&cancel);
+                        let fb_live = Arc::clone(&feedback_delivered);
+                        let live_cb: mioclip_exec::LiveShowCallback =
+                            Arc::new(move |text, pastable, large, preview| {
+                                if deliver_feedback(
+                                    anchor,
+                                    None,
+                                    parent_index,
+                                    &c_live,
+                                    action_runner::ActionFeedback::Result {
+                                        text,
+                                        pastable,
+                                        large,
+                                        preview,
+                                    },
+                                ) {
+                                    fb_live.store(true, Ordering::Release);
+                                }
+                            });
                         mioclip_exec::with_cancel(Arc::clone(&cancel), || {
-                            action_runner::run_module_action_with_callbacks(
-                                &target,
-                                &full_text,
-                                &matched,
-                                html.as_deref(),
-                                can_paste,
-                                can_cut,
-                                &process,
-                                policy,
-                                modifiers,
-                                move |fb| {
-                                    if deliver_feedback(anchor, pv, parent_index, &c_fb, fb) {
-                                        fb_flag.store(true, Ordering::Release);
-                                    }
-                                },
-                            );
+                            mioclip_exec::with_live_show(live_cb, || {
+                                action_runner::run_module_action_with_callbacks(
+                                    &target,
+                                    &full_text,
+                                    &matched,
+                                    html.as_deref(),
+                                    can_paste,
+                                    can_cut,
+                                    &process,
+                                    policy,
+                                    modifiers,
+                                    move |fb| {
+                                        if deliver_feedback(anchor, pv, parent_index, &c_fb, fb) {
+                                            fb_flag.store(true, Ordering::Release);
+                                        }
+                                    },
+                                );
+                            });
                         });
                         let code = if c_done.load(Ordering::Acquire) {
                             "cancelled"
@@ -2253,16 +2310,39 @@ impl AppBackend for LiveBackend {
                         std::thread::spawn(move || {
                             let pv = Some(prev_view);
                             let c_fb = Arc::clone(&cancel);
+                            let c_live = Arc::clone(&cancel);
+                            let live_cb: mioclip_exec::LiveShowCallback =
+                                Arc::new(move |text, pastable, large, preview| {
+                                    let _ = deliver_feedback(
+                                        anchor,
+                                        None,
+                                        parent_index,
+                                        &c_live,
+                                        action_runner::ActionFeedback::Result {
+                                            text,
+                                            pastable,
+                                            large,
+                                            preview,
+                                        },
+                                    );
+                                });
                             mioclip_exec::with_cancel(Arc::clone(&cancel), || {
-                                action_runner::run_job_with_callbacks(
-                                    job,
-                                    modifiers,
-                                    |_| {},
-                                    move |fb| {
-                                        let _ =
-                                            deliver_feedback(anchor, pv, parent_index, &c_fb, fb);
-                                    },
-                                );
+                                mioclip_exec::with_live_show(live_cb, || {
+                                    action_runner::run_job_with_callbacks(
+                                        job,
+                                        modifiers,
+                                        |_| {},
+                                        move |fb| {
+                                            let _ = deliver_feedback(
+                                                anchor,
+                                                pv,
+                                                parent_index,
+                                                &c_fb,
+                                                fb,
+                                            );
+                                        },
+                                    );
+                                });
                             });
                         });
                         return if stay { "stay".into() } else { "done".into() };
@@ -2278,21 +2358,42 @@ impl AppBackend for LiveBackend {
                         let feedback_delivered =
                             Arc::new(std::sync::atomic::AtomicBool::new(false));
                         let fb_flag = Arc::clone(&feedback_delivered);
+                        let c_live = Arc::clone(&cancel);
+                        let fb_live = Arc::clone(&feedback_delivered);
+                        let live_cb: mioclip_exec::LiveShowCallback =
+                            Arc::new(move |text, pastable, large, preview| {
+                                if deliver_feedback(
+                                    anchor,
+                                    None,
+                                    parent_index,
+                                    &c_live,
+                                    action_runner::ActionFeedback::Result {
+                                        text,
+                                        pastable,
+                                        large,
+                                        preview,
+                                    },
+                                ) {
+                                    fb_live.store(true, Ordering::Release);
+                                }
+                            });
                         mioclip_exec::with_cancel(Arc::clone(&cancel), || {
-                            action_runner::run_job_with_callbacks(
-                                job,
-                                modifiers,
-                                move |ok| {
-                                    if !ok && !sent_ready.swap(true, Ordering::AcqRel) {
-                                        let _ = tx_ready.send_blocking("empty");
-                                    }
-                                },
-                                move |fb| {
-                                    if deliver_feedback(anchor, pv, parent_index, &c_fb, fb) {
-                                        fb_flag.store(true, Ordering::Release);
-                                    }
-                                },
-                            );
+                            mioclip_exec::with_live_show(live_cb, || {
+                                action_runner::run_job_with_callbacks(
+                                    job,
+                                    modifiers,
+                                    move |ok| {
+                                        if !ok && !sent_ready.swap(true, Ordering::AcqRel) {
+                                            let _ = tx_ready.send_blocking("empty");
+                                        }
+                                    },
+                                    move |fb| {
+                                        if deliver_feedback(anchor, pv, parent_index, &c_fb, fb) {
+                                            fb_flag.store(true, Ordering::Release);
+                                        }
+                                    },
+                                );
+                            });
                         });
                         if !sent.swap(true, Ordering::AcqRel) {
                             let code = if c_done.load(Ordering::Acquire) {

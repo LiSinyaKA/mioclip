@@ -1,6 +1,8 @@
+pub mod detect;
 pub mod html;
 pub mod manifest;
 pub mod rules;
+pub mod secret;
 pub mod tld;
 pub mod types;
 

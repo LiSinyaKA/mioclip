@@ -990,10 +990,83 @@ impl Settings {
             .join("secrets.json")
     }
 
-    /// Serialized contents of `local/secrets.json`.
+    /// Plaintext serialized contents of `local/secrets.json` (used by portable backup exports).
     pub fn secret_value(&self) -> Value {
         serde_json::to_value(prune_empty_nested_maps(&self.secret_extension_options))
             .unwrap_or_else(|_| json!({}))
+    }
+
+    /// Encrypted/keychain-backed representation of `local/secrets.json` for writing to disk.
+    pub fn protected_secret_value(&self) -> Value {
+        Self::protect_secret_json_value(&self.secret_value())
+    }
+
+    /// Protects all nested string values in a `secrets.json` object using the OS secret backend.
+    pub fn protect_secret_json_value(raw: &Value) -> Value {
+        let Some(outer) = raw.as_object() else {
+            return json!({});
+        };
+        let mut out = Map::new();
+        for (ext_id, entry) in outer {
+            let Some(inner) = entry.as_object() else {
+                continue;
+            };
+            let mut enc_inner = Map::new();
+            for (k, v) in inner {
+                if let Some(plain) = v.as_str()
+                    && !plain.is_empty()
+                {
+                    let enc = mioclip_core::secret::protect_named_secret(
+                        &format!("ext:{ext_id}:{k}"),
+                        plain,
+                    );
+                    enc_inner.insert(k.clone(), Value::String(enc));
+                }
+            }
+            if !enc_inner.is_empty() {
+                out.insert(ext_id.clone(), Value::Object(enc_inner));
+            }
+        }
+        Value::Object(out)
+    }
+
+    fn disk_secrets_match(&self, path: &Path) -> bool {
+        let Ok(raw) = std::fs::read(path) else {
+            return false;
+        };
+        let Ok(Value::Object(outer)) = serde_json::from_slice::<Value>(&raw) else {
+            return false;
+        };
+        let expected = prune_empty_nested_maps(&self.secret_extension_options);
+        if outer.len() != expected.len() {
+            return false;
+        }
+        for (ext_id, entry) in outer {
+            let Some(exp_inner) = expected.get(ext_id.as_str()) else {
+                return false;
+            };
+            let Some(inner) = entry.as_object() else {
+                return false;
+            };
+            if inner.len() != exp_inner.len() {
+                return false;
+            }
+            for (k, v) in inner {
+                let Some(stored) = v.as_str() else {
+                    return false;
+                };
+                if !mioclip_core::secret::is_protected(stored) {
+                    return false;
+                }
+                let Some(exp_plain) = exp_inner.get(k) else {
+                    return false;
+                };
+                if mioclip_core::secret::unprotect_secret(stored) != *exp_plain {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// The only export intended for synchronization.
@@ -1117,6 +1190,15 @@ impl Settings {
                 &mut settings.secret_extension_options,
                 &mut warnings,
             );
+            for inner in settings.secret_extension_options.values_mut() {
+                for val in inner.values_mut() {
+                    *val = mioclip_core::secret::unprotect_secret(val);
+                }
+                inner.retain(|_, v| !v.is_empty());
+            }
+            settings
+                .secret_extension_options
+                .retain(|_, inner| !inner.is_empty());
         }
         if migrated_v020 {
             if let Err(e) = Self::write_file(&Self::locals_path(path), &settings.local_value()) {
@@ -1179,8 +1261,9 @@ impl Settings {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
             }
-        } else {
-            Self::write_file(&secrets_path, &self.secret_value())?;
+        } else if !self.disk_secrets_match(&secrets_path) {
+            Self::write_file(&secrets_path, &self.protected_secret_value())?;
+            restrict_secret_permissions(&secrets_path);
         }
         Self::write_file(path, &self.sync_value())
     }
@@ -1237,11 +1320,47 @@ pub fn is_portable() -> bool {
 
 pub const APP_ID: &str = "com.unifan.mioclip";
 
+/// Restricts a secret file to owner-only read/write (`0o600`) on Unix.
+pub fn restrict_secret_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
 /// Keep user data outside the application directory replaced by NSH updates.
 pub fn config_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .filter(|v| !v.is_empty())
-        .map(|local| PathBuf::from(local).join(APP_ID))
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(|local| PathBuf::from(local).join(APP_ID))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|home| {
+                PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join(APP_ID)
+            })
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(xdg).join("mioclip"));
+        }
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|home| PathBuf::from(home).join(".config").join("mioclip"))
+    }
 }
 
 pub fn config_path() -> Option<PathBuf> {
@@ -1251,6 +1370,11 @@ pub fn config_path() -> Option<PathBuf> {
 /// Directory for machine-local files excluded from sync and backups.
 pub fn local_dir() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("local"))
+}
+
+/// Directory for per-extension machine-local KV state cache (`mioclip.storage`).
+pub fn storage_dir() -> Option<PathBuf> {
+    local_dir().map(|dir| dir.join("storage"))
 }
 
 /// Where extensions are looked for.
@@ -1561,6 +1685,37 @@ mod tests {
         let (loaded, warnings) = Settings::load(&path);
         assert_eq!(loaded, original);
         assert!(warnings.is_empty());
+
+        let secrets_file = dir.join("local").join("secrets.json");
+        let raw_secrets = std::fs::read_to_string(&secrets_file).unwrap();
+        #[cfg(target_os = "windows")]
+        {
+            assert!(!raw_secrets.contains("sk-top-secret"));
+            assert!(raw_secrets.contains("dpapi:"));
+        }
+        // Re-saving unchanged settings preserves the existing encrypted file verbatim.
+        original.save(&path).expect("re-save");
+        assert_eq!(std::fs::read_to_string(&secrets_file).unwrap(), raw_secrets);
+
+        // Legacy plaintext secrets.json still loads and gets protected on save.
+        std::fs::write(
+            &secrets_file,
+            serde_json::json!({ "com.example.ai": { "api_key": "sk-legacy-plain" } }).to_string(),
+        )
+        .unwrap();
+        let (legacy_loaded, legacy_warnings) = Settings::load(&path);
+        assert!(legacy_warnings.is_empty());
+        assert_eq!(
+            legacy_loaded.secret_extension_options["com.example.ai"]["api_key"],
+            "sk-legacy-plain"
+        );
+        legacy_loaded.save(&path).expect("upgrade-save");
+        #[cfg(target_os = "windows")]
+        assert!(
+            std::fs::read_to_string(&secrets_file)
+                .unwrap()
+                .contains("dpapi:")
+        );
 
         // Verify platform-bucketed JSON preserves other OS buckets and legacy arrays still load.
         let saved_json: Value =

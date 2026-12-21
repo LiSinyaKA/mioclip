@@ -467,13 +467,133 @@ pub(crate) fn build_context_json(inv: &Invocation<'_>) -> serde_json::Value {
 }
 
 pub(crate) fn build_modifiers_json(inv: &Invocation<'_>) -> serde_json::Value {
+    let primary = if cfg!(target_os = "macos") {
+        inv.modifiers.win
+    } else {
+        inv.modifiers.ctrl
+    };
+    let command = if cfg!(target_os = "macos") {
+        inv.modifiers.win
+    } else {
+        false
+    };
     serde_json::json!({
         "shift": inv.modifiers.shift,
         "control": inv.modifiers.ctrl,
         "option": inv.modifiers.alt,
         "alt": inv.modifiers.alt,
-        "command": false,
+        "command": command,
+        "primary": primary,
     })
+}
+
+const MAX_STREAM_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+struct ParsedFetchOpts {
+    method: String,
+    body: Option<String>,
+    headers: Vec<(String, String)>,
+    timeout_ms: u64,
+}
+
+fn parse_fetch_opts(opts_json: &str) -> ParsedFetchOpts {
+    let mut method = "GET".to_string();
+    let mut body = None;
+    let mut headers = Vec::new();
+    let mut timeout_ms = 10_000;
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(opts_json) {
+        if let Some(m) = val.get("method").and_then(|v| v.as_str()) {
+            method = m.to_uppercase();
+        }
+        if let Some(b) = val.get("body").and_then(|v| v.as_str()) {
+            body = Some(b.to_string());
+        }
+        if let Some(t) = val.get("timeout").and_then(|v| v.as_u64()) {
+            timeout_ms = t;
+        }
+        if let Some(h_obj) = val.get("headers").and_then(|v| v.as_object()) {
+            for (k, v) in h_obj {
+                if let Some(v_str) = v.as_str() {
+                    headers.push((k.clone(), v_str.to_string()));
+                }
+            }
+        }
+    }
+    ParsedFetchOpts {
+        method,
+        body,
+        headers,
+        timeout_ms,
+    }
+}
+
+fn run_http_request(
+    url: &str,
+    opts: ParsedFetchOpts,
+    started: Instant,
+    deadline_ms: &Arc<AtomicU64>,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let elapsed = started.elapsed();
+    let total_remaining = MAX_TOTAL_SCRIPT_TIMEOUT.saturating_sub(elapsed);
+    let effective_timeout = Duration::from_millis(
+        opts.timeout_ms
+            .clamp(1, MAX_FETCH_TIMEOUT.as_millis() as u64),
+    )
+    .min(total_remaining);
+    let fetch_deadline_ms = (elapsed + effective_timeout + Duration::from_secs(5))
+        .min(MAX_TOTAL_SCRIPT_TIMEOUT)
+        .as_millis() as u64;
+    deadline_ms.fetch_max(fetch_deadline_ms, Ordering::Relaxed);
+    let log_url = url.split('?').next().unwrap_or(url);
+    if log_url.starts_with("http://127.0.0.1") || log_url.starts_with("http://localhost") {
+        allow_foreground_process();
+    }
+    tracing::info!(url = %log_url, method = %opts.method, "executing fetch from JS");
+
+    let agent = crate::http::agent(effective_timeout, false);
+    let method = match opts.method.as_str() {
+        "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" => opts.method.as_str(),
+        _ => "GET",
+    };
+    let mut req = ureq::http::Request::builder().method(method).uri(url);
+    for (k, v) in opts.headers {
+        req = req.header(k, v);
+    }
+    req.body(opts.body.unwrap_or_default())
+        .map_err(ureq::Error::from)
+        .and_then(|r| agent.run(r))
+        .map_err(|e| e.to_string())
+}
+
+fn drain_valid_utf8(pending: &mut Vec<u8>, flush: bool) -> String {
+    let mut out = String::new();
+    while !pending.is_empty() {
+        match std::str::from_utf8(pending) {
+            Ok(valid) => {
+                out.push_str(valid);
+                pending.clear();
+                break;
+            }
+            Err(err) => {
+                let valid_len = err.valid_up_to();
+                if valid_len > 0 {
+                    out.push_str(std::str::from_utf8(&pending[..valid_len]).unwrap_or_default());
+                    pending.drain(..valid_len);
+                    continue;
+                }
+                if let Some(invalid_len) = err.error_len() {
+                    out.push('\u{FFFD}');
+                    pending.drain(..invalid_len);
+                } else if flush {
+                    out.push('\u{FFFD}');
+                    pending.clear();
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -849,13 +969,12 @@ pub(super) fn run_outcome(
             .set("__mioclip_native_spawn", spawn_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
-        // 7. Native fetch: handles HTTP requests with clamped timeout & preserves 4xx/5xx status
+        // 7. Native fetch: handles HTTP requests (sync & streaming) with clamped timeout & preserves 4xx/5xx status
         let fetch_deadline = Arc::clone(&deadline_ms);
         let fetch_fn = Function::new(
             ctx.clone(),
             move |url: String, opts_json: String| -> String {
-                let elapsed = started.elapsed();
-                if elapsed >= MAX_TOTAL_SCRIPT_TIMEOUT {
+                if started.elapsed() >= MAX_TOTAL_SCRIPT_TIMEOUT {
                     return serde_json::json!({
                         "status": 504,
                         "statusText": "Gateway Timeout",
@@ -866,51 +985,8 @@ pub(super) fn run_outcome(
                     .to_string();
                 }
 
-                let total_remaining = MAX_TOTAL_SCRIPT_TIMEOUT.saturating_sub(elapsed);
-                let mut method = "GET".to_string();
-                let mut body_str: Option<String> = None;
-                let mut headers_vec: Vec<(String, String)> = Vec::new();
-                let mut timeout_ms: u64 = 10_000;
-
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&opts_json) {
-                    if let Some(m) = val.get("method").and_then(|v| v.as_str()) {
-                        method = m.to_uppercase();
-                    }
-                    if let Some(b) = val.get("body").and_then(|v| v.as_str()) {
-                        body_str = Some(b.to_string());
-                    }
-                    if let Some(t) = val.get("timeout").and_then(|v| v.as_u64()) {
-                        timeout_ms = t;
-                    }
-                    if let Some(h_obj) = val.get("headers").and_then(|v| v.as_object()) {
-                        for (k, v) in h_obj {
-                            if let Some(v_str) = v.as_str() {
-                                headers_vec.push((k.clone(), v_str.to_string()));
-                            }
-                        }
-                    }
-                }
-
-                let effective_timeout = Duration::from_millis(
-                    timeout_ms.clamp(1, MAX_FETCH_TIMEOUT.as_millis() as u64),
-                )
-                .min(total_remaining);
-                let fetch_deadline_ms = (elapsed + effective_timeout + Duration::from_secs(5))
-                    .min(MAX_TOTAL_SCRIPT_TIMEOUT)
-                    .as_millis() as u64;
-                fetch_deadline.fetch_max(fetch_deadline_ms, Ordering::Relaxed);
-                let log_url = url.split('?').next().unwrap_or(&url);
-                if log_url.starts_with("http://127.0.0.1") || log_url.starts_with("http://localhost")
-                {
-                    allow_foreground_process();
-                }
-                tracing::info!(url = %log_url, method = %method, "executing fetch from JS");
-
-                let agent = crate::http::agent(effective_timeout, false);
-                let method = match method.as_str() { "POST" | "PUT" | "DELETE" | "HEAD" => method.as_str(), _ => "GET" };
-                let mut req = ureq::http::Request::builder().method(method).uri(url.as_str());
-                for (k,v) in headers_vec { req = req.header(k,v); }
-                let result = req.body(body_str.unwrap_or_default()).map_err(ureq::Error::from).and_then(|req| agent.run(req));
+                let log_url = url.split('?').next().unwrap_or(&url).to_string();
+                let result = run_http_request(&url, parse_fetch_opts(&opts_json), started, &fetch_deadline);
                 let post_fetch_deadline_ms = (started.elapsed() + SCRIPT_TIMEOUT)
                     .min(MAX_TOTAL_SCRIPT_TIMEOUT)
                     .as_millis() as u64;
@@ -926,10 +1002,10 @@ pub(super) fn run_outcome(
                         tracing::warn!(url = %log_url, error = %e, "fetch transport error");
                         serde_json::json!({
                             "status": 500,
-                            "statusText": e.to_string(),
+                            "statusText": e,
                             "ok": false,
                             "body": "",
-                            "error": e.to_string()
+                            "error": e
                         })
                         .to_string()
                     }
@@ -941,11 +1017,284 @@ pub(super) fn run_outcome(
             .set("__mioclip_native_fetch", fetch_fn)
             .map_err(|e| ExecError::JavaScript(e.to_string()))?;
 
+        let stream_deadline = Arc::clone(&deadline_ms);
+        let fetch_stream_fn = Function::new(
+            ctx.clone(),
+            move |url: String, opts_json: String, on_chunk: Function<'_>| -> String {
+                use std::io::Read as _;
+                if started.elapsed() >= MAX_TOTAL_SCRIPT_TIMEOUT {
+                    return serde_json::json!({
+                        "status": 504,
+                        "statusText": "Gateway Timeout",
+                        "ok": false,
+                        "body": "",
+                        "error": "Execution deadline exceeded before request could start"
+                    })
+                    .to_string();
+                }
+
+                let log_url = url.split('?').next().unwrap_or(&url).to_string();
+                let result = run_http_request(&url, parse_fetch_opts(&opts_json), started, &stream_deadline);
+                let mut resp = match result {
+                    Ok(r) => r,
+                    Err(e) => {
+                        tracing::warn!(url = %log_url, error = %e, "fetch stream transport error");
+                        return serde_json::json!({
+                            "status": 500,
+                            "statusText": e,
+                            "ok": false,
+                            "body": "",
+                            "error": e
+                        })
+                        .to_string();
+                    }
+                };
+
+                let status = resp.status();
+                let status_u16 = status.as_u16();
+                let status_text = status.canonical_reason().unwrap_or_default().to_string();
+                let is_ok = status.is_success();
+                let mut reader = resp.body_mut().as_reader();
+                let mut buf = [0u8; 4096];
+                let mut pending = Vec::<u8>::new();
+                let mut full_body = String::new();
+                let mut callback_error: Option<String> = None;
+
+                loop {
+                    if crate::is_cancelled() {
+                        break;
+                    }
+                    let elapsed = started.elapsed();
+                    if elapsed >= MAX_TOTAL_SCRIPT_TIMEOUT {
+                        callback_error = Some("Execution deadline exceeded while streaming response".into());
+                        break;
+                    }
+                    let chunk_deadline = (elapsed + SCRIPT_TIMEOUT)
+                        .min(MAX_TOTAL_SCRIPT_TIMEOUT)
+                        .as_millis() as u64;
+                    stream_deadline.store(chunk_deadline, Ordering::Relaxed);
+
+                    match reader.read(&mut buf) {
+                        Ok(0) => {
+                            let tail = drain_valid_utf8(&mut pending, true);
+                            if !tail.is_empty() {
+                                if full_body.len() + tail.len() <= MAX_STREAM_BODY_BYTES {
+                                    full_body.push_str(&tail);
+                                }
+                                if let Err(e) = on_chunk.call::<_, Value<'_>>((tail,)) {
+                                    callback_error = Some(e.to_string());
+                                }
+                            }
+                            break;
+                        }
+                        Ok(n) => {
+                            pending.extend_from_slice(&buf[..n]);
+                            let chunk = drain_valid_utf8(&mut pending, false);
+                            if chunk.is_empty() {
+                                continue;
+                            }
+                            if full_body.len() + chunk.len() > MAX_STREAM_BODY_BYTES {
+                                callback_error = Some("Streaming response exceeded 4 MiB limit".into());
+                                break;
+                            }
+                            full_body.push_str(&chunk);
+                            match on_chunk.call::<_, Value<'_>>((chunk,)) {
+                                Ok(ret) => {
+                                    if ret.as_bool() == Some(false) {
+                                        break;
+                                    }
+                                }
+                                Err(e) => {
+                                    callback_error = Some(e.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => {
+                            callback_error = Some(e.to_string());
+                            break;
+                        }
+                    }
+                }
+
+                let post_deadline_ms = (started.elapsed() + SCRIPT_TIMEOUT)
+                    .min(MAX_TOTAL_SCRIPT_TIMEOUT)
+                    .as_millis() as u64;
+                stream_deadline.store(post_deadline_ms, Ordering::Relaxed);
+                tracing::info!(url = %log_url, status = status_u16, body_len = full_body.len(), "fetch stream completed");
+
+                if let Some(err) = callback_error {
+                    serde_json::json!({
+                        "status": status_u16,
+                        "statusText": status_text,
+                        "ok": false,
+                        "body": full_body,
+                        "error": err
+                    })
+                    .to_string()
+                } else {
+                    serde_json::json!({
+                        "status": status_u16,
+                        "statusText": status_text,
+                        "ok": is_ok,
+                        "body": full_body
+                    })
+                    .to_string()
+                }
+            },
+        )
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_fetch_stream", fetch_stream_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
+        // 7b. Native fs (minimal cross-platform UTF-8 text I/O)
+        let fs_exists_fn = Function::new(ctx.clone(), |path: String| -> String {
+            match crate::fs_ops::exists(&path) {
+                Ok(v) => serde_json::json!({ "ok": true, "value": v }).to_string(),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
+            }
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        let fs_read_fn = Function::new(ctx.clone(), |path: String| -> String {
+            match crate::fs_ops::read_text(&path) {
+                Ok(v) => serde_json::json!({ "ok": true, "value": v }).to_string(),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
+            }
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        let fs_write_fn = Function::new(ctx.clone(), |path: String, content: String| -> String {
+            match crate::fs_ops::write_text(&path, &content) {
+                Ok(()) => serde_json::json!({ "ok": true }).to_string(),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
+            }
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        let fs_append_fn =
+            Function::new(ctx.clone(), |path: String, content: String| -> String {
+                match crate::fs_ops::append_text(&path, &content) {
+                    Ok(()) => serde_json::json!({ "ok": true }).to_string(),
+                    Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
+                }
+            })
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_fs_exists", fs_exists_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_fs_read_text", fs_read_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_fs_write_text", fs_write_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_fs_append_text", fs_append_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
+        // 7c. Native storage (per-extension local KV cache with optional TTL)
+        type MemStorageMap = std::collections::BTreeMap<String, (serde_json::Value, Option<u64>)>;
+        let mem_storage: Rc<RefCell<MemStorageMap>> =
+            Rc::new(RefCell::new(std::collections::BTreeMap::new()));
+        let now_secs = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        };
+        let mem_get = Rc::clone(&mem_storage);
+        let st_get_fn = Function::new(ctx.clone(), move |key: String| -> String {
+            let res = if let Some((dir, ext_id)) = crate::current_storage_target() {
+                crate::storage::get(&dir, &ext_id, &key)
+            } else {
+                let mut map = mem_get.borrow_mut();
+                let now = now_secs();
+                map.retain(|_, (_, exp)| exp.is_none_or(|e| e > now));
+                Ok(map.get(&key).map(|(v, _)| v.clone()).unwrap_or(serde_json::Value::Null))
+            };
+            match res {
+                Ok(v) => serde_json::json!({ "ok": true, "value": v }).to_string(),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
+            }
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        let mem_set = Rc::clone(&mem_storage);
+        let st_set_fn = Function::new(
+            ctx.clone(),
+            move |key: String, value_json: String, ttl_secs: f64| -> String {
+                let val: serde_json::Value = match serde_json::from_str(&value_json) {
+                    Ok(v) => v,
+                    Err(e) => return serde_json::json!({ "ok": false, "error": e.to_string() }).to_string(),
+                };
+                let ttl = if ttl_secs.is_finite() && ttl_secs >= 0.0 {
+                    Some(ttl_secs.floor() as u64)
+                } else {
+                    None
+                };
+                let res = if let Some((dir, ext_id)) = crate::current_storage_target() {
+                    crate::storage::set(&dir, &ext_id, &key, val, ttl)
+                } else {
+                    let mut map = mem_set.borrow_mut();
+                    if ttl == Some(0) {
+                        map.remove(&key);
+                    } else {
+                        map.insert(key, (val, ttl.map(|s| now_secs().saturating_add(s))));
+                    }
+                    Ok(())
+                };
+                match res {
+                    Ok(()) => serde_json::json!({ "ok": true }).to_string(),
+                    Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
+                }
+            },
+        )
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        let mem_rm = Rc::clone(&mem_storage);
+        let st_rm_fn = Function::new(ctx.clone(), move |key: String| -> String {
+            let res = if let Some((dir, ext_id)) = crate::current_storage_target() {
+                crate::storage::remove(&dir, &ext_id, &key)
+            } else {
+                Ok(mem_rm.borrow_mut().remove(&key).is_some())
+            };
+            match res {
+                Ok(v) => serde_json::json!({ "ok": true, "value": v }).to_string(),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
+            }
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        let mem_clr = Rc::clone(&mem_storage);
+        let st_clr_fn = Function::new(ctx.clone(), move || -> String {
+            let res = if let Some((dir, ext_id)) = crate::current_storage_target() {
+                crate::storage::clear(&dir, &ext_id)
+            } else {
+                mem_clr.borrow_mut().clear();
+                Ok(())
+            };
+            match res {
+                Ok(()) => serde_json::json!({ "ok": true }).to_string(),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }).to_string(),
+            }
+        })
+        .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_storage_get", st_get_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_storage_set", st_set_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_storage_remove", st_rm_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+        globals
+            .set("__mioclip_native_storage_clear", st_clr_fn)
+            .map_err(|e| ExecError::JavaScript(e.to_string()))?;
+
         // 8. Native showText and showFailure recorders
         let shown_slot = Rc::clone(&last_shown_text);
         let explicit_show_slot = Rc::clone(&explicit_show);
         let large_slot = Rc::clone(&show_large);
         let preview_slot = Rc::clone(&show_preview);
+        let can_paste = inv.can_paste;
         let show_text_fn = Function::new(
             ctx.clone(),
             move |text: String, is_explicit: bool, large: bool, preview: bool| -> String {
@@ -954,6 +1303,7 @@ pub(super) fn run_outcome(
                     *explicit_show_slot.borrow_mut() = true;
                     *large_slot.borrow_mut() = large;
                     *preview_slot.borrow_mut() = preview;
+                    crate::emit_live_show(text.clone(), preview && can_paste, large, preview);
                 }
                 text
             },
@@ -1193,8 +1543,63 @@ globalThis.mioclip = {{
     spawn: function(cmd, args, opts) {{
         return JSON.parse(__mioclip_native_spawn(String(cmd), JSON.stringify(args || []), JSON.stringify(opts || {{}})));
     }},
+    fs: {{
+        exists: function(path) {{
+            var res = JSON.parse(__mioclip_native_fs_exists(String(path)));
+            if (!res.ok) throw new Error(res.error || "fs.exists failed");
+            return !!res.value;
+        }},
+        readText: function(path) {{
+            var res = JSON.parse(__mioclip_native_fs_read_text(String(path)));
+            if (!res.ok) throw new Error(res.error || "fs.readText failed");
+            return res.value;
+        }},
+        writeText: function(path, content) {{
+            var res = JSON.parse(__mioclip_native_fs_write_text(String(path), String(content)));
+            if (!res.ok) throw new Error(res.error || "fs.writeText failed");
+            return true;
+        }},
+        appendText: function(path, content) {{
+            var res = JSON.parse(__mioclip_native_fs_append_text(String(path), String(content)));
+            if (!res.ok) throw new Error(res.error || "fs.appendText failed");
+            return true;
+        }}
+    }},
+    storage: {{
+        get: function(key) {{
+            var res = JSON.parse(__mioclip_native_storage_get(String(key)));
+            if (!res.ok) throw new Error(res.error || "storage.get failed");
+            return res.value;
+        }},
+        set: function(key, value, opts) {{
+            var ttl = (opts && typeof opts === "object" && typeof opts.ttl === "number") ? opts.ttl : -1;
+            var encoded = typeof value === "undefined" ? "null" : JSON.stringify(value);
+            var res = JSON.parse(__mioclip_native_storage_set(String(key), encoded, ttl));
+            if (!res.ok) throw new Error(res.error || "storage.set failed");
+            return true;
+        }},
+        remove: function(key) {{
+            var res = JSON.parse(__mioclip_native_storage_remove(String(key)));
+            if (!res.ok) throw new Error(res.error || "storage.remove failed");
+            return !!res.value;
+        }},
+        clear: function() {{
+            var res = JSON.parse(__mioclip_native_storage_clear());
+            if (!res.ok) throw new Error(res.error || "storage.clear failed");
+            return true;
+        }}
+    }},
     fetch: function(url, opts) {{
-        var res = JSON.parse(__mioclip_native_fetch(String(url), JSON.stringify(opts || {{}})));
+        var rawRes;
+        if (opts && typeof opts === "object" && typeof opts.onChunk === "function") {{
+            var onChunk = opts.onChunk;
+            var copy = Object.assign({{}}, opts);
+            delete copy.onChunk;
+            rawRes = __mioclip_native_fetch_stream(String(url), JSON.stringify(copy), onChunk);
+        }} else {{
+            rawRes = __mioclip_native_fetch(String(url), JSON.stringify(opts || {{}}));
+        }}
+        var res = JSON.parse(rawRes);
         if (res.error) {{
             throw new Error(res.error);
         }}
@@ -1227,6 +1632,8 @@ globalThis.popclip = {{
     pressKey: globalThis.mioclip.pressKey,
     run: globalThis.mioclip.run,
     spawn: globalThis.mioclip.spawn,
+    fs: globalThis.mioclip.fs,
+    storage: globalThis.mioclip.storage,
     fetch: globalThis.mioclip.fetch,
     readClipboard: globalThis.mioclip.readClipboard,
     copy: globalThis.mioclip.copy,
@@ -2256,5 +2663,116 @@ return JSON.stringify({ states, readyState: xhr.readyState, hasGlobal: typeof XM
             .trim_end_matches(['\\', '/'])
             .to_ascii_lowercase();
         assert_eq!(actual_dir, expected_dir);
+    }
+
+    #[test]
+    fn javascript_streaming_fetch_preserves_split_utf8_and_emits_live_show() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                let phrase = "你好世界";
+                let bytes = phrase.as_bytes();
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                );
+                stream.write_all(header.as_bytes()).unwrap();
+                // Split inside the first 3-byte Chinese character.
+                stream.write_all(&bytes[..2]).unwrap();
+                stream.flush().unwrap();
+                std::thread::sleep(Duration::from_millis(15));
+                stream.write_all(&bytes[2..]).unwrap();
+                stream.flush().unwrap();
+            }
+        });
+
+        let options = HashMap::new();
+        let inv = test_inv("test", "test", &options);
+        let updates = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let u_cb = Arc::clone(&updates);
+        let cb: crate::LiveShowCallback = Arc::new(move |text, _, _, _| {
+            u_cb.lock().unwrap().push(text);
+        });
+        let code = ScriptSource::Inline(format!(
+            r#"let acc = "";
+            const res = mioclip.fetch("http://{addr}/stream", {{
+                onChunk: (chunk) => {{
+                    acc += chunk;
+                    mioclip.showText(acc, {{ preview: true }});
+                }}
+            }});
+            return res.text();"#
+        ));
+        let full = crate::with_live_show(cb, || run(&code, None, None, &inv).unwrap()).unwrap();
+        assert_eq!(full, "你好世界");
+        assert!(
+            updates.lock().unwrap().last().map(String::as_str) == Some("你好世界"),
+            "updates: {:?}",
+            *updates.lock().unwrap()
+        );
+
+        let abort_code = ScriptSource::Inline(format!(
+            r#"let calls = 0;
+            mioclip.fetch("http://{addr}/stream", {{
+                onChunk: () => {{ calls += 1; return false; }}
+            }});
+            return String(calls);"#
+        ));
+        let calls = run(&abort_code, None, None, &inv).unwrap().unwrap();
+        assert_eq!(calls, "1");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn javascript_fs_and_storage_round_trip() {
+        let root = std::env::temp_dir().join(format!("mioclip_js_fs_st_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let note = root.join("notes").join("today.md");
+        let note_json = serde_json::to_string(&note.to_string_lossy().into_owned()).unwrap();
+        let storage_dir = root.join("storage");
+        let options = HashMap::new();
+        let inv = test_inv("test", "test", &options);
+
+        let write_code = ScriptSource::Inline(format!(
+            r#"mioclip.fs.writeText({note_json}, "A\n");
+            mioclip.fs.appendText({note_json}, "中文\n");
+            mioclip.storage.set("tok", {{ access: "xyz" }}, {{ ttl: 60 }});
+            return JSON.stringify({{
+                exists: mioclip.fs.exists({note_json}),
+                content: mioclip.fs.readText({note_json}),
+                hasPrimary: typeof mioclip.modifiers.primary === "boolean"
+            }});"#
+        ));
+        let r1 = crate::with_storage_scope(Some(storage_dir.clone()), "ext.demo".into(), || {
+            run(&write_code, None, Some("ext.demo"), &inv).unwrap()
+        })
+        .unwrap();
+        let v1: serde_json::Value = serde_json::from_str(&r1).unwrap();
+        assert_eq!(v1["exists"], true);
+        assert_eq!(v1["content"], "A\n中文\n");
+        assert_eq!(v1["hasPrimary"], true);
+
+        let read_code = ScriptSource::Inline(
+            r#"const tok = mioclip.storage.get("tok");
+            const removed = mioclip.storage.remove("tok");
+            const after = mioclip.storage.get("tok");
+            return JSON.stringify({ tok, removed, after });"#
+                .into(),
+        );
+        let r2 = crate::with_storage_scope(Some(storage_dir), "ext.demo".into(), || {
+            run(&read_code, None, Some("ext.demo"), &inv).unwrap()
+        })
+        .unwrap();
+        let v2: serde_json::Value = serde_json::from_str(&r2).unwrap();
+        assert_eq!(v2["tok"]["access"], "xyz");
+        assert_eq!(v2["removed"], true);
+        assert!(v2["after"].is_null());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -85,6 +85,16 @@ pub struct Modifiers {
     pub win: bool,
 }
 
+fn current_platform() -> crate::model::Platform {
+    if cfg!(target_os = "macos") {
+        crate::model::Platform::MacOS
+    } else if cfg!(target_os = "linux") {
+        crate::model::Platform::Linux
+    } else {
+        crate::model::Platform::Windows
+    }
+}
+
 impl Modifiers {
     /// Read a Cocoa `NSEventModifierFlags` mask, as found in legacy plist
     /// configs and in the `modifier flags` script variable.
@@ -93,21 +103,33 @@ impl Modifiers {
     /// keypad flag — are ignored rather than reported: they describe the
     /// keyboard's state, not a modifier the action asked us to hold.
     pub fn from_cocoa(mask: i64) -> (Self, Vec<String>) {
+        Self::from_cocoa_for(mask, current_platform())
+    }
+
+    /// Translate a Cocoa modifier mask using the target platform's primary-modifier rules.
+    /// On macOS, `COMMAND` maps to `win` (Cmd) and `CONTROL` stays `ctrl`.
+    /// On Windows/Linux, both map to `ctrl` and combining both emits a warning.
+    pub fn from_cocoa_for(mask: i64, platform: crate::model::Platform) -> (Self, Vec<String>) {
         const SHIFT: i64 = 1 << 17;
         const CONTROL: i64 = 1 << 18;
         const OPTION: i64 = 1 << 19;
         const COMMAND: i64 = 1 << 20;
 
         let mut warnings = Vec::new();
-        if mask & COMMAND != 0 && mask & CONTROL != 0 {
-            warnings.push(collapse_warning());
-        }
+        let (ctrl, win) = if platform == crate::model::Platform::MacOS {
+            (mask & CONTROL != 0, mask & COMMAND != 0)
+        } else {
+            if mask & COMMAND != 0 && mask & CONTROL != 0 {
+                warnings.push(collapse_warning());
+            }
+            (mask & (COMMAND | CONTROL) != 0, false)
+        };
         (
             Self {
-                ctrl: mask & (COMMAND | CONTROL) != 0,
+                ctrl,
                 alt: mask & OPTION != 0,
                 shift: mask & SHIFT != 0,
-                win: false,
+                win,
             },
             warnings,
         )
@@ -224,22 +246,37 @@ pub fn parse_step(raw: &str) -> Result<(KeyStep, Vec<String>), KeyComboError> {
     Ok((KeyStep::Press(chord), warnings))
 }
 
-/// Parse the `<modifiers> <key>` string form.
+/// Parse the `<modifiers> <key>` string form for the current compiling OS.
 pub fn parse_chord(raw: &str) -> Result<(Chord, Vec<String>), KeyComboError> {
+    parse_chord_for(raw, current_platform())
+}
+
+/// Parse the `<modifiers> <key>` string form using `platform`'s primary-modifier rules.
+/// `primary`, `mod`, `command`, and `cmd` map to `win` (Cmd) on macOS and `ctrl` on
+/// Windows/Linux.
+pub fn parse_chord_for(
+    raw: &str,
+    platform: crate::model::Platform,
+) -> Result<(Chord, Vec<String>), KeyComboError> {
     let mut tokens: Vec<&str> = raw.split_whitespace().collect();
     let key_token = tokens
         .pop()
         .ok_or(KeyComboError::Empty)?
         .to_ascii_lowercase();
 
+    let is_macos = platform == crate::model::Platform::MacOS;
     let mut modifiers = Modifiers::default();
     let mut numpad = false;
     let (mut saw_command, mut saw_control) = (false, false);
     for token in tokens {
         match token.to_ascii_lowercase().as_str() {
-            "command" | "cmd" => {
-                modifiers.ctrl = true;
-                saw_command = true;
+            "primary" | "mod" | "command" | "cmd" => {
+                if is_macos {
+                    modifiers.win = true;
+                } else {
+                    modifiers.ctrl = true;
+                    saw_command = true;
+                }
             }
             "control" | "ctrl" => {
                 modifiers.ctrl = true;
@@ -254,7 +291,7 @@ pub fn parse_chord(raw: &str) -> Result<(Chord, Vec<String>), KeyComboError> {
     }
 
     let mut warnings = Vec::new();
-    if saw_command && saw_control {
+    if !is_macos && saw_command && saw_control {
         warnings.push(collapse_warning());
     }
 
@@ -621,9 +658,37 @@ mod tests {
     /// config asked for.
     #[test]
     fn command_plus_control_collapses_with_a_warning() {
-        let (c, warnings) = parse_chord("command control +").unwrap();
+        let (c, warnings) =
+            parse_chord_for("command control +", crate::model::Platform::Windows).unwrap();
         assert_eq!(c.modifiers, mods(true, false, false, false));
         assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn primary_modifier_maps_per_platform() {
+        use crate::model::Platform;
+        for alias in ["primary", "mod", "command", "cmd"] {
+            let (win_c, _) = parse_chord_for(&format!("{alias} c"), Platform::Windows).unwrap();
+            assert_eq!(win_c.modifiers, mods(true, false, false, false));
+            let (lin_c, _) = parse_chord_for(&format!("{alias} c"), Platform::Linux).unwrap();
+            assert_eq!(lin_c.modifiers, mods(true, false, false, false));
+            let (mac_c, _) = parse_chord_for(&format!("{alias} c"), Platform::MacOS).unwrap();
+            assert_eq!(mac_c.modifiers, mods(false, false, false, true));
+        }
+
+        let (mac_both, mac_warn) = parse_chord_for("command control c", Platform::MacOS).unwrap();
+        assert_eq!(mac_both.modifiers, mods(true, false, false, true));
+        assert!(mac_warn.is_empty());
+
+        let (cocoa_mac, cocoa_mac_warn) =
+            Modifiers::from_cocoa_for((1 << 18) | (1 << 20), Platform::MacOS);
+        assert_eq!(cocoa_mac, mods(true, false, false, true));
+        assert!(cocoa_mac_warn.is_empty());
+
+        let (cocoa_win, cocoa_win_warn) =
+            Modifiers::from_cocoa_for((1 << 18) | (1 << 20), Platform::Windows);
+        assert_eq!(cocoa_win, mods(true, false, false, false));
+        assert_eq!(cocoa_win_warn.len(), 1);
     }
 
     #[test]

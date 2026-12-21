@@ -518,7 +518,10 @@ pub fn restore_backup_bytes(
         if let Some(secrets_val) = incoming_secrets
             && secrets_val.as_object().is_some_and(|m| !m.is_empty())
         {
-            write_json_atomic(&secrets_path, &secrets_val)?;
+            let protected =
+                mioclip_runtime::settings::Settings::protect_secret_json_value(&secrets_val);
+            write_json_atomic(&secrets_path, &protected)?;
+            mioclip_runtime::settings::restrict_secret_permissions(&secrets_path);
         } else {
             match fs::remove_file(&secrets_path) {
                 Ok(()) => {}

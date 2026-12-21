@@ -881,6 +881,8 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                         ToolbarEvent::Result(res) => {
                             let _ = pending_action_exit_rev.try_with(|r| *r = None);
                             let _ = open_path.try_set(Vec::new());
+                            let already_showing_result =
+                                result_state.with_untracked(|cur| cur.is_some());
                             let (cur_bar_size, cur_ui_scale) = snapshot.with_untracked(|s| {
                                 (
                                     s.bar_size,
@@ -900,7 +902,15 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                             });
                             let _ = result_state.try_set(Some(res));
                             bar_open.set(true);
-                            (wx, wy, tw, th, pl, is_err.then_some(res_rev), true)
+                            (
+                                wx,
+                                wy,
+                                tw,
+                                th,
+                                pl,
+                                is_err.then_some(res_rev),
+                                !already_showing_result || is_err,
+                            )
                         }
                     };
 

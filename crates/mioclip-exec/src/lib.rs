@@ -14,11 +14,13 @@
 //! event loop.
 
 pub mod builtin;
+pub mod fs_ops;
 pub mod http;
 pub mod javascript;
 pub mod module_rt;
 pub mod shell;
 pub mod steps;
+pub mod storage;
 
 mod open;
 #[cfg(windows)]
@@ -157,9 +159,64 @@ pub enum ExecError {
     Io(String),
 }
 
+/// Callback invoked when JS calls `mioclip.showText(...)` so streaming responses
+/// can update the floating result bubble in real time before the script returns.
+pub type LiveShowCallback = std::sync::Arc<dyn Fn(String, bool, bool, bool) + Send + Sync>;
+
 std::thread_local! {
     static ACTIVE_CANCEL: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
         const { std::cell::RefCell::new(None) };
+    static ACTIVE_LIVE_SHOW: std::cell::RefCell<Option<LiveShowCallback>> =
+        const { std::cell::RefCell::new(None) };
+    static ACTIVE_STORAGE: std::cell::RefCell<Option<(std::path::PathBuf, String)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with a live result-bubble update callback active on the current worker thread.
+pub fn with_live_show<R>(cb: LiveShowCallback, f: impl FnOnce() -> R) -> R {
+    struct Guard(Option<LiveShowCallback>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ACTIVE_LIVE_SHOW.with(|slot| {
+                *slot.borrow_mut() = self.0.take();
+            });
+        }
+    }
+    let prev = ACTIVE_LIVE_SHOW.with(|slot| slot.replace(Some(cb)));
+    let _guard = Guard(prev);
+    f()
+}
+
+pub(crate) fn emit_live_show(text: String, pastable: bool, large: bool, preview: bool) {
+    ACTIVE_LIVE_SHOW.with(|slot| {
+        if let Some(cb) = slot.borrow().as_ref() {
+            cb(text, pastable, large, preview);
+        }
+    });
+}
+
+/// Runs `f` with a per-extension local storage target active on the current worker thread.
+pub fn with_storage_scope<R>(
+    storage_dir: Option<std::path::PathBuf>,
+    extension_id: String,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct Guard(Option<(std::path::PathBuf, String)>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ACTIVE_STORAGE.with(|slot| {
+                *slot.borrow_mut() = self.0.take();
+            });
+        }
+    }
+    let next = storage_dir.map(|dir| (dir, extension_id));
+    let prev = ACTIVE_STORAGE.with(|slot| slot.replace(next));
+    let _guard = Guard(prev);
+    f()
+}
+
+pub(crate) fn current_storage_target() -> Option<(std::path::PathBuf, String)> {
+    ACTIVE_STORAGE.with(|slot| slot.borrow().clone())
 }
 
 /// Runs `f` with a cooperative cancellation flag active on the current worker thread.

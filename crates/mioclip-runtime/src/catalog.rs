@@ -1409,13 +1409,13 @@ pub fn option_value(
         .filter(|v| !v.trim().is_empty())
     {
         return match &def.kind {
-            OptionType::Path { .. } => mioclip_core::win::expand_env_vars(val),
+            OptionType::Path { .. } => mioclip_core::detect::expand_env_vars(val),
             _ => val.clone(),
         };
     }
 
     match &def.kind {
-        OptionType::Path { detect, .. } => mioclip_core::win::detect_installed_executable(
+        OptionType::Path { detect, .. } => mioclip_core::detect::detect_installed_executable(
             &detect.env,
             &detect.app_names,
             detect.executable.as_deref(),
@@ -1425,7 +1425,7 @@ pub fn option_value(
             def.default_value
                 .as_deref()
                 .or_else(|| detect.candidates.first().map(String::as_str))
-                .map(mioclip_core::win::expand_env_vars)
+                .map(mioclip_core::detect::expand_env_vars)
         })
         .unwrap_or_default(),
         OptionType::Multiple { values, .. } => def

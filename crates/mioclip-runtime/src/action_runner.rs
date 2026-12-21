@@ -222,7 +222,12 @@ where
         paste_shortcut: job.policy.paste_shortcut,
         paste_settle_ms: job.policy.paste_settle_ms,
     };
-    match mioclip_exec::run(action, &invocation) {
+    let run_result = mioclip_exec::with_storage_scope(
+        crate::settings::storage_dir(),
+        offer.extension_id.clone(),
+        || mioclip_exec::run(action, &invocation),
+    );
+    match run_result {
         Ok(mioclip_exec::Effect::None) => {
             tracing::info!(action = %action.title, "action completed successfully");
         }
@@ -318,15 +323,22 @@ pub fn run_module_action_with_callbacks<E>(
         paste_shortcut: policy.paste_shortcut,
         paste_settle_ms: policy.paste_settle_ms,
     };
-    match mioclip_exec::module_rt::execute_module_action(
-        &target.source,
-        target.base.as_deref(),
-        &target.action_path,
-        target.after,
-        target.offer.action.restore_pasteboard,
-        Some(&target.offer.secret_options),
-        &inv,
-    ) {
+    let run_result = mioclip_exec::with_storage_scope(
+        crate::settings::storage_dir(),
+        target.extension_id.clone(),
+        || {
+            mioclip_exec::module_rt::execute_module_action(
+                &target.source,
+                target.base.as_deref(),
+                &target.action_path,
+                target.after,
+                target.offer.action.restore_pasteboard,
+                Some(&target.offer.secret_options),
+                &inv,
+            )
+        },
+    );
+    match run_result {
         Ok(mioclip_exec::Effect::ShowResult {
             text,
             pastable,
