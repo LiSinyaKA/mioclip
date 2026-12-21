@@ -1,0 +1,54 @@
+name: "🧩 软件取词与兼容问题 / App Compatibility & Rules"
+description: "反馈特定软件/网页无法弹出、取词失败、误触发或粘贴异常 / Report selection, popup, or paste compatibility issues for a specific app"
+title: "[Compat]: "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        用于收集特定软件或网站的适配问题，确认后将合入官方规则订阅。
+        Use this template to report app/site-specific compatibility issues so we can update the official rule pack.
+
+  - type: input
+    id: app_name
+    attributes:
+      label: "软件名称与进程名 / App Name & Process"
+      description: "进程名可在任务管理器「详细信息」中查看 / Check the process name in Task Manager → Details"
+      placeholder: "例如 / e.g. WeChat (WeChat.exe) / Typora (Typora.exe)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: issue_kind
+    attributes:
+      label: "问题类型 / Issue Type"
+      options:
+        - "划词无法弹出 / Toolbar does not appear"
+        - "弹出但取不到词 / Appears but fails to capture text"
+        - "误触发建议加入排除规则 / Unwanted trigger (suggest exclusion)"
+        - "快捷键复制粘贴异常 / Copy or paste shortcut fails"
+        - "浏览器 URL 识别异常 / Browser URL detection issue"
+        - "其他 / Other"
+    validations:
+      required: true
+
+  - type: input
+    id: mioclip_version
+    attributes:
+      label: "MioClip 版本 / MioClip Version"
+      placeholder: "例如 / e.g. v0.2.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: "复现场景、软件版本或页面 URL / Scenario, App Version or URL"
+      description: "如果是网页问题请附上网址或域名；如有可用的自定义规则也欢迎贴出 / Include the URL if web-related, plus any working rule you found"
+    validations:
+      required: true
+
+  - type: textarea
+    id: media
+    attributes:
+      label: "截图或录屏（可选） / Screenshots or Screen Recording (Optional)"

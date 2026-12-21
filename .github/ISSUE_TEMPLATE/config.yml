@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "🧩 浏览官网扩展市场 / Browse Extensions Directory"
+    url: https://mioclip.github.io/zh/extensions/
+    about: "查看 150+ 款现成扩展，支持一键安装 / Explore 150+ ready-to-use extensions with one-click install"
+  - name: "📖 使用指南与常见问题 / User Guide & Troubleshooting"
+    url: https://mioclip.github.io/zh/guide/troubleshooting/
+    about: "先排查常见设置与触发问题 / Check common setup and triggering questions first"
+  - name: "🛠️ 扩展开发文档 & AI Skill / Extension Docs & AI Skill"
+    url: https://mioclip.github.io/zh/dev/ai-skill/
+    about: "自行制作扩展或移植 PopClip 扩展 / Build your own extension or migrate a PopClip extension"

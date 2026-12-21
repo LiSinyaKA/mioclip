@@ -1,0 +1,45 @@
+name: "🔌 请求制作扩展 / Request a New Extension"
+description: "希望新增某款实用扩展（翻译、笔记、搜索、开发工具等） / Request a new extension to be created"
+title: "[Ext Request]: "
+labels: ["extension", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前可先在 [官网扩展市场](https://mioclip.github.io/zh/extensions/) 搜索是否已有类似扩展。
+        Please check the [Extensions Directory](https://mioclip.github.io/extensions/) first to see if a similar extension already exists.
+
+  - type: input
+    id: ext_name
+    attributes:
+      label: "扩展名称或目标服务/软件 / Extension Name or Target Service"
+      placeholder: "例如 / e.g. Flomo 浮墨笔记 / AnkiConnect 制卡 / ExplainShell"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: "所属分类 / Category"
+      options:
+        - "翻译与语言 / Translation & Language"
+        - "搜索、学术与社区 / Search, Academic & Community"
+        - "文本处理与清洗 / Text Tools & Formatting"
+        - "开发与工程工具 / Developer & Engineering"
+        - "云笔记、影音与生活 / Notes, Media & Utilities"
+    validations:
+      required: true
+
+  - type: textarea
+    id: workflow
+    attributes:
+      label: "期望的划词交互与效果 / Expected Workflow"
+      description: "例如：气泡预览结果、直接替换选中文本、打开网页搜索、调用本地程序或 HTTP API 等 / e.g. preview bubble, paste replace, open URL, call local app or API"
+    validations:
+      required: true
+
+  - type: textarea
+    id: reference
+    attributes:
+      label: "参考链接（可选） / Reference Links (Optional)"
+      description: "例如 PopClip 同类扩展、服务 API 文档、URL Scheme 等 / e.g. PopClip equivalent, API docs, or URL scheme"

@@ -1,0 +1,76 @@
+name: "🐛 Bug 反馈 / Bug Report"
+description: "报告程序崩溃、界面异常、功能失效等问题 / Report crashes, UI glitches, or broken behavior"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量补充版本与环境信息，以便快速复现和定位。
+        Thank you for reporting! Please provide version and environment details to help us reproduce quickly.
+
+  - type: input
+    id: mioclip_version
+    attributes:
+      label: "MioClip 版本 / MioClip Version"
+      placeholder: "例如 / e.g. v0.2.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_type
+    attributes:
+      label: "安装方式 / Installation Type"
+      options:
+        - "安装版 / Installer (.exe)"
+        - "便携版 / Portable (.zip)"
+        - "从源码构建 / Built from source"
+    validations:
+      required: true
+
+  - type: input
+    id: os_dpi
+    attributes:
+      label: "系统与屏幕缩放 / Windows Version & Display Scaling"
+      placeholder: "例如 / e.g. Windows 11 24H2, 4K 200%, 双屏 / dual monitor"
+    validations:
+      required: true
+
+  - type: input
+    id: target_app
+    attributes:
+      label: "触发所在软件（可选） / Target App (Optional)"
+      placeholder: "例如 / e.g. Chrome, VS Code, Notepad"
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "问题描述与复现步骤 / Description & Steps to Reproduce"
+      description: "请清晰描述问题现象及复现操作步骤 / Describe what happened and how to reproduce it"
+      placeholder: |
+        1. 打开 ... / Open ...
+        2. 选中 ... / Select ...
+        3. 点击 ... / Click ...
+        4. 出现 ... / Actual result ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: "预期行为 / Expected Behavior"
+      placeholder: "你期望正常情况下应该发生什么 / What you expected to happen"
+
+  - type: textarea
+    id: logs_media
+    attributes:
+      label: "截图、录屏或日志（可选） / Screenshots, Video or Logs (Optional)"
+      description: "可直接拖入截图；调试日志路径：`%LOCALAPPDATA%\\com.unifan.mioclip\\local\\mioclip.log`（需设置 `MIOCLIP_DEBUG=1` 启动）。"
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "提交前确认 / Pre-submission Checklist"
+      options:
+        - label: "我已尝试升级到最新版本 / I am on the latest version"
+        - label: "我已搜索现有 Issue 确认无重复 / I have searched existing issues for duplicates"
