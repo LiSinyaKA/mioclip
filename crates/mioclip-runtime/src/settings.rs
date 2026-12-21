@@ -114,7 +114,7 @@ impl TooltipSpeed {
 
 /// Floating action bar display size preset.
 /// Serialized as an integer in machine-local `local/locals.json`:
-/// `0` = Compact (36px), `1` = Standard (40px, default), `2` = Large (44px), `3` = Extra Large (50px).
+/// `0` = Compact (36px), `1` = Standard (40px, default), `2` = Large (44px), `3` = Extra Large (48px).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum BarSize {
@@ -145,7 +145,58 @@ impl BarSize {
             Self::Compact => 36.0,
             Self::Normal => 40.0,
             Self::Large => 44.0,
-            Self::ExtraLarge => 50.0,
+            Self::ExtraLarge => 48.0,
+        }
+    }
+}
+
+/// Overall UI display scale multiplier (like Windows display scaling).
+/// Serialized as an integer in machine-local `local/locals.json`:
+/// `0` = 100% (default), `1` = 110%, `2` = 120%, `3` = 130%, `4` = 140%, `5` = 150%.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum UiScale {
+    #[default]
+    Scale100 = 0,
+    Scale110 = 1,
+    Scale120 = 2,
+    Scale130 = 3,
+    Scale140 = 4,
+    Scale150 = 5,
+}
+
+impl UiScale {
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Scale100),
+            1 => Some(Self::Scale110),
+            2 => Some(Self::Scale120),
+            3 => Some(Self::Scale130),
+            4 => Some(Self::Scale140),
+            5 => Some(Self::Scale150),
+            _ => None,
+        }
+    }
+
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn factor(self) -> f32 {
+        match self {
+            Self::Scale100 => 1.0,
+            Self::Scale110 => 1.1,
+            Self::Scale120 => 1.2,
+            Self::Scale130 => 1.3,
+            Self::Scale140 => 1.4,
+            Self::Scale150 => 1.5,
+        }
+    }
+
+    pub const fn factor_for_u8(raw: u8) -> f32 {
+        match Self::from_u8(raw) {
+            Some(s) => s.factor(),
+            None => 1.0,
         }
     }
 }
@@ -254,8 +305,10 @@ pub struct Settings {
     pub click_feedback: ClickFeedback,
     /// Toolbar button tooltip delay speed: 0 = Off, 1 = Fast (300ms), 2 = Normal (600ms), 3 = Slow (1200ms, default).
     pub tooltip_speed: TooltipSpeed,
-    /// Toolbar display size preset: 0 = Compact (36px), 1 = Standard (40px, default), 2 = Large (44px).
+    /// Toolbar display size preset: 0 = Compact (36px), 1 = Standard (40px, default), 2 = Large (44px), 3 = Extra Large (48px).
     pub bar_size: BarSize,
+    /// Overall UI display scale multiplier: 0 = 100% (default), 1 = 110%, 2 = 120%, 3 = 130%, 4 = 140%, 5 = 150% (stored in `local/locals.json`).
+    pub ui_scale: UiScale,
     /// Selected cloud sync provider tab: 0 = WebDAV (default), 1 = S3 (stored in `local/locals.json`).
     pub cloud_provider: CloudProvider,
     /// Every key we did not recognise, preserved as-is.
@@ -302,6 +355,7 @@ impl Default for Settings {
             click_feedback: ClickFeedback::default(),
             tooltip_speed: TooltipSpeed::default(),
             bar_size: BarSize::default(),
+            ui_scale: UiScale::default(),
             cloud_provider: CloudProvider::default(),
             extra: Map::new(),
         }
@@ -334,6 +388,7 @@ const KNOWN: &[&str] = &[
     "click feedback",
     "tooltip speed",
     "bar size",
+    "ui scale",
     "cloud provider",
 ];
 
@@ -708,13 +763,32 @@ impl Settings {
             {
                 Some(size) => settings.bar_size = size,
                 None => warnings.push(format!(
-                    "\"bar size\" should be 0 (Compact), 1 (Normal) or 2 (Large), found {n}; using {}",
+                    "\"bar size\" should be 0 (Compact), 1 (Normal), 2 (Large) or 3 (ExtraLarge), found {n}; using {}",
                     settings.bar_size.as_u8()
                 )),
             },
             Some(other) => warnings.push(format!(
                 "\"bar size\" should be an integer, found {other}; using {}",
                 settings.bar_size.as_u8()
+            )),
+        }
+
+        match map.get("ui scale") {
+            None => {}
+            Some(Value::Number(n)) => match n
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .and_then(UiScale::from_u8)
+            {
+                Some(scale) => settings.ui_scale = scale,
+                None => warnings.push(format!(
+                    "\"ui scale\" should be 0 (100%) to 5 (150%), found {n}; using {}",
+                    settings.ui_scale.as_u8()
+                )),
+            },
+            Some(other) => warnings.push(format!(
+                "\"ui scale\" should be an integer, found {other}; using {}",
+                settings.ui_scale.as_u8()
             )),
         }
 
@@ -826,6 +900,7 @@ impl Settings {
             "click feedback": self.click_feedback.as_u8(),
             "tooltip speed": self.tooltip_speed.as_u8(),
             "bar size": self.bar_size.as_u8(),
+            "ui scale": self.ui_scale.as_u8(),
             "cloud provider": self.cloud_provider.as_u8(),
         }) {
             Value::Object(map) => map,
@@ -840,7 +915,7 @@ impl Settings {
     }
 
     /// Only these keys may cross devices. Visual display preferences
-    /// (`theme`, `accent`, `window material`, `bar size`, `bar offset`, `bar offset x`)
+    /// (`theme`, `accent`, `window material`, `ui scale`, `bar size`, `bar offset`, `bar offset x`)
     /// and machine-local keys (`hotkey`, `shortcut enabled`, `start with windows`,
     /// `silent start`, `update priority`, `local extension options`) stay in `local/locals.json`.
     /// `secret extension options` are persisted separately in `local/secrets.json`.
@@ -1272,6 +1347,7 @@ mod tests {
             "theme",
             "accent",
             "window material",
+            "ui scale",
             "bar size",
             "bar offset",
             "bar offset x",
@@ -1381,6 +1457,7 @@ mod tests {
             click_feedback: ClickFeedback::Off,
             tooltip_speed: TooltipSpeed::Fast,
             bar_size: BarSize::Large,
+            ui_scale: UiScale::Scale120,
             cloud_provider: CloudProvider::S3,
             extra: Map::new(),
         };
@@ -1581,6 +1658,60 @@ mod tests {
     }
 
     #[test]
+    fn ui_scale_serializes_as_integer_enum_in_locals() {
+        let def = Settings::default();
+        assert_eq!(def.ui_scale, UiScale::Scale100);
+        assert_eq!(def.ui_scale.as_u8(), 0);
+        assert_eq!(def.ui_scale.factor(), 1.0);
+        assert_eq!(def.to_value()["ui scale"], json!(0));
+        assert!(def.sync_value().get("ui scale").is_none());
+        assert_eq!(def.local_value()["ui scale"], json!(0));
+
+        for (raw, expected, factor) in [
+            (0, UiScale::Scale100, 1.0),
+            (1, UiScale::Scale110, 1.1),
+            (2, UiScale::Scale120, 1.2),
+            (3, UiScale::Scale130, 1.3),
+            (4, UiScale::Scale140, 1.4),
+            (5, UiScale::Scale150, 1.5),
+        ] {
+            assert_eq!(expected.factor(), factor);
+            assert_eq!(UiScale::factor_for_u8(raw), factor);
+            let (s, w) = Settings::from_value(&json!({ "ui scale": raw }));
+            assert_eq!(s.ui_scale, expected);
+            assert!(w.is_empty());
+            assert!(s.sync_value().get("ui scale").is_none());
+            assert_eq!(s.local_value()["ui scale"], json!(raw));
+        }
+
+        let dir = std::env::temp_dir().join("mioclip-settings-ui-scale-local");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let saved = Settings {
+            ui_scale: UiScale::Scale150,
+            ..Settings::default()
+        };
+        saved.save(&path).unwrap();
+        let local_raw: Value =
+            serde_json::from_slice(&std::fs::read(Settings::locals_path(&path)).unwrap()).unwrap();
+        assert_eq!(local_raw["ui scale"], json!(5));
+        let (reloaded, w) = Settings::load(&path);
+        assert_eq!(reloaded.ui_scale, UiScale::Scale150);
+        assert!(w.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (bad_num, w1) = Settings::from_value(&json!({ "ui scale": 9 }));
+        assert_eq!(bad_num.ui_scale, UiScale::Scale100);
+        assert_eq!(w1.len(), 1);
+        assert_eq!(UiScale::factor_for_u8(9), 1.0);
+
+        let (bad_str, w2) = Settings::from_value(&json!({ "ui scale": "150%" }));
+        assert_eq!(bad_str.ui_scale, UiScale::Scale100);
+        assert_eq!(w2.len(), 1);
+    }
+
+    #[test]
     fn bar_size_serializes_as_integer_enum_in_locals() {
         let def = Settings::default();
         assert_eq!(def.bar_size, BarSize::Normal);
@@ -1594,7 +1725,7 @@ mod tests {
             (0, BarSize::Compact, 36.0),
             (1, BarSize::Normal, 40.0),
             (2, BarSize::Large, 44.0),
-            (3, BarSize::ExtraLarge, 50.0),
+            (3, BarSize::ExtraLarge, 48.0),
         ] {
             assert_eq!(expected.height_px(), h);
             let (s, w) = Settings::from_value(&json!({ "bar size": raw }));

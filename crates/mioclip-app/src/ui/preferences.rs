@@ -113,6 +113,7 @@ where
     let gs_lang = params.get_snapshot.clone();
     let gs_app = params.get_snapshot.clone();
     let gs_mat = params.get_snapshot.clone();
+    let gs_scale = params.get_snapshot.clone();
     let gs_acc = params.get_snapshot.clone();
     let gs_auto = params.get_snapshot.clone();
     let gs_hold = params.get_snapshot.clone();
@@ -129,6 +130,7 @@ where
     let ch_lang = params.on_change.clone();
     let ch_app = params.on_change.clone();
     let ch_mat = params.on_change.clone();
+    let ch_scale = params.on_change.clone();
     let ch_acc = params.on_change.clone();
     let ch_auto = params.on_change.clone();
     let ch_hold = params.on_change.clone();
@@ -215,6 +217,41 @@ where
                         )
                     })
                 }))
+                .child(pref_divider())
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .py_3()
+                        .child(
+                            text(|| t_owned("界面缩放"))
+                                .text_size(px(13.0))
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(dynamic(move || {
+                            let _ = crate::i18n::language();
+                            let gs_sc = gs_scale.clone();
+                            let ch_sc = ch_scale.clone();
+                            untracked(move || {
+                                apple_select(
+                                    vec![
+                                        SelectItem::new("0", "100%"),
+                                        SelectItem::new("1", "110%"),
+                                        SelectItem::new("2", "120%"),
+                                        SelectItem::new("3", "130%"),
+                                        SelectItem::new("4", "140%"),
+                                        SelectItem::new("5", "150%"),
+                                    ],
+                                    move || SharedString::from(gs_sc().ui_scale.to_string()),
+                                    move || t_owned("界面缩放"),
+                                    false,
+                                    Some(140.0),
+                                    move |next| ch_sc("uiScale", next, true),
+                                )
+                            })
+                        })),
+                )
                 .child({
                     let mut swatches = view().flex_row().items_center().gap(px(10.0));
                     for preset in ACCENT_PRESETS {

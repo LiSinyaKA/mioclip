@@ -532,6 +532,7 @@ impl Model {
             "clickFeedback": self.prefs.click_feedback.as_u8(),
             "tooltipSpeed": self.prefs.tooltip_speed.as_u8(),
             "barSize": self.prefs.bar_size.as_u8(),
+            "uiScale": self.prefs.ui_scale.as_u8(),
             "cloudProvider": self.prefs.cloud_provider.as_u8(),
             "offset": self.prefs.bar_offset,
             "offsetX": self.prefs.bar_offset_x,
@@ -697,6 +698,14 @@ impl Model {
                     .and_then(mioclip_runtime::settings::BarSize::from_u8)
                     .ok_or("Invalid preference")?;
                 next.bar_size = size;
+            }
+            "uiScale" => {
+                let scale = value
+                    .parse::<u8>()
+                    .ok()
+                    .and_then(mioclip_runtime::settings::UiScale::from_u8)
+                    .ok_or("Invalid preference")?;
+                next.ui_scale = scale;
             }
             "cloudProvider" => {
                 let mode = mioclip_runtime::settings::CloudProvider::parse_str(value)
@@ -1706,7 +1715,7 @@ fn deliver(event: Message) {
         .anchor_with(m.prefs.bar_offset, scale)
         .unwrap_or_else(|| mioclip_core::Anchor::at(s.mouse_end, Place::Below));
     let work_area = monitor_work_area((anchor.x, anchor.avoid_bottom), scale);
-    let bar_h = f64::from(m.prefs.bar_size.height_px());
+    let bar_h = f64::from(m.prefs.bar_size.height_px() * m.prefs.ui_scale.factor());
     let above_y = anchor.avoid_top as f64 / scale - bar_h;
     let below_y = anchor.avoid_bottom as f64 / scale;
     let fits_above = match work_area {

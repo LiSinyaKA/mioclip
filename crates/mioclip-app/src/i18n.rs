@@ -200,6 +200,7 @@ fn translate_en(key: &str) -> Option<&'static str> {
         "浏览" => "Browse",
         "点击反馈" => "Click feedback",
         "工具条大小" => "Toolbar size",
+        "界面缩放" => "Interface scale",
         "紧凑" => "Compact",
         "标准" => "Standard",
         "舒适" => "Large",

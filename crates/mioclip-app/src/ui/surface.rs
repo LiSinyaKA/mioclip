@@ -50,6 +50,21 @@ pub fn set_material(m: WindowMaterial) {
     global::<AppMaterial>().set(AppMaterial(m));
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct AppUiScale(u8);
+
+pub fn ui_scale_raw() -> u8 {
+    global::<AppUiScale>().get().0
+}
+
+pub fn ui_scale() -> f32 {
+    mioclip_runtime::settings::UiScale::factor_for_u8(ui_scale_raw())
+}
+
+pub fn set_ui_scale(raw: u8) {
+    global::<AppUiScale>().set(AppUiScale(raw));
+}
+
 pub fn is_win_acrylic() -> bool {
     material() == WindowMaterial::Hud
 }

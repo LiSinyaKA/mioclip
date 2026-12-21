@@ -36,11 +36,16 @@ pub struct BarMetrics {
     pub pill_radius: f32,
     pub btn_radius: f32,
     pub sep_h: f32,
+    pub scale: f32,
 }
 
 impl BarMetrics {
     pub const fn for_size(raw: u8) -> Self {
-        match raw {
+        Self::for_size_scaled(raw, 1.0)
+    }
+
+    pub const fn for_size_scaled(raw: u8, scale: f32) -> Self {
+        let base = match raw {
             0 => Self {
                 bar_h: 36.0,
                 btn_h: 30.0,
@@ -51,6 +56,7 @@ impl BarMetrics {
                 pill_radius: 9.5,
                 btn_radius: 7.0,
                 sep_h: 15.0,
+                scale: 1.0,
             },
             2 => Self {
                 bar_h: 44.0,
@@ -62,17 +68,19 @@ impl BarMetrics {
                 pill_radius: 11.5,
                 btn_radius: 8.5,
                 sep_h: 19.0,
+                scale: 1.0,
             },
             3 => Self {
-                bar_h: 50.0,
-                btn_h: 44.0,
-                icon_btn_w: 35.0,
+                bar_h: 48.0,
+                btn_h: 42.0,
+                icon_btn_w: 34.0,
                 min_text_btn_w: 32.0,
-                icon_size: 23.0,
-                font_size: 15.0,
-                pill_radius: 13.0,
-                btn_radius: 9.5,
-                sep_h: 22.0,
+                icon_size: 22.0,
+                font_size: 14.5,
+                pill_radius: 12.5,
+                btn_radius: 9.0,
+                sep_h: 21.0,
+                scale: 1.0,
             },
             _ => Self {
                 bar_h: 40.0,
@@ -84,7 +92,20 @@ impl BarMetrics {
                 pill_radius: 10.5,
                 btn_radius: 8.0,
                 sep_h: 17.0,
+                scale: 1.0,
             },
+        };
+        Self {
+            bar_h: base.bar_h * scale,
+            btn_h: base.btn_h * scale,
+            icon_btn_w: base.icon_btn_w * scale,
+            min_text_btn_w: base.min_text_btn_w * scale,
+            icon_size: base.icon_size * scale,
+            font_size: base.font_size * scale,
+            pill_radius: base.pill_radius * scale,
+            btn_radius: base.btn_radius * scale,
+            sep_h: base.sep_h * scale,
+            scale,
         }
     }
 }
@@ -230,9 +251,17 @@ pub fn action_width_for(action: &ActionOffer, m: BarMetrics) -> f32 {
         let cap = action_caption(action);
         let text_w: f32 = cap
             .chars()
-            .map(|c| if (c as u32) > 127 { 13.5 } else { 7.8 })
+            .map(|c| {
+                if (c as u32) > 127 {
+                    13.5 * m.scale
+                } else {
+                    7.8 * m.scale
+                }
+            })
             .sum();
-        (10.0 + text_w).round().clamp(m.min_text_btn_w, 132.0)
+        (10.0 * m.scale + text_w)
+            .round()
+            .clamp(m.min_text_btn_w, 132.0 * m.scale)
     }
 }
 
@@ -294,9 +323,17 @@ pub fn menu_entry_width_for(entry: &MenuEntry, m: BarMetrics) -> f32 {
         let cap = menu_entry_caption(entry);
         let text_w: f32 = cap
             .chars()
-            .map(|c| if (c as u32) > 127 { 13.5 } else { 7.8 })
+            .map(|c| {
+                if (c as u32) > 127 {
+                    13.5 * m.scale
+                } else {
+                    7.8 * m.scale
+                }
+            })
             .sum();
-        (10.0 + text_w).round().clamp(m.min_text_btn_w, 132.0)
+        (10.0 * m.scale + text_w)
+            .round()
+            .clamp(m.min_text_btn_w, 132.0 * m.scale)
     }
 }
 
@@ -382,7 +419,16 @@ pub fn compute_overlay_layout_for(
     open_path: &[usize],
     bar_size: u8,
 ) -> OverlayLayout {
-    let m = BarMetrics::for_size(bar_size);
+    compute_overlay_layout_scaled(state, open_path, bar_size, 1.0)
+}
+
+pub fn compute_overlay_layout_scaled(
+    state: &ActionBarState,
+    open_path: &[usize],
+    bar_size: u8,
+    ui_scale: f32,
+) -> OverlayLayout {
+    let m = BarMetrics::for_size_scaled(bar_size, ui_scale);
     let pill_w = bar_width_for(&state.labels, m);
     let pill_left = (state.x - f64::from(pill_w) / 2.0).round() as f32;
     let pill_top = state.y.round() as f32;
@@ -2152,6 +2198,7 @@ pub fn selection_bar_overlay(
     click_feedback: impl Fn() -> u8 + 'static,
     tooltip_speed: impl Fn() -> u8 + 'static,
     bar_size: impl Fn() -> u8 + 'static,
+    ui_scale: impl Fn() -> f32 + 'static,
     on_action: impl Fn(u32) + 'static,
     on_cancel: impl Fn() + 'static,
     on_copy_result: impl Fn(String) + 'static,
@@ -2161,6 +2208,7 @@ pub fn selection_bar_overlay(
     let click_feedback: Rc<dyn Fn() -> u8> = Rc::new(click_feedback);
     let tooltip_speed: Rc<dyn Fn() -> u8> = Rc::new(tooltip_speed);
     let bar_size: Rc<dyn Fn() -> u8> = Rc::new(bar_size);
+    let ui_scale: Rc<dyn Fn() -> f32> = Rc::new(ui_scale);
     let on_action: Rc<dyn Fn(u32)> = Rc::new(on_action);
     let on_cancel: Rc<dyn Fn()> = Rc::new(on_cancel);
     let on_copy_result: Rc<dyn Fn(String)> = Rc::new(on_copy_result);
@@ -2433,17 +2481,62 @@ pub fn selection_bar_overlay(
                 let cf = click_feedback.clone();
                 let ts = tooltip_speed.clone();
                 let bs = bar_size.clone();
+                let sc_fn = ui_scale.clone();
                 let cb = on_action.clone();
                 let on_cn = on_cancel.clone();
                 let on_cp = on_copy_result.clone();
                 let on_ps = on_paste_result.clone();
                 let on_cl = on_close_result.clone();
                 dynamic(move || {
+                    let cur_scale = sc_fn();
                     if let Some(res) = result.get() {
                         let cp = on_cp.clone();
                         let ps = on_ps.clone();
                         let cl = on_cl.clone();
                         let align_bottom = res.place == BarPlace::Above;
+                        let (cw, ch) = result_bubble_size(&res);
+                        let bubble = result_bubble(
+                            res,
+                            move |txt| cp(txt),
+                            move |txt| ps(txt),
+                            move || cl(),
+                            Some(&bar_motion),
+                        );
+                        let scaled_bubble = if (cur_scale - 1.0).abs() < 0.001 {
+                            bubble.into_element()
+                        } else {
+                            let bubble_zoom_ref = element_ref();
+                            let bz_eff = bubble_zoom_ref;
+                            let bz_scroll = bubble_zoom_ref;
+                            let bz_owner = Owner::current();
+                            bz_eff.zoom_to(cur_scale, Some(point(px(0.0), px(0.0))), false);
+                            bz_eff.scroll_to(point(px(0.0), px(0.0)), false);
+                            bz_owner.run(|| {
+                                spawn(async move {
+                                    timer(Duration::from_millis(30)).await;
+                                    bz_eff.zoom_to(cur_scale, Some(point(px(0.0), px(0.0))), false);
+                                    bz_eff.scroll_to(point(px(0.0), px(0.0)), false);
+                                });
+                            });
+                            scroll()
+                                .element_ref(&bubble_zoom_ref)
+                                .w(px((cw * cur_scale).round()))
+                                .h(px((ch * cur_scale).round()))
+                                .scrollbar(nsh_core::ScrollbarSetting::Hidden)
+                                .zoom_range(1.0, 2.0)
+                                .zoom(cur_scale)
+                                .content_offset(point(px(0.0), px(0.0)))
+                                .zoomable(false)
+                                .bounces_zoom(false)
+                                .center_content(false)
+                                .on_scroll(move |ev: &nsh_core::element::ScrollEvent| {
+                                    if ev.offset.x.0.abs() > 0.5 || ev.offset.y.0.abs() > 0.5 {
+                                        bz_scroll.scroll_to(point(px(0.0), px(0.0)), false);
+                                    }
+                                })
+                                .child(bubble)
+                                .into_element()
+                        };
                         let wrapper = view()
                             .flex_1()
                             .items_center()
@@ -2451,13 +2544,7 @@ pub fn selection_bar_overlay(
                             .pr(px(BAR_PAD_X))
                             .pt(px(BAR_PAD_TOP))
                             .pb(px(BAR_PAD_BOTTOM))
-                            .child(result_bubble(
-                                res,
-                                move |txt| cp(txt),
-                                move |txt| ps(txt),
-                                move || cl(),
-                                Some(&bar_motion),
-                            ));
+                            .child(scaled_bubble);
                         return (if align_bottom {
                             wrapper.justify_end()
                         } else {
@@ -2467,7 +2554,7 @@ pub fn selection_bar_overlay(
                     }
                     let current = actions.get();
                     let cur_bar_size = bs();
-                    let metrics = BarMetrics::for_size(cur_bar_size);
+                    let metrics = BarMetrics::for_size_scaled(cur_bar_size, cur_scale);
                     let tip_delay_ms = mioclip_runtime::settings::TooltipSpeed::from_u8(ts())
                         .unwrap_or_default()
                         .delay_ms();
@@ -2590,7 +2677,12 @@ pub fn selection_bar_overlay(
                             .absolute()
                             .style_with(move |s| {
                                 let p = open_path.get();
-                                let lo = compute_overlay_layout_for(&pos_x_state, &p, cur_bar_size);
+                                let lo = compute_overlay_layout_scaled(
+                                    &pos_x_state,
+                                    &p,
+                                    cur_bar_size,
+                                    cur_scale,
+                                );
                                 let _ = &pos_y_state;
                                 s.left(px(lo.pill_x)).top(px(lo.pill_y))
                             })
@@ -2611,10 +2703,11 @@ pub fn selection_bar_overlay(
                                 .zip(cur_path.iter())
                                 .take_while(|(a, b)| a == b)
                                 .count();
-                            let layout = compute_overlay_layout_for(
+                            let layout = compute_overlay_layout_scaled(
                                 &current_for_drop,
                                 &cur_path,
                                 cur_bar_size,
+                                cur_scale,
                             );
                             let mut layer = view()
                                 .absolute()
@@ -2892,13 +2985,26 @@ mod tests {
 
         // BarMetrics presets keep icon-to-icon spacing fixed at 12.0 and min_text_btn_w at 32.0.
         assert_eq!(BAR_HEIGHT, 40.0);
-        for (raw, expected_h) in [(0u8, 36.0), (1u8, 40.0), (2u8, 44.0), (3u8, 50.0)] {
+        for (raw, expected_h) in [(0u8, 36.0), (1u8, 40.0), (2u8, 44.0), (3u8, 48.0)] {
             let m = BarMetrics::for_size(raw);
             assert_eq!(m.bar_h, expected_h);
             assert_eq!(m.min_text_btn_w, 32.0);
             assert_eq!(m.icon_btn_w - m.icon_size, 12.0);
             let lo = compute_overlay_layout_for(&state, &[1], raw);
             assert_eq!(lo.panels[0].h, expected_h);
+        }
+
+        // UiScale multiplies all bar dimensions cleanly.
+        for (factor, expected_h) in [
+            (1.1, 44.0),
+            (1.2, 48.0),
+            (1.3, 52.0),
+            (1.4, 56.0),
+            (1.5, 60.0),
+        ] {
+            assert!((BarMetrics::for_size_scaled(1, factor).bar_h - expected_h).abs() < 0.01);
+            let lo = compute_overlay_layout_scaled(&state, &[1], 1, factor);
+            assert!((lo.panels[0].h - expected_h).abs() < 0.01);
         }
     }
 }

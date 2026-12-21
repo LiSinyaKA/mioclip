@@ -751,23 +751,24 @@ pub fn button_tooltip_with_delay(
     label: impl IntoReactive<SharedString>,
     delay_ms: f64,
 ) -> TooltipElement {
+    let sc = crate::ui::surface::ui_scale();
     tooltip()
         .placement(Placement::Bottom)
         .delay(delay_ms)
-        .offset(px(6.0))
-        .max_w(px(320.0))
-        .min_h(px(26.0))
+        .offset(px(6.0 * sc))
+        .max_w(px(320.0 * sc))
+        .min_h(px(26.0 * sc))
         .justify_center()
-        .rounded(px(7.0))
-        .px(px(9.0))
-        .py_1()
+        .rounded(px(7.0 * sc))
+        .px(px(9.0 * sc))
+        .py(px(4.0 * sc))
         .bg(rgb(0x1A1A1C))
         .border_1()
         .border_color(rgb(0xFFFFFF).opacity(0.16))
         .shadow_md()
         .child(
             text(label)
-                .text_size(px(12.0))
+                .text_size(px(12.0 * sc))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(0xF0F0F2)),
         )
@@ -1151,9 +1152,10 @@ pub fn apple_select(
             }
         })
         .popup_style(|s| {
-            s.rounded(px(11.0))
-                .p_1()
-                .min_w(px(130.0))
+            let sc = crate::ui::surface::ui_scale();
+            s.rounded(px(11.0 * sc))
+                .p(px(4.0 * sc))
+                .min_w(px(130.0 * sc))
                 .border_1()
                 .bg(AdaptiveColor::new(
                     rgb(0xFFFFFF).opacity(0.95),
@@ -1170,16 +1172,21 @@ pub fn apple_select(
         .render_item(move |item: &SelectEntry| {
             let item_val = item.value.clone();
             let val_check = val_item.clone();
+            let sc = crate::ui::surface::ui_scale();
             view()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap_3()
+                .gap(px(12.0 * sc))
                 .w_full()
-                .child(text(item.title.clone()).text_size(px(12.5)).text_color(text_primary))
+                .child(
+                    text(item.title.clone())
+                        .text_size(px(12.5 * sc))
+                        .text_color(text_primary),
+                )
                 .child(when(
                     move || val_check() == item_val,
-                    || icon(IconName::Check, 13.0, 1.8, move || theme().primary),
+                    move || icon(IconName::Check, 13.0 * sc, 1.8, move || theme().primary),
                 ))
         })
 }
@@ -1432,14 +1439,52 @@ pub fn modal_dialog<E: IntoElement + 'static>(
                     ))
                     .on_press(move || close_backdrop()),
             )
-            .child(
-                view()
-                    .pointer_events(PointerEvents::BoxNone)
+            .child({
+                let zoom_ref = element_ref();
+                let zoom_ref_eff = zoom_ref;
+                let zoom_ref_scroll = zoom_ref;
+                let zoom_owner = Owner::current();
+                effect(move || {
+                    let sc = crate::ui::surface::ui_scale();
+                    zoom_ref_eff.zoom_to(sc, Some(point(px(0.0), px(0.0))), false);
+                    zoom_ref_eff.scroll_to(point(px(0.0), px(0.0)), false);
+                    let zr_tick = zoom_ref_eff;
+                    zoom_owner.run(|| {
+                        spawn(async move {
+                            timer(std::time::Duration::from_millis(30)).await;
+                            zr_tick.zoom_to(sc, Some(point(px(0.0), px(0.0))), false);
+                            zr_tick.scroll_to(point(px(0.0), px(0.0)), false);
+                        });
+                    });
+                });
+                scroll()
+                    .element_ref(&zoom_ref)
                     .w_full()
                     .h_full()
-                    .items_center()
-                    .justify_center()
-                    .child(content()),
-            )
+                    .scrollbar(nsh_core::ScrollbarSetting::Hidden)
+                    .zoom_range(1.0, 2.0)
+                    .zoom(crate::ui::surface::ui_scale)
+                    .content_offset(point(px(0.0), px(0.0)))
+                    .zoomable(false)
+                    .bounces_zoom(false)
+                    .center_content(false)
+                    .pointer_events(PointerEvents::BoxNone)
+                    .on_scroll(move |ev: &nsh_core::element::ScrollEvent| {
+                        if ev.offset.x.0.abs() > 0.5 || ev.offset.y.0.abs() > 0.5 {
+                            zoom_ref_scroll.scroll_to(point(px(0.0), px(0.0)), false);
+                        }
+                    })
+                    .child(
+                        view()
+                            .pointer_events(PointerEvents::BoxNone)
+                            .style_with(|s| {
+                                let sc = crate::ui::surface::ui_scale();
+                                s.w(relative(1.0 / sc)).h(relative(1.0 / sc))
+                            })
+                            .items_center()
+                            .justify_center()
+                            .child(content()),
+                    )
+            })
     })
 }
