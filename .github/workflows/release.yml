@@ -25,6 +25,8 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Exclude build directories from Windows Defender
         run: |
@@ -49,6 +51,8 @@ jobs:
           if ($cargoToml -notmatch '(?ms)\[workspace\.package\][^\[]*?version\s*=\s*"([^"]+)"') { throw 'Missing workspace.package.version in Cargo.toml' }
           if ($Matches[1] -cne $config.version) { throw "Cargo.toml version ($($Matches[1])) must match nsh.json ($($config.version))" }
           if ($env:GITHUB_REF_NAME -cnotmatch '^v\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -cne "v$($config.version)") { throw 'Tag must match nsh.json' }
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/extract-release-notes.ps1 -Version $config.version -CheckOnly
+          if ($LASTEXITCODE) { throw 'Missing release notes for tag version' }
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -103,15 +107,24 @@ jobs:
           if (!$env:SIGNING_KEY) { throw 'Missing NSH_UPDATER_PRIVATE_KEY' }
           $config = Get-Content -Raw nsh.json | ConvertFrom-Json
           $key = Join-Path $env:RUNNER_TEMP 'mioclip.secret'
+          $notesDir = Join-Path $env:RUNNER_TEMP 'mioclip-notes'
           $archive = "$($config.name)-$($config.version)-windows-x86_64.zip"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/extract-release-notes.ps1 -Version $config.version -OutDir $notesDir
+          if ($LASTEXITCODE) { throw 'Failed to extract release notes' }
+          $notesEn = Join-Path $notesDir 'notes.en.md'
+          $notesZh = Join-Path $notesDir 'notes.zh-CN.md'
           try {
             Set-Content -LiteralPath $key -Value $env:SIGNING_KEY.Trim() -Encoding ascii -NoNewline
-            nsh update-manifest "release/$archive" --entry . --key $key -o release
+            nsh update-manifest "release/$archive" --entry . --key $key --notes $notesEn --notes "zh-CN=$notesZh" -o release
             if ($LASTEXITCODE) { throw 'Signing failed' }
           } finally { Remove-Item -LiteralPath $key -Force -ErrorAction SilentlyContinue }
           if (!(Test-Path release/latest.json.sig)) { throw 'Missing latest.json.sig' }
+          if (!(Test-Path release/notes.zh-CN.md)) { throw 'Missing release/notes.zh-CN.md' }
           $manifest = Get-Content -Raw release/latest.json | ConvertFrom-Json
           if ($manifest.platforms.'windows-x86_64'.url -cne $archive) { throw 'Expected a relative archive URL' }
+          if ([string]::IsNullOrWhiteSpace($manifest.notes)) { throw 'Missing release notes in latest.json' }
+          if (!$manifest.localizedNotes.'zh-CN' -or [string]::IsNullOrWhiteSpace($manifest.localizedNotes.'zh-CN'.url)) { throw 'Missing zh-CN localizedNotes in latest.json' }
+          Copy-Item -LiteralPath (Join-Path $notesDir 'release-body.md') -Destination release/RELEASE_NOTES.md -Force
           Get-FileHash release/*.zip,release/*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } | Set-Content release/SHA256SUMS.txt -Encoding ascii
 
       - name: Publish GitHub Release
@@ -119,10 +132,11 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           fail_on_unmatched_files: true
-          generate_release_notes: true
+          body_path: release/RELEASE_NOTES.md
           files: |
             release/*.exe
             release/*.zip
             release/latest.json
             release/latest.json.sig
+            release/notes.*.md
             release/SHA256SUMS.txt
