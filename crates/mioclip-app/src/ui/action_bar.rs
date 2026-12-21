@@ -7,6 +7,9 @@ use nsh_core::canvas::LineCap;
 use nsh_core::element::{AnimatedValue, Painter, Radians};
 use nsh_core::prelude::*;
 
+use crate::backend::iconify::{
+    get_cached_svg, icon_cache_revision, parse_iconify_id, resolve_cached_svg,
+};
 use crate::backend::{ActionOffer, MenuEntry};
 use crate::i18n::{english, t_owned};
 use crate::ui::controls::{button_tooltip, button_tooltip_with_delay};
@@ -59,6 +62,17 @@ impl BarMetrics {
                 pill_radius: 11.5,
                 btn_radius: 8.5,
                 sep_h: 19.0,
+            },
+            3 => Self {
+                bar_h: 50.0,
+                btn_h: 44.0,
+                icon_btn_w: 35.0,
+                min_text_btn_w: 32.0,
+                icon_size: 23.0,
+                font_size: 15.0,
+                pill_radius: 13.0,
+                btn_radius: 9.5,
+                sep_h: 22.0,
             },
             _ => Self {
                 bar_h: 40.0,
@@ -193,7 +207,9 @@ fn icon_for(action: &ActionOffer) -> Option<IconName> {
 }
 
 fn has_vector_icon(action: &ActionOffer) -> bool {
-    valid_inline_svg(action.icon.as_deref()).is_some() || icon_for(action).is_some()
+    valid_inline_svg(action.icon.as_deref()).is_some()
+        || parse_iconify_id(action.icon.as_deref()).is_some()
+        || icon_for(action).is_some()
 }
 
 fn action_caption(action: &ActionOffer) -> String {
@@ -266,7 +282,9 @@ fn menu_entry_caption(entry: &MenuEntry) -> String {
 }
 
 fn entry_has_vector_icon(raw: Option<&str>) -> bool {
-    valid_inline_svg(raw).is_some() || (!is_text_forced(raw) && resolve_icon_name(raw).is_some())
+    valid_inline_svg(raw).is_some()
+        || parse_iconify_id(raw).is_some()
+        || (!is_text_forced(raw) && resolve_icon_name(raw).is_some())
 }
 
 pub fn menu_entry_width_for(entry: &MenuEntry, m: BarMetrics) -> f32 {
@@ -1141,9 +1159,14 @@ pub fn action_button(
     let is_pure_submenu = has_submenu && !primary_action;
     let w = action_width_for(&action, metrics);
     let has_sep = action.separator;
-    let inline_svg = valid_inline_svg(action.icon.as_deref());
+    let inline_svg = resolve_cached_svg(action.icon.as_deref());
+    let pending_iconify = if inline_svg.is_none() {
+        parse_iconify_id(action.icon.as_deref())
+    } else {
+        None
+    };
     let resolved_icon = icon_for(&action);
-    let is_vec = inline_svg.is_some() || resolved_icon.is_some();
+    let is_vec = inline_svg.is_some() || pending_iconify.is_some() || resolved_icon.is_some();
     let cap = action_caption(&action);
     let title: SharedString = t_owned(&action.title);
     let check_size = (metrics.icon_size - 0.5).max(14.0);
@@ -1163,6 +1186,7 @@ pub fn action_button(
     let normal_inner = move || -> AnyElement {
         if is_vec {
             let svg_for_branch = inline_svg.clone();
+            let pending_for_branch = pending_iconify.clone();
             when(
                 move || confirmed.get(),
                 move || {
@@ -1175,6 +1199,25 @@ pub fn action_button(
                 if let Some(svg_str) = &svg_for_branch {
                     svg_icon(svg_str.clone(), metrics.icon_size, move || {
                         theme().popover_foreground
+                    })
+                    .into_element()
+                } else if let Some((prefix, name)) = pending_for_branch.clone() {
+                    dynamic(move || {
+                        let _ = icon_cache_revision();
+                        if let Some(svg_str) = get_cached_svg(&prefix, &name) {
+                            svg_icon(svg_str, metrics.icon_size, move || {
+                                theme().popover_foreground
+                            })
+                            .into_element()
+                        } else {
+                            icon(
+                                resolved_icon.unwrap_or(IconName::Code),
+                                metrics.icon_size,
+                                2.0,
+                                move || theme().popover_foreground,
+                            )
+                            .into_element()
+                        }
                     })
                     .into_element()
                 } else if let Some(name) = resolved_icon {
@@ -1942,7 +1985,12 @@ fn dropdown_menu_panel(
         let entry_id = entry.id;
         let w = menu_entry_width_for(entry, metrics);
         let title: SharedString = t_owned(&entry.title);
-        let inline_svg = valid_inline_svg(entry.icon.as_deref());
+        let inline_svg = resolve_cached_svg(entry.icon.as_deref());
+        let pending_iconify = if inline_svg.is_none() {
+            parse_iconify_id(entry.icon.as_deref())
+        } else {
+            None
+        };
         let resolved_ic = if is_text_forced(entry.icon.as_deref()) {
             None
         } else {
@@ -1955,6 +2003,25 @@ fn dropdown_menu_panel(
         let inner: AnyElement = if let Some(svg_str) = inline_svg {
             svg_icon(svg_str, metrics.icon_size, move || {
                 theme().popover_foreground
+            })
+            .into_element()
+        } else if let Some((prefix, name)) = pending_iconify {
+            dynamic(move || {
+                let _ = icon_cache_revision();
+                if let Some(svg_str) = get_cached_svg(&prefix, &name) {
+                    svg_icon(svg_str, metrics.icon_size, move || {
+                        theme().popover_foreground
+                    })
+                    .into_element()
+                } else {
+                    icon(
+                        resolved_ic.unwrap_or(IconName::Code),
+                        metrics.icon_size,
+                        2.0,
+                        move || theme().popover_foreground,
+                    )
+                    .into_element()
+                }
             })
             .into_element()
         } else if let Some(name) = resolved_ic {
@@ -2825,7 +2892,7 @@ mod tests {
 
         // BarMetrics presets keep icon-to-icon spacing fixed at 12.0 and min_text_btn_w at 32.0.
         assert_eq!(BAR_HEIGHT, 40.0);
-        for (raw, expected_h) in [(0u8, 36.0), (1u8, 40.0), (2u8, 44.0)] {
+        for (raw, expected_h) in [(0u8, 36.0), (1u8, 40.0), (2u8, 44.0), (3u8, 50.0)] {
             let m = BarMetrics::for_size(raw);
             assert_eq!(m.bar_h, expected_h);
             assert_eq!(m.min_text_btn_w, 32.0);

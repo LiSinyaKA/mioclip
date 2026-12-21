@@ -523,10 +523,13 @@ fn build_action_at_depth(
             Requirements::parse(&strings)
         }
         // Omitted means `[text]`; for paste commands, omitting requirements defaults to `[paste]`.
+        // Pure submenu containers omit top-level requirements so children decide visibility.
         // An explicitly empty array means no conditions.
         _ => {
             if value.get("command").and_then(as_string).as_deref() == Some("paste") {
                 Requirements::parse(&["paste"])
+            } else if matches!(kind, ActionKind::Submenu { .. }) {
+                (Requirements::default(), Vec::new())
             } else {
                 (Requirements::default_text(), Vec::new())
             }
@@ -1790,5 +1793,28 @@ mod tests {
         }));
         assert_eq!(popclip_only.extension.min_mioclip_version, None);
         assert_eq!(popclip_only.extension.required_app_upgrade("0.1.6"), None);
+    }
+
+    #[test]
+    fn pure_submenu_without_requirements_defaults_to_empty() {
+        let open = build(json!({
+            "name": "Snippets",
+            "submenu": [
+                { "title": "Hi", "command": "paste", "requirements": ["paste"] }
+            ]
+        }));
+        assert!(open.extension.actions[0].requirements.is_empty());
+
+        let gated = build(json!({
+            "name": "TextMenu",
+            "requirements": ["text"],
+            "submenu": [
+                { "title": "Copy", "command": "copy" }
+            ]
+        }));
+        assert_eq!(
+            gated.extension.actions[0].requirements,
+            Requirements::default_text()
+        );
     }
 }

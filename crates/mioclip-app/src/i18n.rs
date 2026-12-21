@@ -203,6 +203,7 @@ fn translate_en(key: &str) -> Option<&'static str> {
         "紧凑" => "Compact",
         "标准" => "Standard",
         "舒适" => "Large",
+        "超大" => "Extra Large",
         "按钮提示速度" => "Tooltip speed",
         "快速" => "Fast",
         "普通" => "Normal",
@@ -229,8 +230,20 @@ fn translate_en(key: &str) -> Option<&'static str> {
         "内置扩展" => "Built-in extension",
         "更换图标" => "Change icon",
         "图标库" => "Icons",
+        "在线图标" => "Online",
         "文字" => "Text",
         "搜索图标…" => "Search icons…",
+        "输入英文关键词搜索 Iconify（如 translate、github、ai）…" => {
+            "Search Iconify with English keywords (e.g. translate, github, ai)…"
+        }
+        "正在搜索 Iconify 图标库…" => "Searching Iconify…",
+        "未找到匹配的在线图标，可尝试更简短的英文关键词" => {
+            "No matching online icons — try a shorter English keyword"
+        }
+        "重试" => "Retry",
+        "快速试试：" => "Quick tries:",
+        "全部" => "All",
+        "品牌" => "Brands",
         "自定义显示文字" => "Custom label text",
         "留空则显示扩展名称，或输入简短文字（如 译、AI）" => {
             "Leave blank to show the extension name, or enter short text (e.g. AI)"

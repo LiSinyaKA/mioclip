@@ -113,8 +113,8 @@ impl TooltipSpeed {
 }
 
 /// Floating action bar display size preset.
-/// Serialized as an integer in synced `settings.json`:
-/// `0` = Compact (36px), `1` = Standard (40px, default), `2` = Large (44px).
+/// Serialized as an integer in machine-local `local/locals.json`:
+/// `0` = Compact (36px), `1` = Standard (40px, default), `2` = Large (44px), `3` = Extra Large (50px).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum BarSize {
@@ -122,6 +122,7 @@ pub enum BarSize {
     #[default]
     Normal = 1,
     Large = 2,
+    ExtraLarge = 3,
 }
 
 impl BarSize {
@@ -130,6 +131,7 @@ impl BarSize {
             0 => Some(Self::Compact),
             1 => Some(Self::Normal),
             2 => Some(Self::Large),
+            3 => Some(Self::ExtraLarge),
             _ => None,
         }
     }
@@ -143,6 +145,7 @@ impl BarSize {
             Self::Compact => 36.0,
             Self::Normal => 40.0,
             Self::Large => 44.0,
+            Self::ExtraLarge => 50.0,
         }
     }
 }
@@ -837,9 +840,9 @@ impl Settings {
     }
 
     /// Only these keys may cross devices. Visual display preferences
-    /// (`theme`, `accent`, `window material`) and machine-local keys (`hotkey`,
-    /// `shortcut enabled`, `start with windows`, `silent start`,
-    /// `update priority`, `local extension options`) stay in `local/locals.json`.
+    /// (`theme`, `accent`, `window material`, `bar size`, `bar offset`, `bar offset x`)
+    /// and machine-local keys (`hotkey`, `shortcut enabled`, `start with windows`,
+    /// `silent start`, `update priority`, `local extension options`) stay in `local/locals.json`.
     /// `secret extension options` are persisted separately in `local/secrets.json`.
     fn shared(key: &str) -> bool {
         matches!(
@@ -849,8 +852,6 @@ impl Settings {
                 | "clipboard fallback"
                 | "hold trigger"
                 | "hold trigger ms"
-                | "bar offset"
-                | "bar offset x"
                 | "extension order"
                 | "disabled extensions"
                 | "extension options"
@@ -862,7 +863,6 @@ impl Settings {
                 | "language"
                 | "click feedback"
                 | "tooltip speed"
-                | "bar size"
         )
     }
 
@@ -921,10 +921,41 @@ impl Settings {
         shared
     }
 
+    /// Temporary v0.2.0 -> v0.2.1 migration:
+    /// Copies legacy toolbar geometry keys (`bar size`, `bar offset`, `bar offset x`)
+    /// from pre-0.2.1 `settings.json` into `local/locals.json` when absent in `local`.
+    /// Safe to remove after a few releases once v0.2.0 installs have upgraded.
+    const LEGACY_SHARED_BAR_KEYS: [&str; 3] = ["bar size", "bar offset", "bar offset x"];
+
+    fn migrate_v020_bar_keys_to_local(shared: &Value, local: &mut Value) -> bool {
+        let is_legacy_schema = shared.get("version").and_then(Value::as_u64).unwrap_or(1) <= 1;
+        if !is_legacy_schema {
+            return false;
+        }
+        let Some(shared_obj) = shared.as_object() else {
+            return false;
+        };
+        if !local.is_object() {
+            *local = json!({});
+        }
+        let local_obj = local.as_object_mut().expect("local is object");
+        let mut migrated = false;
+        for key in Self::LEGACY_SHARED_BAR_KEYS {
+            if !local_obj.contains_key(key)
+                && let Some(val) = shared_obj.get(key)
+            {
+                local_obj.insert(key.to_owned(), val.clone());
+                migrated = true;
+            }
+        }
+        migrated
+    }
+
     pub fn load(path: &Path) -> (Self, Vec<String>) {
         let mut warnings = Vec::new();
         let shared = Self::read_file(path, &mut warnings);
-        let local = Self::read_file(&Self::locals_path(path), &mut warnings);
+        let mut local = Self::read_file(&Self::locals_path(path), &mut warnings);
+        let migrated_v020 = Self::migrate_v020_bar_keys_to_local(&shared, &mut local);
         let (mut settings, validation) = Self::from_value(&Self::combine(shared, local));
         warnings.extend(validation);
         if let Value::Object(secrets_obj) =
@@ -936,6 +967,14 @@ impl Settings {
                 &mut settings.secret_extension_options,
                 &mut warnings,
             );
+        }
+        if migrated_v020 {
+            if let Err(e) = Self::write_file(&Self::locals_path(path), &settings.local_value()) {
+                warnings.push(format!("failed to persist migrated local settings: {e}"));
+            }
+            if let Err(e) = Self::write_file(path, &settings.sync_value()) {
+                warnings.push(format!("failed to clean migrated keys from settings: {e}"));
+            }
         }
         (settings, warnings)
     }
@@ -1233,6 +1272,9 @@ mod tests {
             "theme",
             "accent",
             "window material",
+            "bar size",
+            "bar offset",
+            "bar offset x",
             "hotkey",
             "shortcut enabled",
             "start with windows",
@@ -1539,25 +1581,46 @@ mod tests {
     }
 
     #[test]
-    fn bar_size_serializes_as_integer_enum_and_syncs() {
+    fn bar_size_serializes_as_integer_enum_in_locals() {
         let def = Settings::default();
         assert_eq!(def.bar_size, BarSize::Normal);
         assert_eq!(def.bar_size.as_u8(), 1);
         assert_eq!(def.bar_size.height_px(), 40.0);
         assert_eq!(def.to_value()["bar size"], json!(1));
-        assert_eq!(def.sync_value()["bar size"], json!(1));
+        assert!(def.sync_value().get("bar size").is_none());
+        assert_eq!(def.local_value()["bar size"], json!(1));
 
         for (raw, expected, h) in [
             (0, BarSize::Compact, 36.0),
             (1, BarSize::Normal, 40.0),
             (2, BarSize::Large, 44.0),
+            (3, BarSize::ExtraLarge, 50.0),
         ] {
             assert_eq!(expected.height_px(), h);
             let (s, w) = Settings::from_value(&json!({ "bar size": raw }));
             assert_eq!(s.bar_size, expected);
             assert!(w.is_empty());
             assert_eq!(s.to_value()["bar size"], json!(raw));
+            assert!(s.sync_value().get("bar size").is_none());
+            assert_eq!(s.local_value()["bar size"], json!(raw));
         }
+
+        let dir = std::env::temp_dir().join("mioclip-settings-bar-size-local");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let saved = Settings {
+            bar_size: BarSize::ExtraLarge,
+            ..Settings::default()
+        };
+        saved.save(&path).unwrap();
+        let local_raw: Value =
+            serde_json::from_slice(&std::fs::read(Settings::locals_path(&path)).unwrap()).unwrap();
+        assert_eq!(local_raw["bar size"], json!(3));
+        let (reloaded, w) = Settings::load(&path);
+        assert_eq!(reloaded.bar_size, BarSize::ExtraLarge);
+        assert!(w.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
 
         let (bad_num, w1) = Settings::from_value(&json!({ "bar size": 9 }));
         assert_eq!(bad_num.bar_size, BarSize::Normal);
@@ -1569,10 +1632,14 @@ mod tests {
     }
 
     #[test]
-    fn bar_offset_x_serializes_as_synced_value() {
+    fn bar_offset_and_offset_x_serialize_in_locals() {
         let def = Settings::default();
+        assert_eq!(def.bar_offset, 0);
         assert_eq!(def.bar_offset_x, 0);
-        assert_eq!(def.sync_value()["bar offset x"], json!(0));
+        assert!(def.sync_value().get("bar offset").is_none());
+        assert!(def.sync_value().get("bar offset x").is_none());
+        assert_eq!(def.local_value()["bar offset"], json!(0));
+        assert_eq!(def.local_value()["bar offset x"], json!(0));
 
         let (ox, wox) = Settings::from_value(&json!({ "bar offset x": -24 }));
         assert_eq!(ox.bar_offset_x, -24);
@@ -1581,5 +1648,82 @@ mod tests {
         let (bad_ox, wbox) = Settings::from_value(&json!({ "bar offset x": 999 }));
         assert_eq!(bad_ox.bar_offset_x, 0);
         assert_eq!(wbox.len(), 1);
+    }
+
+    #[test]
+    fn migrates_v020_bar_display_keys_from_settings_to_locals_once() {
+        let dir = std::env::temp_dir().join("mioclip-settings-migrate-v020");
+        let _ = std::fs::remove_dir_all(&dir);
+        let local_dir = dir.join("local");
+        std::fs::create_dir_all(&local_dir).unwrap();
+        let path = dir.join("settings.json");
+        let locals_path = Settings::locals_path(&path);
+        let secrets_path = Settings::secrets_path(&path);
+
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&json!({
+                "version": 1,
+                "bar size": 2,
+                "bar offset": 16,
+                "bar offset x": -12,
+                "language": 1
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            &locals_path,
+            serde_json::to_string_pretty(&json!({ "theme": 1 })).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            &secrets_path,
+            serde_json::to_string_pretty(&json!({ "demo": { "token": "keep-me" } })).unwrap(),
+        )
+        .unwrap();
+
+        let (loaded, warnings) = Settings::load(&path);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(loaded.bar_size, BarSize::Large);
+        assert_eq!(loaded.bar_offset, 16);
+        assert_eq!(loaded.bar_offset_x, -12);
+        assert_eq!(loaded.theme, 1);
+        assert_eq!(loaded.secret_extension_options["demo"]["token"], "keep-me");
+
+        let saved_local: Value =
+            serde_json::from_slice(&std::fs::read(&locals_path).unwrap()).unwrap();
+        assert_eq!(saved_local["bar size"], json!(2));
+        assert_eq!(saved_local["bar offset"], json!(16));
+        assert_eq!(saved_local["bar offset x"], json!(-12));
+
+        let saved_shared: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved_shared.get("bar size").is_none());
+        assert!(saved_shared.get("bar offset").is_none());
+        assert!(saved_shared.get("bar offset x").is_none());
+
+        let saved_secrets: Value =
+            serde_json::from_slice(&std::fs::read(&secrets_path).unwrap()).unwrap();
+        assert_eq!(saved_secrets["demo"]["token"], "keep-me");
+
+        // A stale v0.2.0 settings.json must NOT overwrite already-migrated local values.
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&json!({
+                "version": 1,
+                "bar size": 0,
+                "bar offset": 5,
+                "bar offset x": 9
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let (reloaded, w2) = Settings::load(&path);
+        assert!(w2.is_empty());
+        assert_eq!(reloaded.bar_size, BarSize::Large);
+        assert_eq!(reloaded.bar_offset, 16);
+        assert_eq!(reloaded.bar_offset_x, -12);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

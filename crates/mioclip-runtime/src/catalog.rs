@@ -2485,4 +2485,117 @@ exports.actions = (input, options) => {
         let matched_hold = match_actions(&hold, &offers, &HashMap::new());
         assert!(!has_cut(&matched_hold));
     }
+
+    #[test]
+    fn submenu_without_parent_requirements_matches_blank_editable_paste_children() {
+        let mk_entry = || {
+            let built = Extension::from_value(&serde_json::json!({
+                "name": "Snippets",
+                "identifier": "ext.snippets.paste",
+                "options": [
+                    {
+                        "identifier": "collapse_menu",
+                        "label": "Collapse",
+                        "type": "boolean",
+                        "default value": true
+                    },
+                    {
+                        "identifier": "snippets",
+                        "label": "Snippets",
+                        "type": "list",
+                        "fields": [
+                            { "identifier": "icon", "label": "Icon", "type": "icon" },
+                            { "identifier": "content", "label": "Content", "type": "string" }
+                        ]
+                    }
+                ],
+                "submenu option": "collapse_menu",
+                "submenu": [
+                    {
+                        "from option": "snippets",
+                        "icon field": "icon",
+                        "title field": "content",
+                        "requirements": ["paste"],
+                        "after": "paste-result",
+                        "javascript": "return mioclip.item.content;"
+                    }
+                ]
+            }))
+            .unwrap();
+            ExtensionEntry {
+                path: PathBuf::from("Snippets.mioclipext"),
+                identifier: Some("ext.snippets.paste".into()),
+                state: ExtensionState::Enabled,
+                warnings: Vec::new(),
+                error: None,
+                name: built.extension.name.clone(),
+                action_count: built.extension.actions.len(),
+                extension: Some(built.extension),
+            }
+        };
+
+        let two_items = r#"[{"icon":"","content":"A"},{"icon":"","content":"B"}]"#;
+        let one_item = r#"[{"icon":"","content":"A"}]"#;
+
+        let mut blank_editable = Selection::default();
+        blank_editable.text = String::new();
+        blank_editable.is_editable = true;
+        blank_editable.trigger_kind = Some(mioclip_core::hook::gesture::TriggerKind::Hold);
+
+        let mut blank_readonly = Selection::default();
+        blank_readonly.text = String::new();
+        blank_readonly.is_editable = false;
+        blank_readonly.trigger_kind = None;
+
+        // 1. Collapsed submenu mode (2 snippets) -> 1 submenu button on blank editable input.
+        let mut stored_sub = HashMap::new();
+        stored_sub.insert(
+            "ext.snippets.paste".to_owned(),
+            HashMap::from([
+                ("collapse_menu".to_owned(), "1".to_owned()),
+                ("snippets".to_owned(), two_items.to_owned()),
+            ]),
+        );
+        let offers_sub = compose(&[mk_entry()], &HashMap::new(), &stored_sub);
+        let matched_sub = match_actions(&blank_editable, &offers_sub, &HashMap::new());
+        assert_eq!(matched_sub.len(), 1);
+        assert!(matches!(
+            matched_sub[0].as_ref().unwrap().target,
+            LiveAction::Top(0)
+        ));
+
+        // 2. Auto-unwrap mode (1 snippet) -> unwraps directly to the 1 snippet button.
+        let mut stored_one = HashMap::new();
+        stored_one.insert(
+            "ext.snippets.paste".to_owned(),
+            HashMap::from([
+                ("collapse_menu".to_owned(), "1".to_owned()),
+                ("snippets".to_owned(), one_item.to_owned()),
+            ]),
+        );
+        let offers_one = compose(&[mk_entry()], &HashMap::new(), &stored_one);
+        let matched_one = match_actions(&blank_editable, &offers_one, &HashMap::new());
+        assert_eq!(matched_one.len(), 1);
+        assert!(matches!(
+            matched_one[0].as_ref().unwrap().target,
+            LiveAction::Inline(_)
+        ));
+
+        // 3. Flattened mode (2 snippets) -> 2 flat snippet buttons.
+        let mut stored_flat = HashMap::new();
+        stored_flat.insert(
+            "ext.snippets.paste".to_owned(),
+            HashMap::from([
+                ("collapse_menu".to_owned(), "0".to_owned()),
+                ("snippets".to_owned(), two_items.to_owned()),
+            ]),
+        );
+        let offers_flat = compose(&[mk_entry()], &HashMap::new(), &stored_flat);
+        let matched_flat = match_actions(&blank_editable, &offers_flat, &HashMap::new());
+        assert_eq!(matched_flat.len(), 2);
+
+        // 4. Blank non-editable selection -> 0 buttons.
+        let matched_ro = match_actions(&blank_readonly, &offers_sub, &HashMap::new());
+        assert!(matched_ro.is_empty());
+    }
 }

@@ -195,6 +195,30 @@ fn render_item_glyph(
     let glyph: AnyElement = if !raw_icon.is_empty() {
         if let Some(svg_raw) = valid_inline_svg(Some(&raw_icon)) {
             svg_icon(svg_raw, 15.0, text_primary).into_element()
+        } else if let Some((prefix, name)) =
+            crate::backend::iconify::parse_iconify_id(Some(&raw_icon))
+        {
+            if let Some(svg_raw) = crate::backend::iconify::get_cached_svg(&prefix, &name) {
+                svg_icon(svg_raw, 15.0, text_primary).into_element()
+            } else {
+                crate::backend::iconify::prefetch_iconify_icon(&prefix, &name);
+                let fallback_name = resolve_icon_name(Some(&raw_icon));
+                dynamic(move || {
+                    let _ = crate::backend::iconify::icon_cache_revision();
+                    if let Some(svg_raw) = crate::backend::iconify::get_cached_svg(&prefix, &name) {
+                        svg_icon(svg_raw, 15.0, text_primary).into_element()
+                    } else if let Some(name) = fallback_name {
+                        icon(name, 15.0, 2.0, text_primary).into_element()
+                    } else {
+                        text("Aa")
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_muted)
+                            .into_element()
+                    }
+                })
+                .into_element()
+            }
         } else if let Some(cap) = custom_text_caption(Some(&raw_icon)) {
             text(SharedString::from(cap))
                 .text_size(px(10.5))

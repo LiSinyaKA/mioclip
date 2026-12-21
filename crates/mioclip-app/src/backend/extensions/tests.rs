@@ -139,6 +139,22 @@ fn custom_icon_validates_svg_size_and_round_trips() {
     let reset_desc = describe(entry, &prefs);
     assert!(reset_desc["customIcon"].is_null());
     assert_eq!(reset_desc["icon"], reset_desc["defaultIcon"]);
+
+    set_icon(
+        &entries,
+        &mut prefs,
+        &json!([id, "iconify:lucide:sparkles"]).to_string(),
+    )
+    .unwrap();
+    assert_eq!(describe(entry, &prefs)["icon"], "iconify:lucide:sparkles");
+    assert!(
+        set_icon(
+            &entries,
+            &mut prefs,
+            &json!([id, "iconify:../bad"]).to_string()
+        )
+        .is_err()
+    );
 }
 
 #[test]

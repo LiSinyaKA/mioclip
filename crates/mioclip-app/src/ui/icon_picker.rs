@@ -1,11 +1,17 @@
 //! Custom extension icon picker dialog.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use nsh_base::{button, theme};
 use nsh_core::{element::input, prelude::*};
 
 use crate::{
+    backend::iconify::{
+        ICONIFY_COLLECTIONS, OnlineIconItem, format_iconify_value, get_cached_svg,
+        icon_cache_revision, parse_iconify_id, prefetch_iconify_icon, resolve_cached_svg,
+        search_icons, store_cached_svg,
+    },
     i18n::{english, t_owned},
     ui::{
         action_bar::custom_text_caption,
@@ -33,6 +39,7 @@ pub struct IconPickerTarget {
 pub enum PickerMode {
     #[default]
     Icon,
+    Online,
     Text,
     Svg,
 }
@@ -41,6 +48,7 @@ impl PickerMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Icon => "icon",
+            Self::Online => "online",
             Self::Text => "text",
             Self::Svg => "svg",
         }
@@ -48,6 +56,7 @@ impl PickerMode {
 
     pub fn parse(s: &str) -> Self {
         match s {
+            "online" => Self::Online,
             "text" => Self::Text,
             "svg" => Self::Svg,
             _ => Self::Icon,
@@ -61,6 +70,8 @@ pub fn classify_icon_mode(icon_val: Option<&str>, _default_icon: Option<&str>) -
     };
     if is_inline_svg(Some(value)) {
         PickerMode::Svg
+    } else if parse_iconify_id(Some(value)).is_some() {
+        PickerMode::Online
     } else if value.eq_ignore_ascii_case("text")
         || value.eq_ignore_ascii_case("none")
         || custom_text_caption(Some(value)).is_some()
@@ -109,12 +120,20 @@ pub type CustomIconSaveFn = Rc<dyn Fn(String)>;
 
 #[derive(Clone, Copy)]
 pub struct IconPickerState {
+    pub owner: Owner,
     pub target: Signal<Option<IconPickerTarget>>,
     pub mode: Signal<PickerMode>,
     pub selected_icon: Signal<Option<IconName>>,
     pub text_draft: Signal<String>,
     pub svg_draft: Signal<String>,
     pub icon_query: Signal<String>,
+    pub online_query: Signal<String>,
+    pub online_prefix: Signal<String>,
+    pub online_results: Signal<Vec<OnlineIconItem>>,
+    pub online_selected: Signal<Option<OnlineIconItem>>,
+    pub online_loading: Signal<bool>,
+    pub online_error: Signal<Option<String>>,
+    pub online_req_gen: Stored<u64>,
     pub custom_save: Stored<Option<CustomIconSaveFn>>,
 }
 
@@ -127,12 +146,20 @@ impl Default for IconPickerState {
 impl IconPickerState {
     pub fn new() -> Self {
         Self {
+            owner: Owner::current(),
             target: signal(None),
             mode: signal(PickerMode::Icon),
             selected_icon: signal(Some(IconName::Sparkles)),
             text_draft: signal(String::new()),
             svg_draft: signal(String::new()),
             icon_query: signal(String::new()),
+            online_query: signal(String::new()),
+            online_prefix: signal(String::new()),
+            online_results: signal(Vec::new()),
+            online_selected: signal(None),
+            online_loading: signal(false),
+            online_error: signal(None),
+            online_req_gen: stored(0),
             custom_save: stored(None),
         }
     }
@@ -188,11 +215,44 @@ impl IconPickerState {
         };
         self.svg_draft.set(initial_svg);
         self.icon_query.set(String::new());
+        let _ = self.online_req_gen.try_with(|g| *g = g.wrapping_add(1));
+        if initial_mode == PickerMode::Online
+            && let Some((prefix, name)) = parse_iconify_id(current)
+        {
+            let filter_pref = if ICONIFY_COLLECTIONS.iter().any(|(p, _, _)| *p == prefix) {
+                prefix.clone()
+            } else {
+                String::new()
+            };
+            self.online_prefix.set(filter_pref);
+            self.online_query.set(name.clone());
+            if let Some(svg) = get_cached_svg(&prefix, &name) {
+                let item = OnlineIconItem {
+                    id: format!("{prefix}:{name}"),
+                    svg,
+                };
+                self.online_selected.set(Some(item.clone()));
+                self.online_results.set(vec![item]);
+            } else {
+                self.online_selected.set(None);
+                self.online_results.set(Vec::new());
+                prefetch_iconify_icon(&prefix, &name);
+            }
+        } else {
+            self.online_query.set(String::new());
+            self.online_prefix.set(String::new());
+            self.online_results.set(Vec::new());
+            self.online_selected.set(None);
+        }
+        self.online_loading.set(false);
+        self.online_error.set(None);
         self.mode.set(initial_mode);
         self.target.set(Some(tgt));
     }
 
     pub fn close(&self) {
+        let _ = self.online_req_gen.try_with(|g| *g = g.wrapping_add(1));
+        self.online_loading.set(false);
         self.custom_save.with(|slot| *slot = None);
         self.target.set(None);
     }
@@ -200,6 +260,10 @@ impl IconPickerState {
     fn effective_icon_value(&self) -> Option<String> {
         match self.mode.get() {
             PickerMode::Icon => self.selected_icon.get().map(|n| n.camel_name().to_owned()),
+            PickerMode::Online => self
+                .online_selected
+                .get()
+                .and_then(|it| format_iconify_value(&it.id)),
             PickerMode::Text => {
                 let t_str: String = self.text_draft.get().trim().chars().take(16).collect();
                 if t_str.is_empty() {
@@ -250,6 +314,7 @@ pub fn icon_picker_dialog(
             };
             let can_save = move || match state.mode.get() {
                 PickerMode::Icon => state.selected_icon.get().is_some(),
+                PickerMode::Online => state.online_selected.get().is_some(),
                 PickerMode::Text => true,
                 PickerMode::Svg => valid_inline_svg(Some(&state.svg_draft.get())).is_some(),
             };
@@ -349,8 +414,10 @@ pub fn icon_picker_dialog(
                                             };
                                             let _ = state.mode.get();
                                             let _ = state.selected_icon.get();
+                                            let _ = state.online_selected.get();
                                             let _ = state.text_draft.get();
                                             let _ = state.svg_draft.get();
+                                            let _ = icon_cache_revision();
                                             let _ = crate::i18n::language();
                                             untracked(|| {
                                                 let val = state
@@ -360,8 +427,14 @@ pub fn icon_picker_dialog(
                                                     rgb(0x000000).opacity(0.06),
                                                     rgb(0xFFFFFF).opacity(0.12),
                                                 );
-                                                if let Some(parsed_svg) =
-                                                    valid_inline_svg(Some(&val))
+                                                let online_preview_svg =
+                                                    if state.mode.get() == PickerMode::Online {
+                                                        state.online_selected.get().map(|it| it.svg)
+                                                    } else {
+                                                        None
+                                                    };
+                                                if let Some(parsed_svg) = online_preview_svg
+                                                    .or_else(|| resolve_cached_svg(Some(&val)))
                                                 {
                                                     return view()
                                                         .w(px(26.0))
@@ -451,6 +524,7 @@ pub fn icon_picker_dialog(
                                     None,
                                     vec![
                                         SegmentedOption::new("icon", t_owned("图标库")),
+                                        SegmentedOption::new("online", t_owned("在线图标")),
                                         SegmentedOption::new("text", t_owned("文字")),
                                         SegmentedOption::new("svg", "SVG"),
                                     ],
@@ -465,6 +539,10 @@ pub fn icon_picker_dialog(
                         .child(when(
                             move || state.mode.get() == PickerMode::Icon,
                             move || render_icon_mode(state),
+                        ))
+                        .child(when(
+                            move || state.mode.get() == PickerMode::Online,
+                            move || render_online_mode(state),
                         ))
                         .child(when(
                             move || state.mode.get() == PickerMode::Text,
@@ -545,6 +623,24 @@ pub fn icon_picker_dialog(
                                                     return;
                                                 };
                                                 n.camel_name().to_owned()
+                                            }
+                                            PickerMode::Online => {
+                                                let Some(item) =
+                                                    state.online_selected.get_untracked()
+                                                else {
+                                                    return;
+                                                };
+                                                let Some(formatted) =
+                                                    format_iconify_value(&item.id)
+                                                else {
+                                                    return;
+                                                };
+                                                if let Some((prefix, name)) =
+                                                    parse_iconify_id(Some(&formatted))
+                                                {
+                                                    store_cached_svg(&prefix, &name, &item.svg);
+                                                }
+                                                formatted
                                             }
                                             PickerMode::Text => {
                                                 let t_val: String = state
@@ -705,6 +801,320 @@ fn render_icon_mode(state: IconPickerState) -> View {
         })))
 }
 
+const ONLINE_QUICK_QUERIES: &[&str] = &[
+    "translate",
+    "sparkles",
+    "github",
+    "code",
+    "markdown",
+    "bookmark",
+    "terminal",
+    "globe",
+    "folder",
+    "search",
+];
+
+fn trigger_online_search(state: IconPickerState, query: String, prefix: String, immediate: bool) {
+    let tok = state
+        .online_req_gen
+        .try_with(|g| {
+            *g = g.wrapping_add(1);
+            *g
+        })
+        .unwrap_or(0);
+    let q = query.trim().to_owned();
+    if q.is_empty() {
+        let _ = state.online_loading.try_set(false);
+        let _ = state.online_error.try_set(None);
+        let _ = state.online_results.try_set(Vec::new());
+        return;
+    }
+    let _ = state.online_loading.try_set(true);
+    let _ = state.online_error.try_set(None);
+    state.owner.run(|| {
+        spawn(async move {
+            if !immediate {
+                timer(Duration::from_millis(350)).await;
+                let alive = state
+                    .online_req_gen
+                    .try_with(|g| *g == tok)
+                    .unwrap_or(false);
+                if !alive {
+                    return;
+                }
+            }
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let res = search_icons(&q, &prefix, 48);
+                let _ = tx.send_blocking(res);
+            });
+            let outcome = rx.recv().await;
+            let alive = state
+                .online_req_gen
+                .try_with(|g| *g == tok)
+                .unwrap_or(false);
+            if !alive {
+                return;
+            }
+            let _ = state.online_loading.try_set(false);
+            match outcome {
+                Ok(Ok(items)) => {
+                    let _ = state.online_error.try_set(None);
+                    let _ = state.online_results.try_set(items);
+                }
+                Ok(Err(err)) => {
+                    let _ = state.online_results.try_set(Vec::new());
+                    let _ = state.online_error.try_set(Some(err));
+                }
+                Err(_) => {
+                    let _ = state.online_results.try_set(Vec::new());
+                    let _ = state.online_error.try_set(Some("request cancelled".into()));
+                }
+            }
+        });
+    });
+}
+
+fn render_online_mode(state: IconPickerState) -> View {
+    view()
+        .gap(px(8.0))
+        .child(
+            input()
+                .test_id("icon-online-input")
+                .h_8()
+                .px_3()
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(AdaptiveColor::new(
+                    rgb(0x000000).opacity(0.10),
+                    rgb(0xFFFFFF).opacity(0.12),
+                ))
+                .bg(move || theme().background)
+                .text_size(px(12.5))
+                .text_color(text_primary)
+                .placeholder_color(Hsla::from(rgb(0x8E8E93)))
+                .placeholder(move || {
+                    t_owned("输入英文关键词搜索 Iconify（如 translate、github、ai）…").to_string()
+                })
+                .label(move || t_owned("在线图标"))
+                .value(move || state.online_query.get())
+                .on_change(move |v: &str| {
+                    let q = v.to_owned();
+                    state.online_query.set(q.clone());
+                    let pref = state.online_prefix.get_untracked();
+                    trigger_online_search(state, q, pref, false);
+                }),
+        )
+        .child({
+            let mut row = view().flex_row().flex_wrap().gap(px(5.0));
+            for (prefix, zh_lbl, en_lbl) in ICONIFY_COLLECTIONS {
+                let pref_sel = (*prefix).to_owned();
+                let pref_click = (*prefix).to_owned();
+                let zh = *zh_lbl;
+                let en_s = *en_lbl;
+                row = row.child(choice(
+                    None,
+                    move || {
+                        if english() {
+                            SharedString::from(en_s)
+                        } else {
+                            SharedString::from(zh)
+                        }
+                    },
+                    move || state.online_prefix.get() == pref_sel,
+                    false,
+                    move || {
+                        state.online_prefix.set(pref_click.clone());
+                        let q = state.online_query.get_untracked();
+                        if !q.trim().is_empty() {
+                            trigger_online_search(state, q, pref_click.clone(), true);
+                        }
+                    },
+                ));
+            }
+            row
+        })
+        .child(scroll().h(px(184.0)).child(dynamic(move || {
+            let loading = state.online_loading.get();
+            let err = state.online_error.get();
+            let q = state.online_query.get();
+            let items = state.online_results.get();
+            let en = english();
+            untracked(|| {
+                if loading {
+                    return view()
+                        .h(px(176.0))
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            text(|| t_owned("正在搜索 Iconify 图标库…"))
+                                .text_size(px(12.5))
+                                .text_color(text_muted),
+                        )
+                        .into_element();
+                }
+                if let Some(msg) = err {
+                    return view()
+                        .h(px(176.0))
+                        .px_4()
+                        .gap_2()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            text(msg)
+                                .text_size(px(12.0))
+                                .text_color(move || theme().destructive),
+                        )
+                        .child(choice(
+                            Some(IconName::RotateCcw),
+                            || t_owned("重试"),
+                            false,
+                            false,
+                            move || {
+                                let cur_q = state.online_query.get_untracked();
+                                let cur_p = state.online_prefix.get_untracked();
+                                trigger_online_search(state, cur_q, cur_p, true);
+                            },
+                        ))
+                        .into_element();
+                }
+                if q.trim().is_empty() {
+                    let mut chips = view().flex_row().flex_wrap().justify_center().gap(px(6.0));
+                    for kw in ONLINE_QUICK_QUERIES {
+                        let kw_owned = (*kw).to_owned();
+                        let kw_click = kw_owned.clone();
+                        chips = chips.child(choice(
+                            None,
+                            SharedString::from(kw_owned),
+                            false,
+                            false,
+                            move || {
+                                state.online_query.set(kw_click.clone());
+                                let cur_p = state.online_prefix.get_untracked();
+                                trigger_online_search(state, kw_click.clone(), cur_p, true);
+                            },
+                        ));
+                    }
+                    return view()
+                        .h(px(176.0))
+                        .px_2()
+                        .gap_2()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            text(|| t_owned("快速试试："))
+                                .text_size(px(12.0))
+                                .text_color(text_muted),
+                        )
+                        .child(chips)
+                        .into_element();
+                }
+                if items.is_empty() {
+                    return view()
+                        .h(px(176.0))
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            text(|| t_owned("未找到匹配的在线图标，可尝试更简短的英文关键词"))
+                                .text_size(px(12.0))
+                                .text_color(text_muted),
+                        )
+                        .into_element();
+                }
+
+                let _ = en;
+                let mut grid = view().flex_row().flex_wrap().gap(px(6.0)).pr_1();
+                for item in items {
+                    let id_match = item.id.clone();
+                    let id_tip = SharedString::from(item.id.clone());
+                    let svg_render = item.svg.clone();
+                    let item_click = item.clone();
+                    let is_sel = Rc::new(move || {
+                        state
+                            .online_selected
+                            .get()
+                            .is_some_and(|cur| cur.id == id_match)
+                    });
+                    let is_sel_sel = Rc::clone(&is_sel);
+                    let is_sel_style = Rc::clone(&is_sel);
+                    let is_sel_hover = Rc::clone(&is_sel);
+                    grid = grid.child(
+                        button()
+                            .accessibility_label(Some(id_tip.clone()))
+                            .tooltip(button_tooltip(id_tip))
+                            .w(px(38.0))
+                            .h(px(38.0))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(9.0))
+                            .border_1()
+                            .selected(move || is_sel_sel())
+                            .on_press(move || state.online_selected.set(Some(item_click.clone())))
+                            .style_with(move |s| {
+                                if is_sel_style() {
+                                    s.bg(move || theme().primary.opacity(0.12))
+                                        .border_color(move || theme().primary)
+                                } else {
+                                    s.bg(move || theme().background.opacity(0.8)).border_color(
+                                        AdaptiveColor::new(
+                                            rgb(0x000000).opacity(0.06),
+                                            rgb(0xFFFFFF).opacity(0.08),
+                                        ),
+                                    )
+                                }
+                            })
+                            .hover(move |s| {
+                                if is_sel_hover() {
+                                    s.bg(move || theme().primary.opacity(0.12))
+                                } else {
+                                    s.bg(move || theme().muted)
+                                }
+                            })
+                            .child(svg_icon(svg_render, 17.0, move || {
+                                if is_sel() {
+                                    theme().primary
+                                } else {
+                                    theme().foreground
+                                }
+                            })),
+                    );
+                }
+                grid.into_element()
+            })
+        })))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    text(move || {
+                        if let Some(sel) = state.online_selected.get() {
+                            if english() {
+                                SharedString::from(format!("Selected: {}", sel.id))
+                            } else {
+                                SharedString::from(format!("已选：{}", sel.id))
+                            }
+                        } else {
+                            let count = state.online_results.get().len();
+                            if count == 0 {
+                                SharedString::from("Iconify · 200k+ SVG")
+                            } else if english() {
+                                SharedString::from(format!("{count} results · Iconify"))
+                            } else {
+                                SharedString::from(format!("共 {count} 个结果 · Iconify"))
+                            }
+                        }
+                    })
+                    .text_size(px(11.0))
+                    .font_family("monospace")
+                    .text_color(text_muted)
+                    .number_of_lines(1),
+                ),
+        )
+}
+
 fn render_text_mode(state: IconPickerState) -> View {
     view()
         .gap_3()
@@ -838,11 +1248,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classify_icon_mode_keeps_camelcase_and_iconify_as_icon() {
+    fn classify_icon_mode_separates_builtin_online_text_and_svg() {
         assert_eq!(classify_icon_mode(Some("arrowUp"), None), PickerMode::Icon);
         assert_eq!(
             classify_icon_mode(Some("iconify:mdi:home"), None),
-            PickerMode::Icon
+            PickerMode::Online
         );
         assert_eq!(classify_icon_mode(Some("text:译"), None), PickerMode::Text);
         assert_eq!(classify_icon_mode(Some("none"), None), PickerMode::Text);

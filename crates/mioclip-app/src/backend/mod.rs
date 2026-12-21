@@ -2,6 +2,7 @@
 
 pub mod backup;
 pub mod extensions;
+pub mod iconify;
 pub mod install;
 pub mod protocol;
 pub mod stats;
@@ -481,6 +482,24 @@ impl Model {
     }
 
     fn snapshot_json(&mut self) -> serde_json::Value {
+        for raw in self.prefs.extension_icons.values() {
+            if let Some((prefix, name)) = iconify::parse_iconify_id(Some(raw)) {
+                iconify::prefetch_iconify_icon(&prefix, &name);
+            }
+        }
+        for entry in &self.entries {
+            if let Some(ext) = &entry.extension {
+                if let Some((prefix, name)) = iconify::parse_iconify_id(ext.icon.as_deref()) {
+                    iconify::prefetch_iconify_icon(&prefix, &name);
+                }
+                for action in &ext.actions {
+                    if let Some((prefix, name)) = iconify::parse_iconify_id(action.icon.as_deref())
+                    {
+                        iconify::prefetch_iconify_icon(&prefix, &name);
+                    }
+                }
+            }
+        }
         let entries: Vec<_> = self
             .entries
             .iter()

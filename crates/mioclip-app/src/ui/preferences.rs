@@ -692,6 +692,7 @@ where
                                             SelectItem::new("0", t_owned("紧凑")),
                                             SelectItem::new("1", t_owned("标准")),
                                             SelectItem::new("2", t_owned("舒适")),
+                                            SelectItem::new("3", t_owned("超大")),
                                         ],
                                         move || SharedString::from(gs_s().bar_size.to_string()),
                                         move || t_owned("工具条大小"),

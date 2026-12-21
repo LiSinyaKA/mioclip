@@ -405,6 +405,10 @@ fn validate_icon_value(raw: &str) -> Result<(), String> {
         if !lower.contains("</svg>") {
             return Err("SVG 图标格式无效".into());
         }
+    } else if lower.starts_with("iconify:") {
+        if crate::backend::iconify::parse_iconify_id(Some(icon)).is_none() {
+            return Err("在线图标格式无效，应为 iconify:图标集:名称".into());
+        }
     } else if icon.len() > 128 {
         return Err("图标名称过长".into());
     }

@@ -213,6 +213,7 @@ pub(crate) fn selection_bar_frame(state: &ActionBarState) -> (f32, f32, f32, f32
 }
 
 pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
+    crate::backend::iconify::ensure_icon_cache_pump();
     let backend = cfg.backend.clone();
     let initial_snap = backend.snapshot();
     apply_snapshot_env(&initial_snap);

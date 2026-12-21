@@ -125,6 +125,28 @@ pub fn extension_glyph(ext: &ExtensionItem, active: bool, size: f32) -> AnyEleme
     if let Some(svg_raw) = valid_inline_svg(Some(raw_icon)) {
         return svg_icon(svg_raw.to_owned(), size, tone).into_element();
     }
+    if let Some((prefix, name)) = crate::backend::iconify::parse_iconify_id(Some(raw_icon)) {
+        if let Some(svg_raw) = crate::backend::iconify::get_cached_svg(&prefix, &name) {
+            return svg_icon(svg_raw, size, tone).into_element();
+        }
+        crate::backend::iconify::prefetch_iconify_icon(&prefix, &name);
+        let fallback_icon = resolve_icon_name(Some(raw_icon)).unwrap_or(if ext.separator {
+            IconName::MoreHorizontal
+        } else if ext.folder {
+            IconName::Folder
+        } else {
+            IconName::Code
+        });
+        return dynamic(move || {
+            let _ = crate::backend::iconify::icon_cache_revision();
+            if let Some(svg_raw) = crate::backend::iconify::get_cached_svg(&prefix, &name) {
+                svg_icon(svg_raw, size, tone).into_element()
+            } else {
+                icon(fallback_icon, size, 2.0, tone).into_element()
+            }
+        })
+        .into_element();
+    }
     if let Some(cap) = custom_text_caption(Some(raw_icon)) {
         let txt = SharedString::from(cap);
         return text(txt)
