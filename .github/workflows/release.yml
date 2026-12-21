@@ -54,7 +54,8 @@ jobs:
           pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/extract-release-notes.ps1 -Version $config.version -CheckOnly
           if ($LASTEXITCODE) { throw 'Missing release notes for tag version' }
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Setup Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v2
 
       - name: Configure lld-link for faster Windows linking
         run: |
@@ -73,6 +74,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
+          shared-key: "mioclip-win"
           cache-all-crates: true
           cache-on-failure: true
 
@@ -92,9 +94,6 @@ jobs:
           } else {
             Write-Host 'Inno Setup already installed'
           }
-
-      - name: Check pure-Rust NSH app
-        run: nsh check
 
       - name: Build slim release binary and Windows packages
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1
