@@ -20,8 +20,8 @@ use crate::{
 use super::{extension_glyph, extension_source_badge};
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn extension_settings_modal<F>(
-    get_extensions: F,
+pub(super) fn extension_settings_modal(
+    ext_by_id: Memo<Rc<HashMap<String, Rc<ExtensionItem>>>>,
     backend: Rc<dyn AppBackend>,
     installer: InstallerController,
     on_refresh: Rc<dyn Fn()>,
@@ -31,10 +31,7 @@ pub(super) fn extension_settings_modal<F>(
     option_error: Signal<Option<String>>,
     delete_target: Signal<Option<(String, String)>>,
     on_change: crate::ui::ChangeCallback,
-) -> impl IntoElement
-where
-    F: Fn() -> Vec<ExtensionItem> + Clone + 'static,
-{
+) -> impl IntoElement {
     let source_view = signal(None::<ExtensionSourceView>);
     let close_modal = move || {
         settings_modal_id.set(None);
@@ -47,7 +44,6 @@ where
         move || settings_modal_id.get().is_some(),
         close_modal,
         move || {
-            let get_exts = get_extensions.clone();
             let backend = backend.clone();
             let installer = installer.clone();
             let on_refresh = on_refresh.clone();
@@ -65,10 +61,10 @@ where
                 let Some(target_id) = settings_modal_id.get() else {
                     return view().into_element();
                 };
-                let all = get_exts();
-                let Some(ext) = all.iter().find(|e| e.id == target_id).cloned() else {
+                let Some(ext) = ext_by_id.with(|m| m.get(&target_id).cloned()) else {
                     return view().into_element();
                 };
+                let ext = (*ext).clone();
                 let _ = crate::i18n::language();
                 if ext.folder {
                     render_folder_modal_card(

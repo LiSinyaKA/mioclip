@@ -2193,3 +2193,113 @@ fn installer_shows_upgrade_required_modal_and_jumps_to_updates() -> Result<(), S
     app.wait_for("关于")?;
     Ok(())
 }
+
+#[test]
+fn extensions_center_handles_large_list_search_and_folder_ops() -> Result<(), String> {
+    let state = MockBackend::with_sample_data();
+    {
+        let mut s = state.lock().unwrap();
+        let mut exts = vec![ExtensionItem {
+            version: None,
+            online: false,
+            id: "mioclip.folder.big".into(),
+            name: "BigFolder".into(),
+            separator: false,
+            folder: true,
+            folder_items: vec!["ext.bulk.001".into(), "ext.bulk.002".into()],
+            parent_folder: None,
+            enabled: true,
+            builtin: false,
+            error: None,
+            icon: Some("folder".into()),
+            custom_icon: None,
+            default_icon: Some("folder".into()),
+            description: None,
+            fields: Vec::new(),
+        }];
+        for i in 1..=249_usize {
+            let parent = if i <= 2 {
+                Some("mioclip.folder.big".to_owned())
+            } else {
+                None
+            };
+            exts.push(ExtensionItem {
+                version: Some("1.0.0".into()),
+                online: false,
+                id: format!("ext.bulk.{i:03}"),
+                name: format!("BulkExt {i:03}"),
+                separator: false,
+                folder: false,
+                folder_items: Vec::new(),
+                parent_folder: parent,
+                enabled: i <= 210 || i == 220,
+                builtin: false,
+                error: None,
+                icon: None,
+                custom_icon: None,
+                default_icon: None,
+                description: Some(format!("Synthetic item #{i}")),
+                fields: Vec::new(),
+            });
+        }
+        s.snapshot.extensions = exts;
+    }
+
+    let t0 = std::time::Instant::now();
+    let mut app = start_app_with(
+        Arc::clone(&state),
+        MockUpdateDriver::with_update("0.2.0"),
+        1,
+    );
+    app.wait_for("id:extensions-enabled")?;
+    app.wait_for("id:row-mioclip.folder.big")?;
+    let mount_ms = t0.elapsed().as_millis();
+
+    // Debounced search for item #220.
+    let t_search = std::time::Instant::now();
+    app.type_text("id:ext-search", "BulkExt 220")?;
+    app.wait_for("id:row-ext.bulk.220")?;
+    let search_ms = t_search.elapsed().as_millis();
+
+    // Clear search immediately restores the normal tree view.
+    app.clear("id:ext-search")?;
+    app.wait_for("id:row-mioclip.folder.big")?;
+
+    // Collapse & expand folder hides/shows child rows.
+    app.wait_for("id:row-ext.bulk.001")?;
+    app.press("id:toggle-folder-mioclip.folder.big")?;
+    app.wait_for_gone("id:row-ext.bulk.001", Duration::from_secs(1))?;
+    app.press("id:toggle-folder-mioclip.folder.big")?;
+    app.wait_for("id:row-ext.bulk.001")?;
+
+    // Drag BulkExt 003 (row 3) upward onto BigFolder (row 0, center delta ~ -96px).
+    app.wait_for("id:row-ext.bulk.003")?;
+    app.drag(
+        "id:row-ext.bulk.003",
+        nsh_engine::geometry::point(
+            nsh_engine::geometry::Points(0.0),
+            nsh_engine::geometry::Points(-96.0),
+        ),
+        nsh_testing::DragOptions::default(),
+    )?;
+    app.wait(Duration::from_millis(50))?;
+    let moved_parent = state
+        .lock()
+        .unwrap()
+        .snapshot
+        .extensions
+        .iter()
+        .find(|e| e.id == "ext.bulk.003")
+        .and_then(|e| e.parent_folder.clone());
+    assert_eq!(moved_parent.as_deref(), Some("mioclip.folder.big"));
+
+    // Mutate an unrelated snapshot field and verify list remains intact.
+    if let Some(stats) = state.lock().unwrap().snapshot.today_stats.as_mut() {
+        stats.popups += 1;
+    }
+    app.wait(Duration::from_millis(20))?;
+    assert!(app.screen().matches("id:row-mioclip.folder.big")?);
+
+    eprintln!("BENCH_250_ITEMS mount_ms={mount_ms} search_ms={search_ms}");
+    Ok(())
+}

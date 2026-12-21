@@ -1577,7 +1577,9 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                             installer: ic.clone(),
                                             on_change: chc.clone(),
                                             on_refresh_snapshot: rfc.clone(),
-                                            get_extensions: move || snapshot.get().extensions,
+                                            get_extensions: move || {
+                                                snapshot.with(|s| s.extensions.clone())
+                                            },
                                             open_settings_id: open_ext_settings,
                                         })
                                     }
@@ -1591,9 +1593,11 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                             backend: bc.clone(),
                                             sub_ctrl: sc.clone(),
                                             on_change: chc.clone(),
-                                            get_subs: move || snapshot.get().subscriptions,
-                                            get_apps: move || snapshot.get().apps,
-                                            get_sites: move || snapshot.get().sites,
+                                            get_subs: move || {
+                                                snapshot.with(|s| s.subscriptions.clone())
+                                            },
+                                            get_apps: move || snapshot.with(|s| s.apps.clone()),
+                                            get_sites: move || snapshot.with(|s| s.sites.clone()),
                                         })
                                     }
                                 }))

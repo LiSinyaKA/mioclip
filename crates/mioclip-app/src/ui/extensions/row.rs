@@ -27,14 +27,15 @@ use crate::{
 use super::{DragTreeState, TreeDropTarget, TreeRow, extension_glyph};
 
 pub(super) const DRAG_ROW_STEP_PX: f32 = 32.0;
-const INDENT_STEP_PX: f32 = 20.0;
+pub(super) const INDENT_STEP_PX: f32 = 20.0;
 const MAX_FOLDER_DEPTH: usize = 4;
 
 pub(super) struct RowCtx {
-    pub(super) row: TreeRow,
-    pub(super) all_rows: Rc<Vec<TreeRow>>,
-    pub(super) all_extensions: Rc<Vec<ExtensionItem>>,
-    pub(super) row_idx: usize,
+    pub(super) row: ReadSignal<TreeRow>,
+    pub(super) row_idx: ReadSignal<usize>,
+    pub(super) rows_memo: Memo<Rc<Vec<TreeRow>>>,
+    pub(super) all_exts_memo: Memo<Rc<Vec<Rc<ExtensionItem>>>>,
+    pub(super) by_id_memo: Memo<Rc<HashMap<String, Rc<ExtensionItem>>>>,
     pub(super) searchable_flat: bool,
     pub(super) draggable: bool,
     pub(super) picker_state: IconPickerState,
@@ -49,14 +50,26 @@ pub(super) struct RowCtx {
     pub(super) on_change: crate::ui::ChangeCallback,
 }
 
-fn is_descendant_of(all: &[ExtensionItem], ancestor_id: &str, candidate_id: &str) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RowVisualState {
+    dragging: bool,
+    into: bool,
+    selected: bool,
+    depth: usize,
+}
+
+fn is_descendant_of(
+    by_id: &HashMap<String, Rc<ExtensionItem>>,
+    ancestor_id: &str,
+    candidate_id: &str,
+) -> bool {
     if ancestor_id == candidate_id {
         return true;
     }
     let mut cur = candidate_id;
     let mut seen = HashSet::new();
     while seen.insert(cur) {
-        let Some(item) = all.iter().find(|e| e.id == cur) else {
+        let Some(item) = by_id.get(cur) else {
             return false;
         };
         let Some(parent) = item.parent_folder.as_deref() else {
@@ -70,9 +83,13 @@ fn is_descendant_of(all: &[ExtensionItem], ancestor_id: &str, candidate_id: &str
     false
 }
 
-fn folder_subtree_height(all: &[ExtensionItem], id: &str) -> usize {
-    fn inner(all: &[ExtensionItem], id: &str, seen: &mut HashSet<String>) -> usize {
-        let Some(item) = all.iter().find(|e| e.id == id && e.folder) else {
+fn folder_subtree_height(by_id: &HashMap<String, Rc<ExtensionItem>>, id: &str) -> usize {
+    fn inner(
+        by_id: &HashMap<String, Rc<ExtensionItem>>,
+        id: &str,
+        seen: &mut HashSet<String>,
+    ) -> usize {
+        let Some(item) = by_id.get(id).filter(|e| e.folder) else {
             return 0;
         };
         if !seen.insert(id.to_owned()) {
@@ -80,15 +97,15 @@ fn folder_subtree_height(all: &[ExtensionItem], id: &str) -> usize {
         }
         let mut h = 0usize;
         for cid in &item.folder_items {
-            if all.iter().any(|e| e.id == *cid && e.folder) {
-                h = h.max(1 + inner(all, cid, seen));
+            if by_id.get(cid.as_str()).is_some_and(|e| e.folder) {
+                h = h.max(1 + inner(by_id, cid, seen));
             }
         }
         seen.remove(id);
         h
     }
     let mut seen = HashSet::new();
-    inner(all, id, &mut seen)
+    inner(by_id, id, &mut seen)
 }
 
 fn compute_drop_target(
@@ -97,7 +114,7 @@ fn compute_drop_target(
     start_row_idx: usize,
     delta_y: f32,
     rows: &[TreeRow],
-    all: &[ExtensionItem],
+    by_id: &HashMap<String, Rc<ExtensionItem>>,
 ) -> Option<TreeDropTarget> {
     if rows.is_empty() {
         return None;
@@ -110,13 +127,13 @@ fn compute_drop_target(
     if target.item.id == dragging_id {
         return None;
     }
-    if dragging_is_folder && is_descendant_of(all, dragging_id, &target.item.id) {
+    if dragging_is_folder && is_descendant_of(by_id, dragging_id, &target.item.id) {
         return None;
     }
 
     if target.item.folder && frac > 0.25 && frac < 0.75 {
         let can_nest = !dragging_is_folder
-            || target.depth + 1 + folder_subtree_height(all, dragging_id) < MAX_FOLDER_DEPTH;
+            || target.depth + 1 + folder_subtree_height(by_id, dragging_id) < MAX_FOLDER_DEPTH;
         if can_nest {
             return Some(TreeDropTarget::Into(target.item.id.clone()));
         }
@@ -124,7 +141,7 @@ fn compute_drop_target(
 
     let parent_depth = target.depth;
     if dragging_is_folder
-        && parent_depth + folder_subtree_height(all, dragging_id) >= MAX_FOLDER_DEPTH
+        && parent_depth + folder_subtree_height(by_id, dragging_id) >= MAX_FOLDER_DEPTH
     {
         return None;
     }
@@ -140,7 +157,8 @@ fn sibling_move_payload(
     dragging_id: &str,
     target: &TreeDropTarget,
     rows: &[TreeRow],
-    all: &[ExtensionItem],
+    all: &[Rc<ExtensionItem>],
+    by_id: &HashMap<String, Rc<ExtensionItem>>,
 ) -> Option<(Option<String>, usize)> {
     match target {
         TreeDropTarget::Into(fid) => Some((Some(fid.clone()), 0)),
@@ -148,9 +166,8 @@ fn sibling_move_payload(
             let row = rows.get(*idx)?;
             let parent_id = row.item.parent_folder.clone();
             let siblings: Vec<&str> = match parent_id.as_deref() {
-                Some(pid) => all
-                    .iter()
-                    .find(|e| e.id == pid)
+                Some(pid) => by_id
+                    .get(pid)
                     .map(|p| p.folder_items.iter().map(String::as_str).collect())
                     .unwrap_or_default(),
                 None => all
@@ -176,28 +193,43 @@ fn sibling_move_payload(
 }
 
 pub(super) fn render_extension_row(ctx: RowCtx) -> View {
-    let ext = ctx.row.item.clone();
-    let ext_id = ext.id.clone();
-    let depth = if ctx.searchable_flat {
-        0
-    } else {
-        ctx.row.depth
-    };
-    let is_folder = ext.folder;
-    let is_sep = ext.separator;
-    let is_collapsed = ctx.row.collapsed;
-    let indent_px = depth as f32 * INDENT_STEP_PX;
+    let (ext_id, is_folder, is_sep) = ctx
+        .row
+        .with_untracked(|r| (r.item.id.clone(), r.item.folder, r.item.separator));
+    let row_sig = ctx.row;
+    let row_idx_sig = ctx.row_idx;
 
-    let row_idx = ctx.row_idx;
     let drag_state_bg = ctx.drag_state.clone();
-    let drag_line_top = ctx.drag_state.clone();
-    let drag_line_bot = ctx.drag_state.clone();
     let id_for_sel = ext_id.clone();
     let id_for_modal_hl = ext_id.clone();
     let id_for_drop = ext_id.clone();
     let id_for_drag = ext_id.clone();
     let sel_sig = ctx.selected_id;
     let modal_sig = ctx.settings_modal_id;
+    let searchable_flat = ctx.searchable_flat;
+
+    let visual_state: Memo<RowVisualState> = computed(move || {
+        let dragging = drag_state_bg
+            .dragging_id
+            .with(|d| d.as_deref() == Some(id_for_drag.as_str()));
+        let into = is_folder
+            && drag_state_bg
+                .drop_into_folder
+                .with(|d| d.as_deref() == Some(id_for_drop.as_str()));
+        let selected = sel_sig.with(|s| s.as_deref() == Some(id_for_sel.as_str()))
+            || modal_sig.with(|m| m.as_deref() == Some(id_for_modal_hl.as_str()));
+        let depth = if searchable_flat {
+            0
+        } else {
+            row_sig.with(|r| r.depth)
+        };
+        RowVisualState {
+            dragging,
+            into,
+            selected,
+            depth,
+        }
+    });
 
     let on_change = ctx.on_change.clone();
 
@@ -208,10 +240,9 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
     let id_g = ext_id.clone();
     let id_m = ext_id.clone();
     let id_r = ext_id.clone();
-    let rows_m = ctx.all_rows.clone();
-    let rows_r = ctx.all_rows.clone();
-    let all_m = ctx.all_extensions.clone();
-    let all_r = ctx.all_extensions.clone();
+    let rows_memo = ctx.rows_memo;
+    let all_exts_memo = ctx.all_exts_memo;
+    let by_id_memo = ctx.by_id_memo;
     let collapsed_r = ctx.collapsed_folders;
     let on_move = on_change.clone();
 
@@ -238,7 +269,6 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
         .w_full()
         .min_w(px(0.0))
         .h(px(if is_sep { 26.0 } else { 32.0 }))
-        .pl(px(8.0 + indent_px))
         .pr(px(8.0))
         .gap(px(4.0))
         .rounded(px(6.0))
@@ -249,20 +279,14 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
             ))
         })
         .style_with(move |s| {
-            let is_dragging =
-                drag_state_bg.dragging_id.get().as_deref() == Some(id_for_drag.as_str());
-            let is_into = matches!(
-                drag_state_bg.drop_target.get().as_ref(),
-                Some(TreeDropTarget::Into(fid)) if fid == &id_for_drop
-            );
-            let is_selected = sel_sig.get().as_deref() == Some(id_for_sel.as_str())
-                || modal_sig.get().as_deref() == Some(id_for_modal_hl.as_str());
-            let s = if is_dragging { s.opacity(0.45) } else { s };
-            if is_into {
+            let st = visual_state.get();
+            let s = s.pl(px(8.0 + st.depth as f32 * INDENT_STEP_PX));
+            let s = if st.dragging { s.opacity(0.45) } else { s };
+            if st.into {
                 s.border_1()
                     .border_color(move || theme().primary)
                     .bg(move || theme().primary.opacity(0.14))
-            } else if is_selected {
+            } else if st.selected {
                 s.bg(move || theme().primary.opacity(0.16))
             } else {
                 s
@@ -287,15 +311,20 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
                 drag_g.drop_target.set(None);
             })
             .on_responder_move(move |ev: &ResponderEvent| {
-                let next = compute_drop_target(
-                    &id_m,
-                    is_folder,
-                    row_idx,
-                    ev.gesture.delta.y.0,
-                    &rows_m,
-                    &all_m,
-                );
-                if drag_m.drop_target.get_untracked() != next {
+                let start_idx = row_idx_sig.get_untracked();
+                let next = rows_memo.with_untracked(|rows| {
+                    by_id_memo.with_untracked(|by_id| {
+                        compute_drop_target(
+                            &id_m,
+                            is_folder,
+                            start_idx,
+                            ev.gesture.delta.y.0,
+                            rows,
+                            by_id,
+                        )
+                    })
+                });
+                if drag_m.drop_target.with_untracked(|cur| *cur != next) {
                     drag_m.drop_target.set(next);
                 }
             })
@@ -304,8 +333,13 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
                 drag_r.dragging_id.set(None);
                 drag_r.drop_target.set(None);
                 if let Some(tgt) = target
-                    && let Some((parent_id, index)) =
-                        sibling_move_payload(&id_r, &tgt, &rows_r, &all_r)
+                    && let Some((parent_id, index)) = rows_memo.with_untracked(|rows| {
+                        all_exts_memo.with_untracked(|all| {
+                            by_id_memo.with_untracked(|by_id| {
+                                sibling_move_payload(&id_r, &tgt, rows, all, by_id)
+                            })
+                        })
+                    })
                 {
                     if let TreeDropTarget::Into(ref fid) = tgt {
                         collapsed_r.update(|set| {
@@ -327,8 +361,8 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
     }
 
     if is_sep {
-        let id_sep = ext.id.clone();
-        let id_sep_sel = ext.id.clone();
+        let id_sep = ext_id.clone();
+        let id_sep_sel = ext_id.clone();
         let sel_sep_sig = ctx.selected_id;
         let on_sep_rm = on_change.clone();
         inner = inner
@@ -354,7 +388,7 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
             .child(
                 icon_button(
                     IconName::Trash,
-                    t_owned("移除"),
+                    move || t_owned("移除"),
                     false,
                     true,
                     false,
@@ -365,86 +399,92 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
             );
     } else {
         // Disclosure chevron gutter (only non-empty folders show chevron; empty folders and leaves reserve blank space).
-        let has_children = !ext.folder_items.is_empty();
-        let chevron_slot: AnyElement = if is_folder && !ctx.searchable_flat && has_children {
-            let fid_c = ext.id.clone();
+        let chevron_slot: AnyElement = if is_folder && !searchable_flat {
+            let fid_c = ext_id.clone();
+            let toggle_test_id = format!("toggle-folder-{ext_id}");
             let collapsed_sig = ctx.collapsed_folders;
-            let chevron_icon = if is_collapsed {
-                IconName::ChevronRight
-            } else {
-                IconName::ChevronDown
-            };
-            button()
-                .test_id(&format!("toggle-folder-{}", ext.id))
-                .accessibility_label(move || {
-                    Some(SharedString::from(if is_collapsed {
-                        tr("展开文件夹", "Expand folder")
-                    } else {
-                        tr("折叠文件夹", "Collapse folder")
-                    }))
-                })
-                .w(px(18.0))
-                .h(px(22.0))
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.0))
-                .hover(|s| s.bg(move || theme().muted))
-                .on_press(move || {
-                    collapsed_sig.update(|set| {
-                        if !set.remove(&fid_c) {
-                            set.insert(fid_c.clone());
-                        }
-                    });
-                })
-                .child(icon(chevron_icon, 12.0, 2.0, text_muted))
-                .into_element()
+            when(
+                move || row_sig.with(|r| !r.item.folder_items.is_empty()),
+                move || {
+                    let fid_c = fid_c.clone();
+                    button()
+                        .test_id(&toggle_test_id)
+                        .accessibility_label(move || {
+                            Some(SharedString::from(if row_sig.with(|r| r.collapsed) {
+                                tr("展开文件夹", "Expand folder")
+                            } else {
+                                tr("折叠文件夹", "Collapse folder")
+                            }))
+                        })
+                        .w(px(18.0))
+                        .h(px(22.0))
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.0))
+                        .hover(|s| s.bg(move || theme().muted))
+                        .on_press(move || {
+                            collapsed_sig.update(|set| {
+                                if !set.remove(&fid_c) {
+                                    set.insert(fid_c.clone());
+                                }
+                            });
+                        })
+                        .child(
+                            when(
+                                move || row_sig.with(|r| r.collapsed),
+                                || icon(IconName::ChevronRight, 12.0, 2.0, text_muted),
+                            )
+                            .otherwise(|| icon(IconName::ChevronDown, 12.0, 2.0, text_muted)),
+                        )
+                },
+            )
+            .otherwise(|| view().w(px(18.0)).flex_shrink_0())
+            .into_element()
         } else {
             view().w(px(18.0)).flex_shrink_0().into_element()
         };
 
-        let has_err = ext.error.is_some();
-        let active_look = ext.enabled && !has_err;
+        let icon_state = computed(move || {
+            row_sig.with(|r| {
+                let active_look = r.item.enabled && r.item.error.is_none();
+                (
+                    active_look,
+                    r.item.icon.clone(),
+                    r.item.custom_icon.clone(),
+                    r.item.default_icon.clone(),
+                )
+            })
+        });
         let picker_st = ctx.picker_state;
-        let picker_tgt = IconPickerTarget {
-            id: ext.id.clone(),
-            title: ext.name.clone(),
-            icon: ext.icon.clone().or_else(|| {
-                if is_folder {
-                    Some("folder".into())
-                } else {
-                    ext.custom_icon.clone()
-                }
-            }),
-            custom_icon: ext.custom_icon.clone(),
-            default_icon: if is_folder {
-                Some("folder".into())
-            } else {
-                ext.default_icon.clone()
+        let icon_btn_test_id = format!("icon-btn-{ext_id}");
+        let icon_el: AnyElement = when(
+            move || row_sig.with(|r| r.item.error.is_some()),
+            move || {
+                view()
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .opacity(0.55)
+                    .child(dynamic(move || {
+                        let _ = icon_state.get();
+                        row_sig.with_untracked(|r| extension_glyph(&r.item, false, 15.0))
+                    }))
             },
-        };
-        let icon_el: AnyElement = if has_err {
-            view()
-                .w(px(22.0))
-                .h(px(22.0))
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .opacity(0.55)
-                .child(extension_glyph(&ext, false, 15.0))
-                .into_element()
-        } else {
-            let ext_icon_name = ext.name.clone();
+        )
+        .otherwise(move || {
             button()
-                .test_id(&format!("icon-btn-{}", ext.id))
+                .test_id(&icon_btn_test_id)
                 .accessibility_label(move || {
                     Some(SharedString::from(format!(
                         "{} {}",
                         t_owned("自定义图标"),
-                        t_owned(&ext_icon_name)
+                        row_sig.with(|r| t_owned(&r.item.name))
                     )))
                 })
-                .tooltip(button_tooltip(t_owned("自定义图标")))
+                .tooltip(button_tooltip(move || t_owned("自定义图标")))
                 .w(px(22.0))
                 .h(px(22.0))
                 .flex_shrink_0()
@@ -452,22 +492,40 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
                 .justify_center()
                 .rounded(px(5.0))
                 .hover(|s| s.bg(move || theme().muted))
-                .opacity(if active_look { 1.0 } else { 0.48 })
-                .on_press(move || picker_st.open(picker_tgt.clone()))
-                .child(extension_glyph(&ext, active_look, 15.0))
-                .into_element()
-        };
+                .style_with(move |s| {
+                    let active_look = row_sig.with(|r| r.item.enabled && r.item.error.is_none());
+                    s.opacity(if active_look { 1.0 } else { 0.48 })
+                })
+                .on_press(move || {
+                    let target = row_sig.with_untracked(|r| IconPickerTarget {
+                        id: r.item.id.clone(),
+                        title: r.item.name.clone(),
+                        icon: r.item.icon.clone().or_else(|| {
+                            if is_folder {
+                                Some("folder".into())
+                            } else {
+                                r.item.custom_icon.clone()
+                            }
+                        }),
+                        custom_icon: r.item.custom_icon.clone(),
+                        default_icon: if is_folder {
+                            Some("folder".into())
+                        } else {
+                            r.item.default_icon.clone()
+                        },
+                    });
+                    picker_st.open(target);
+                })
+                .child(dynamic(move || {
+                    let active_look = icon_state.with(|s| s.0);
+                    row_sig.with_untracked(|r| extension_glyph(&r.item, active_look, 15.0))
+                }))
+        })
+        .into_element();
 
-        let id_row_click = ext.id.clone();
+        let id_row_click = ext_id.clone();
         let sel_row_sig = ctx.selected_id;
         let collapsed_row_sig = ctx.collapsed_folders;
-        let display_name: SharedString = if is_folder {
-            SharedString::from(ext.name.clone())
-        } else {
-            t_owned(&ext.name)
-        };
-        let err_msg = ext.error.as_deref().map(format_bilingual_error);
-        let err_tip = err_msg.clone();
         let title_btn = button()
             .flex_1()
             .min_w(px(0.0))
@@ -479,7 +537,8 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
             .bg(rgb(0x000000).opacity(0.0))
             .on_press(move || {
                 sel_row_sig.set(Some(id_row_click.clone()));
-                if is_folder && !ctx.searchable_flat && has_children {
+                let has_children = row_sig.with_untracked(|r| !r.item.folder_items.is_empty());
+                if is_folder && !searchable_flat && has_children {
                     collapsed_row_sig.update(|set| {
                         if !set.remove(&id_row_click) {
                             set.insert(id_row_click.clone());
@@ -488,96 +547,150 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
                 }
             })
             .child(
-                text(display_name)
-                    .text_size(px(13.0))
-                    .font_weight(if is_folder {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_color(move || {
-                        if has_err {
-                            theme().destructive
-                        } else if active_look {
-                            theme().foreground
+                text(move || {
+                    row_sig.with(|r| {
+                        if is_folder {
+                            SharedString::from(r.item.name.clone())
                         } else {
-                            theme().foreground.opacity(0.48)
+                            t_owned(&r.item.name)
                         }
                     })
-                    .number_of_lines(1),
+                })
+                .text_size(px(13.0))
+                .font_weight(if is_folder {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(move || {
+                    let (enabled, has_err) =
+                        row_sig.with(|r| (r.item.enabled, r.item.error.is_some()));
+                    if has_err {
+                        theme().destructive
+                    } else if enabled {
+                        theme().foreground
+                    } else {
+                        theme().foreground.opacity(0.48)
+                    }
+                })
+                .number_of_lines(1),
             )
-            .child(err_msg.map(|msg| {
-                view()
-                    .min_w(px(0.0))
-                    .tooltip(button_tooltip(SharedString::from(
-                        err_tip.unwrap_or_else(|| msg.clone()),
-                    )))
-                    .child(
-                        text(SharedString::from(msg))
-                            .text_size(px(10.5))
-                            .text_color(move || theme().destructive)
-                            .number_of_lines(1),
-                    )
-            }));
+            .child(when(
+                move || row_sig.with(|r| r.item.error.is_some()),
+                move || {
+                    let err_msg = move || {
+                        SharedString::from(row_sig.with(|r| {
+                            r.item
+                                .error
+                                .as_deref()
+                                .map(format_bilingual_error)
+                                .unwrap_or_default()
+                        }))
+                    };
+                    view()
+                        .min_w(px(0.0))
+                        .tooltip(button_tooltip(err_msg))
+                        .child(
+                            text(err_msg)
+                                .text_size(px(10.5))
+                                .text_color(move || theme().destructive)
+                                .number_of_lines(1),
+                        )
+                },
+            ));
 
-        let id_open_modal = ext.id.clone();
+        let id_open_modal = ext_id.clone();
+        let expand_test_id = format!("expand-{ext_id}");
         let sel_gear_sig = ctx.selected_id;
         let modal_gear_sig = ctx.settings_modal_id;
         let drafts_gear = ctx.drafts;
         let err_gear = ctx.option_error;
-        let gear_icon = if is_folder || !ext.fields.is_empty() {
-            IconName::Sliders
-        } else {
-            IconName::Info
-        };
-        let gear_tip = if is_folder {
-            SharedString::from(tr("管理文件夹", "Manage folder"))
-        } else if ext.fields.is_empty() {
-            t_owned("说明")
-        } else {
-            t_owned("说明与设置")
-        };
-        let gear_btn = (!has_err).then(|| {
-            icon_button(gear_icon, gear_tip, false, false, false, move || {
-                err_gear.set(None);
-                drafts_gear.set(HashMap::new());
-                sel_gear_sig.set(Some(id_open_modal.clone()));
-                modal_gear_sig.set(Some(id_open_modal.clone()));
-            })
-            .test_id(&format!("expand-{}", ext.id))
-            .w(px(24.0))
-            .h(px(22.0))
-        });
+        let gear_btn = when(
+            move || row_sig.with(|r| r.item.error.is_none()),
+            move || {
+                let id_open_modal = id_open_modal.clone();
+                let expand_test_id = expand_test_id.clone();
+                let has_fields = is_folder || row_sig.with(|r| !r.item.fields.is_empty());
+                let gear_icon = if has_fields {
+                    IconName::Sliders
+                } else {
+                    IconName::Info
+                };
+                icon_button(
+                    gear_icon,
+                    move || {
+                        if is_folder {
+                            SharedString::from(tr("管理文件夹", "Manage folder"))
+                        } else if row_sig.with(|r| r.item.fields.is_empty()) {
+                            t_owned("说明")
+                        } else {
+                            t_owned("说明与设置")
+                        }
+                    },
+                    false,
+                    false,
+                    false,
+                    move || {
+                        err_gear.set(None);
+                        drafts_gear.set(HashMap::new());
+                        sel_gear_sig.set(Some(id_open_modal.clone()));
+                        modal_gear_sig.set(Some(id_open_modal.clone()));
+                    },
+                )
+                .test_id(&expand_test_id)
+                .w(px(24.0))
+                .h(px(22.0))
+            },
+        );
 
-        let id_toggle = ext.id.clone();
-        let toggle_label = if is_folder {
-            SharedString::from(ext.name.clone())
-        } else {
-            t_owned(&ext.name)
-        };
+        let id_toggle = ext_id.clone();
         let on_toggle = on_change;
-        let switch_el = (!has_err).then(|| {
-            apple_switch(true, toggle_label, ext.enabled, false, move |next| {
-                on_toggle("extension", &id_toggle, next)
-            })
-        });
+        let switch_el = when(
+            move || row_sig.with(|r| r.item.error.is_none()),
+            move || {
+                let id_toggle = id_toggle.clone();
+                let on_toggle = on_toggle.clone();
+                apple_switch(
+                    true,
+                    move || {
+                        row_sig.with(|r| {
+                            if is_folder {
+                                SharedString::from(r.item.name.clone())
+                            } else {
+                                t_owned(&r.item.name)
+                            }
+                        })
+                    },
+                    move || row_sig.with(|r| r.item.enabled),
+                    false,
+                    move |next| on_toggle("extension", &id_toggle, next),
+                )
+            },
+        );
 
-        let id_del_err = ext.id.clone();
-        let name_del_err = ext.name.clone();
+        let id_del_err = ext_id.clone();
+        let del_test_id = format!("delete-{ext_id}");
         let del_sig = ctx.delete_target;
-        let err_delete_btn = (has_err && !ext.builtin).then(|| {
-            icon_button(
-                IconName::Trash,
-                t_owned("删除扩展"),
-                false,
-                true,
-                false,
-                move || del_sig.set(Some((id_del_err.clone(), name_del_err.clone()))),
-            )
-            .test_id(&format!("delete-{}", ext.id))
-            .w(px(24.0))
-            .h(px(22.0))
-        });
+        let err_delete_btn = when(
+            move || row_sig.with(|r| r.item.error.is_some() && !r.item.builtin),
+            move || {
+                let id_del_err = id_del_err.clone();
+                icon_button(
+                    IconName::Trash,
+                    move || t_owned("删除扩展"),
+                    false,
+                    true,
+                    false,
+                    move || {
+                        let name = row_sig.with_untracked(|r| r.item.name.clone());
+                        del_sig.set(Some((id_del_err.clone(), name)));
+                    },
+                )
+                .test_id(&del_test_id)
+                .w(px(24.0))
+                .h(px(22.0))
+            },
+        );
 
         inner = inner
             .child(chevron_slot)
@@ -595,34 +708,147 @@ pub(super) fn render_extension_row(ctx: RowCtx) -> View {
             );
     }
 
-    let line_indent = 10.0 + indent_px;
-    view()
-        .relative()
-        .child(when(
-            move || drag_line_top.drop_target.get() == Some(TreeDropTarget::Before(row_idx)),
-            move || {
-                view()
-                    .absolute()
-                    .left(px(line_indent))
-                    .right(px(8.0))
-                    .top(px(-1.0))
-                    .h(px(2.0))
-                    .rounded_full()
-                    .bg(move || theme().primary)
+    inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_item(
+        id: &str,
+        folder: bool,
+        parent: Option<&str>,
+        children: &[&str],
+    ) -> Rc<ExtensionItem> {
+        Rc::new(ExtensionItem {
+            version: None,
+            online: false,
+            id: id.into(),
+            name: id.into(),
+            separator: false,
+            folder,
+            folder_items: children.iter().map(|s| (*s).into()).collect(),
+            parent_folder: parent.map(str::to_owned),
+            enabled: true,
+            builtin: false,
+            error: None,
+            icon: None,
+            custom_icon: None,
+            default_icon: None,
+            description: None,
+            fields: Vec::new(),
+        })
+    }
+
+    fn build_index(items: &[Rc<ExtensionItem>]) -> HashMap<String, Rc<ExtensionItem>> {
+        items.iter().map(|e| (e.id.clone(), Rc::clone(e))).collect()
+    }
+
+    #[test]
+    fn drag_helpers_handle_nesting_and_sibling_moves() {
+        let items = vec![
+            mk_item("f1", true, None, &["f2"]),
+            mk_item("f2", true, Some("f1"), &["leaf"]),
+            mk_item("leaf", false, Some("f2"), &[]),
+            mk_item("root_a", false, None, &[]),
+            mk_item("root_b", false, None, &[]),
+        ];
+        let by_id = build_index(&items);
+        let rows = vec![
+            TreeRow {
+                item: Rc::clone(&items[0]),
+                depth: 0,
+                collapsed: false,
             },
-        ))
-        .child(inner)
-        .child(when(
-            move || drag_line_bot.drop_target.get() == Some(TreeDropTarget::After(row_idx)),
-            move || {
-                view()
-                    .absolute()
-                    .left(px(line_indent))
-                    .right(px(8.0))
-                    .bottom(px(-1.0))
-                    .h(px(2.0))
-                    .rounded_full()
-                    .bg(move || theme().primary)
+            TreeRow {
+                item: Rc::clone(&items[1]),
+                depth: 1,
+                collapsed: false,
             },
-        ))
+            TreeRow {
+                item: Rc::clone(&items[2]),
+                depth: 2,
+                collapsed: false,
+            },
+            TreeRow {
+                item: Rc::clone(&items[3]),
+                depth: 0,
+                collapsed: false,
+            },
+            TreeRow {
+                item: Rc::clone(&items[4]),
+                depth: 0,
+                collapsed: false,
+            },
+        ];
+
+        assert!(is_descendant_of(&by_id, "f1", "leaf"));
+        assert!(is_descendant_of(&by_id, "f1", "f1"));
+        assert!(!is_descendant_of(&by_id, "f2", "root_a"));
+        assert_eq!(folder_subtree_height(&by_id, "f1"), 1);
+        assert_eq!(folder_subtree_height(&by_id, "f2"), 0);
+
+        // Dropping root_a near center of folder f1 nests into f1.
+        assert_eq!(
+            compute_drop_target("root_a", false, 3, -80.0, &rows, &by_id),
+            Some(TreeDropTarget::Into("f1".into()))
+        );
+        // Dropping folder f1 onto its own descendant leaf is rejected.
+        assert_eq!(
+            compute_drop_target("f1", true, 0, 80.0, &rows, &by_id),
+            None
+        );
+        // Reordering root_b before root_a adjusts index properly.
+        assert_eq!(
+            sibling_move_payload("root_b", &TreeDropTarget::Before(3), &rows, &items, &by_id),
+            Some((None, 1))
+        );
+        assert_eq!(
+            sibling_move_payload(
+                "root_a",
+                &TreeDropTarget::Into("f1".into()),
+                &rows,
+                &items,
+                &by_id
+            ),
+            Some((Some("f1".into()), 0))
+        );
+    }
+
+    #[test]
+    fn drag_helpers_scale_cleanly_to_300_items() {
+        let mut items = Vec::with_capacity(301);
+        let children: Vec<String> = (0..100).map(|i| format!("c.{i}")).collect();
+        let child_refs: Vec<&str> = children.iter().map(String::as_str).collect();
+        items.push(mk_item("folder.big", true, None, &child_refs));
+        for cid in &children {
+            items.push(mk_item(cid, false, Some("folder.big"), &[]));
+        }
+        for i in 0..200 {
+            items.push(mk_item(&format!("r.{i}"), false, None, &[]));
+        }
+        let by_id = build_index(&items);
+        let rows: Vec<TreeRow> = items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| TreeRow {
+                item: Rc::clone(it),
+                depth: if (1..=100).contains(&i) { 1 } else { 0 },
+                collapsed: false,
+            })
+            .collect();
+
+        let tgt = compute_drop_target(
+            "r.199",
+            false,
+            300,
+            -300.0 * DRAG_ROW_STEP_PX + 16.0,
+            &rows,
+            &by_id,
+        );
+        assert_eq!(tgt, Some(TreeDropTarget::Into("folder.big".into())));
+        let mv = sibling_move_payload("c.90", &TreeDropTarget::Before(5), &rows, &items, &by_id);
+        assert_eq!(mv, Some((Some("folder.big".into()), 4)));
+    }
 }
