@@ -996,9 +996,9 @@ impl Settings {
         shared
     }
 
-    /// Temporary v0.2.0 -> v0.2.1 migration:
+    /// Temporary v0.2.0 -> v0.3.0 migration:
     /// Copies legacy toolbar geometry keys (`bar size`, `bar offset`, `bar offset x`)
-    /// from pre-0.2.1 `settings.json` into `local/locals.json` when absent in `local`.
+    /// from pre-0.3.0 `settings.json` into `local/locals.json` when absent in `local`.
     /// Safe to remove after a few releases once v0.2.0 installs have upgraded.
     const LEGACY_SHARED_BAR_KEYS: [&str; 3] = ["bar size", "bar offset", "bar offset x"];
 
