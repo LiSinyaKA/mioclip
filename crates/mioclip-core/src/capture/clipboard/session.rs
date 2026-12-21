@@ -5,7 +5,7 @@ use windows::Win32::System::DataExchange::{
     SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::System::Ole::{CF_DIB, CF_TEXT, CF_UNICODETEXT};
+use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_TEXT, CF_UNICODETEXT};
 
 use super::{OPEN_ATTEMPTS, OPEN_RETRY_MS, OPEN_SPIN_ATTEMPTS, sleep_ms};
 
@@ -340,6 +340,80 @@ pub fn write_image(rgba: &[u8], width: u32, height: u32, png_bytes: Option<&[u8]
     true
 }
 
+fn normalize_hdrop_path(path: &std::path::Path) -> Option<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt as _;
+    let units: Vec<u16> = if let Some(s) = path.to_str() {
+        let stripped = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+            rest.to_owned()
+        } else {
+            s.to_owned()
+        };
+        stripped.replace('/', r"\").encode_utf16().collect()
+    } else {
+        path.as_os_str()
+            .encode_wide()
+            .map(|u| if u == b'/' as u16 { b'\\' as u16 } else { u })
+            .collect()
+    };
+    if units.is_empty() || units.contains(&0) {
+        return None;
+    }
+    Some(units)
+}
+
+/// Builds a Win32 `CF_HDROP` (`DROPFILES` + UTF-16LE NUL-separated list + trailing NUL) payload.
+pub(crate) fn build_cf_hdrop(paths: &[&std::path::Path]) -> Option<Vec<u8>> {
+    if paths.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(20 + paths.len() * 64);
+    // DROPFILES struct: pFiles = 20, pt = (0, 0), fNC = 0, fWide = 1.
+    out.extend_from_slice(&20u32.to_le_bytes());
+    out.extend_from_slice(&0i32.to_le_bytes());
+    out.extend_from_slice(&0i32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    for path in paths {
+        let units = normalize_hdrop_path(path)?;
+        for u in units {
+            out.extend_from_slice(&u.to_le_bytes());
+        }
+        out.extend_from_slice(&[0u8, 0u8]);
+    }
+    out.extend_from_slice(&[0u8, 0u8]);
+    Some(out)
+}
+
+/// Writes file paths to the Windows clipboard as pure `CF_HDROP` + `"Preferred DropEffect"` (`DROPEFFECT_COPY`).
+///
+/// Deliberately omits `CF_DIB`/`"PNG"` so Chromium, Electron, and chat apps preserve animated GIFs.
+pub fn write_file_drop(paths: &[&std::path::Path]) -> bool {
+    let hdrop = match build_cf_hdrop(paths) {
+        Some(buf) => buf,
+        None => return false,
+    };
+    let Some(_session) = ClipboardSession::open() else {
+        return false;
+    };
+    let _ = unsafe { EmptyClipboard() };
+    if !write_clipboard_bytes(CF_HDROP.0 as u32, &hdrop) {
+        return false;
+    }
+    use std::sync::OnceLock;
+    use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+    static DROP_EFFECT_FMT: OnceLock<u32> = OnceLock::new();
+    let fmt = *DROP_EFFECT_FMT.get_or_init(|| unsafe {
+        RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect"))
+    });
+    if fmt != 0 {
+        const DROPEFFECT_COPY: u32 = 1;
+        let _ = write_clipboard_bytes(fmt, &DROPEFFECT_COPY.to_le_bytes());
+    }
+    true
+}
+
 /// Read the Windows `"HTML Format"` (`CF_HTML`) fragment from the clipboard, if present.
 pub fn read_html() -> Option<String> {
     let _session = ClipboardSession::open()?;
@@ -526,5 +600,30 @@ mod html_tests {
         assert_eq!(&dib[40..44], &[255, 255, 255, 255]);
         // Second pixel is top row (red -> BGRA)
         assert_eq!(&dib[44..48], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn build_cf_hdrop_encodes_dropfiles_header_and_utf16_list() {
+        assert!(super::build_cf_hdrop(&[]).is_none());
+
+        let p1 = std::path::Path::new(r"\\?\C:/temp/anim.gif");
+        let p2 = std::path::Path::new(r"\\?\UNC\server\share/clip.gif");
+        let payload = super::build_cf_hdrop(&[p1, p2]).expect("build_cf_hdrop");
+
+        assert_eq!(u32::from_le_bytes(payload[0..4].try_into().unwrap()), 20);
+        assert_eq!(i32::from_le_bytes(payload[4..8].try_into().unwrap()), 0);
+        assert_eq!(i32::from_le_bytes(payload[8..12].try_into().unwrap()), 0);
+        assert_eq!(u32::from_le_bytes(payload[12..16].try_into().unwrap()), 0);
+        assert_eq!(u32::from_le_bytes(payload[16..20].try_into().unwrap()), 1);
+
+        let mut expected = Vec::new();
+        for s in [r"C:\temp\anim.gif", r"\\server\share\clip.gif"] {
+            for u in s.encode_utf16() {
+                expected.extend_from_slice(&u.to_le_bytes());
+            }
+            expected.extend_from_slice(&[0u8, 0u8]);
+        }
+        expected.extend_from_slice(&[0u8, 0u8]);
+        assert_eq!(&payload[20..], expected.as_slice());
     }
 }

@@ -1333,12 +1333,12 @@ pub(super) fn run_outcome(
                 match crate::media::resolve_image_source(&src) {
                     Ok(resolved) => {
                         let w = if width.is_finite() && width > 0.0 {
-                            width.round().clamp(120.0, 420.0) as u16
+                            width.round().clamp(120.0, 640.0) as u16
                         } else {
                             220
                         };
                         let h = if height.is_finite() && height > 0.0 {
-                            height.round().clamp(120.0, 420.0) as u16
+                            height.round().clamp(120.0, 640.0) as u16
                         } else {
                             w
                         };

@@ -2087,6 +2087,22 @@ impl AppBackend for LiveBackend {
         data_uri: Option<&str>,
         size: Option<(f32, f32)>,
     ) -> bool {
+        if let Some(uri) = data_uri
+            && let Some(gif_bytes) = decode_gif_data_uri(uri)
+        {
+            #[cfg(windows)]
+            {
+                let Some(path) = stage_gif_for_clipboard(&gif_bytes) else {
+                    return false;
+                };
+                return mioclip_core::capture::clipboard::write_file_drop(&[path.as_path()]);
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = gif_bytes;
+                return false;
+            }
+        }
         let Some((rgba, w, h, png)) = rasterize_image_for_clipboard(svg, data_uri, size) else {
             return false;
         };
@@ -2834,6 +2850,75 @@ impl AppBackend for LiveBackend {
     }
 }
 
+pub(crate) fn decode_gif_data_uri(data_uri: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let (header, payload) = data_uri.trim().split_once(',')?;
+    if !header.to_ascii_lowercase().starts_with("data:image/gif") {
+        return None;
+    }
+    let clean: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(clean)
+        .ok()?;
+    if raw.starts_with(b"GIF87a") || raw.starts_with(b"GIF89a") {
+        Some(raw)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn stage_gif_for_clipboard(gif_bytes: &[u8]) -> Option<std::path::PathBuf> {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(gif_bytes);
+    let mut hex = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    let dir = std::env::temp_dir().join("mioclip-clipboard");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("mioclip-{hex}.gif"));
+    let needs_write = std::fs::metadata(&path)
+        .map(|m| m.len() != gif_bytes.len() as u64)
+        .unwrap_or(true);
+    if needs_write {
+        std::fs::write(&path, gif_bytes).ok()?;
+    }
+
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        let mut gifs: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if p.extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case("gif"))
+                {
+                    let mtime = e
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .unwrap_or(std::time::UNIX_EPOCH);
+                    Some((mtime, p))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        const MAX_STAGED_GIFS: usize = 16;
+        if gifs.len() > MAX_STAGED_GIFS {
+            gifs.sort_by_key(|(mtime, _)| *mtime);
+            let remove_count = gifs.len() - MAX_STAGED_GIFS;
+            for (_, old_path) in gifs.into_iter().take(remove_count) {
+                if old_path != path {
+                    let _ = std::fs::remove_file(old_path);
+                }
+            }
+        }
+    }
+
+    Some(path)
+}
+
 pub(crate) type RasterizedImage = (Vec<u8>, u32, u32, Option<Vec<u8>>);
 
 pub(crate) fn rasterize_image_for_clipboard(
@@ -2849,11 +2934,11 @@ pub(crate) fn rasterize_image_for_clipboard(
         }
         let (req_w, req_h) = size.unwrap_or((220.0, 220.0));
         // Render at 2x for crisp QR codes and vector graphics in chat/docs apps.
-        let target_w = (req_w * 2.0).round().clamp(256.0, 1024.0);
-        let target_h = (req_h * 2.0).round().clamp(256.0, 1024.0);
+        let target_w = (req_w * 2.0).round().clamp(256.0, 1280.0);
+        let target_h = (req_h * 2.0).round().clamp(256.0, 1280.0);
         let scale = (target_w / svg_size.width()).min(target_h / svg_size.height());
-        let out_w = (svg_size.width() * scale).round().clamp(1.0, 1024.0) as u32;
-        let out_h = (svg_size.height() * scale).round().clamp(1.0, 1024.0) as u32;
+        let out_w = (svg_size.width() * scale).round().clamp(1.0, 1280.0) as u32;
+        let out_h = (svg_size.height() * scale).round().clamp(1.0, 1280.0) as u32;
         let mut pixmap = tiny_skia::Pixmap::new(out_w, out_h)?;
         pixmap.fill(tiny_skia::Color::WHITE);
         let tx = ((out_w as f32 - svg_size.width() * scale) * 0.5).max(0.0);
@@ -3041,5 +3126,27 @@ mod tests {
         assert_eq!((w2, h2), (440, 440));
         assert_eq!(rgba2.len(), 440 * 440 * 4);
         assert!(png2.is_some());
+    }
+
+    #[test]
+    fn decodes_and_stages_gif_data_uri_for_clipboard() {
+        use base64::Engine as _;
+        let gif: &[u8] = &[
+            b'G', b'I', b'F', b'8', b'9', b'a', 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255,
+            0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3B,
+        ];
+        let b64 = base64::engine::general_purpose::STANDARD.encode(gif);
+        let gif_uri = format!("data:image/gif;base64,{b64}");
+        assert_eq!(super::decode_gif_data_uri(&gif_uri).as_deref(), Some(gif));
+        assert!(super::decode_gif_data_uri(&format!("data:image/png;base64,{b64}")).is_none());
+        let bad_b64 = base64::engine::general_purpose::STANDARD.encode(b"not-a-gif");
+        assert!(super::decode_gif_data_uri(&format!("data:image/gif;base64,{bad_b64}")).is_none());
+
+        let path1 = super::stage_gif_for_clipboard(gif).expect("stage gif 1");
+        let path2 = super::stage_gif_for_clipboard(gif).expect("stage gif 2");
+        assert_eq!(path1, path2);
+        assert_eq!(path1.extension().and_then(|s| s.to_str()), Some("gif"));
+        assert_eq!(std::fs::read(&path1).expect("read staged gif"), gif);
+        let _ = std::fs::remove_file(&path1);
     }
 }

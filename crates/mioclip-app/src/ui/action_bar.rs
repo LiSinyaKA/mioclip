@@ -731,17 +731,26 @@ pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
     }
     if state.ok && (state.image_svg.is_some() || state.image_data_uri.is_some()) {
         let (raw_w, raw_h) = state.image_size.unwrap_or((220.0, 220.0));
-        let img_w = raw_w.clamp(120.0, 420.0);
-        let mut img_h = raw_h.clamp(120.0, 420.0);
+        let mut img_w = raw_w.clamp(120.0, 640.0);
+        let mut img_h = raw_h.clamp(120.0, 640.0);
         let has_caption = !state.text.trim().is_empty();
         let footer_h = if has_caption { 42.0 } else { 36.0 };
         let frame_pad = 36.0;
-        let max_card_h = if let Some([_, wt, _, wb]) = state.work_area {
-            let avail = (wb - wt) - BAR_PAD_TOP - BAR_PAD_BOTTOM - 24.0;
-            480.0_f32.min(avail.max(180.0))
+        let max_card_w = if let Some([wl, _, wr, _]) = state.work_area {
+            let avail_w = (wr - wl) - BAR_PAD_X * 2.0 - 24.0;
+            676.0_f32.min(avail_w.max(200.0))
         } else {
-            480.0
+            676.0
         };
+        let max_card_h = if let Some([_, wt, _, wb]) = state.work_area {
+            let avail_h = (wb - wt) - BAR_PAD_TOP - BAR_PAD_BOTTOM - 24.0;
+            720.0_f32.min(avail_h.max(180.0))
+        } else {
+            720.0
+        };
+        if img_w + 36.0 > max_card_w {
+            img_w = (max_card_w - 36.0).max(100.0);
+        }
         if img_h + footer_h + frame_pad > max_card_h {
             img_h = (max_card_h - footer_h - frame_pad).max(100.0);
         }
@@ -1039,9 +1048,10 @@ pub fn result_bubble(
             )
     } else if is_image {
         let (raw_w, raw_h) = image_size.unwrap_or((220.0, 220.0));
-        let img_w = raw_w.clamp(120.0, 420.0);
+        let max_img_w = (card_w - 36.0).max(100.0);
         let max_img_h = (card_h - 74.0).max(100.0);
-        let img_h = raw_h.clamp(120.0, 420.0).min(max_img_h);
+        let img_w = raw_w.clamp(120.0, 640.0).min(max_img_w);
+        let img_h = raw_h.clamp(120.0, 640.0).min(max_img_h);
         let is_svg_media = image_svg.is_some();
         let copy_svg = image_svg.clone();
         let copy_data_uri = image_data_uri.clone();
@@ -1056,6 +1066,7 @@ pub fn result_bubble(
             image(ImageSrc::from(SharedString::from(uri)))
                 .w(px(img_w))
                 .h(px(img_h))
+                .object_fit(ResizeMode::Contain)
                 .into_element()
         } else {
             view().into_element()
@@ -2977,13 +2988,23 @@ mod tests {
         };
         let (iw, ih) = result_bubble_size(&img_state);
         assert_eq!(iw, 276.0);
-        assert!((300.0..=480.0).contains(&ih));
+        assert!((300.0..=720.0).contains(&ih));
+
+        let large_img = ResultBubbleState {
+            image_size: Some((640.0, 480.0)),
+            ..img_state.clone()
+        };
+        let (lw, lh) = result_bubble_size(&large_img);
+        assert_eq!(lw, 676.0);
+        assert_eq!(lh, 558.0);
 
         let img_tiny = ResultBubbleState {
-            work_area: Some([0.0, 0.0, 800.0, 240.0]),
-            ..img_state
+            work_area: Some([0.0, 0.0, 400.0, 240.0]),
+            ..large_img
         };
-        assert!(result_bubble_size(&img_tiny).1 <= 190.0);
+        let (tw, th) = result_bubble_size(&img_tiny);
+        assert!(tw <= 344.0);
+        assert!(th <= 190.0);
     }
 
     #[test]
