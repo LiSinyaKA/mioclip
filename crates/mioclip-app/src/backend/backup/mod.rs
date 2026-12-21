@@ -137,7 +137,7 @@ pub fn export_local(path: &str, include_secrets: bool) -> Result<BackupSummary, 
     }
     let (zip_bytes, mut summary) = {
         let model = MODEL.lock().unwrap();
-        let subs_count = model.subs.describe_all(false).len();
+        let subs_count = model.subs.subscription_count();
         archive::create_backup_bytes(&dir, &model.prefs, subs_count, include_secrets)?
     };
     if let Some(parent) = target.parent() {
@@ -185,7 +185,7 @@ pub fn upload_cloud(provider: &str) -> Result<CloudUploadReport, String> {
 
     let (zip_bytes, summary) = {
         let model = MODEL.lock().unwrap();
-        let subs_count = model.subs.describe_all(false).len();
+        let subs_count = model.subs.subscription_count();
         archive::create_backup_bytes(&dir, &model.prefs, subs_count, include_secrets)?
     };
 

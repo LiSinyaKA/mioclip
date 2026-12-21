@@ -481,7 +481,7 @@ impl Model {
         }
     }
 
-    fn snapshot_json(&mut self) -> serde_json::Value {
+    fn snapshot(&mut self) -> AppSnapshot {
         for raw in self.prefs.extension_icons.values() {
             if let Some((prefix, name)) = iconify::parse_iconify_id(Some(raw)) {
                 iconify::prefetch_iconify_icon(&prefix, &name);
@@ -505,19 +505,59 @@ impl Model {
                 }
             }
         }
-        let entries: Vec<_> = self
+        let entries: Vec<ExtensionItem> = self
             .entries
             .iter()
-            .map(|e| extensions::describe(e, &self.prefs))
+            .map(|e| extensions::describe_item(e, &self.prefs))
             .collect();
-        let rules: Vec<_> = self
+        let rules: Vec<AppRuleItem> = self
             .prefs
             .app_rules
             .iter()
-            .map(|r| json!({"pattern": r.pattern, "mode": r.mode.as_str()}))
+            .map(|r| AppRuleItem {
+                pattern: r.pattern.clone(),
+                mode: r.mode.as_str().to_owned(),
+            })
             .collect();
-        let subscriptions = self.subs.describe_all(self.is_english());
-        let mut preview = Vec::new();
+        let subscriptions: Vec<RuleSubscriptionView> = self
+            .subs
+            .describe_summaries(self.is_english())
+            .into_iter()
+            .map(|sub| RuleSubscriptionView {
+                id: sub.id,
+                name: sub.name,
+                description: sub.description,
+                author: sub.author,
+                homepage: sub.homepage,
+                version: sub.version,
+                url: sub.url,
+                is_local: sub.is_local,
+                enabled: sub.enabled,
+                last_synced_ms: sub.last_synced_ms,
+                last_error: sub.last_error,
+                last_error_code: sub.last_error_code,
+                active_count: sub.active_count,
+                total_count: sub.total_count,
+                incompatible_count: sub.incompatible_count,
+                rules: sub
+                    .rules
+                    .into_iter()
+                    .map(|r| RuleItemView {
+                        id: r.id,
+                        name: r.name,
+                        description: r.description,
+                        kind: r.kind,
+                        mode: r.mode,
+                        enabled: r.enabled,
+                        status: r.status,
+                        compat_reason: r.compat_reason,
+                        required_version: r.required_version,
+                        summary: r.summary,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let mut preview: Vec<ActionOffer> = Vec::new();
         let mut separator = false;
         let mut next_preview_id = 1_u32;
         for offer in self.actions.iter() {
@@ -526,41 +566,70 @@ impl Model {
                 continue;
             }
             for (resolved, submenu) in preview_resolve_offers(offer, &mut next_preview_id, 0) {
-                preview.push(offer_label(&resolved, separator, false, submenu));
+                preview.push(offer_action(&resolved, separator, false, submenu));
                 separator = false;
             }
         }
-        let today_stats = self.stats.today_summary(stats::LocalNow::now());
-        json!({
-            "language": self.prefs.language,
-            "appearance": self.prefs.theme,
-            "clickFeedback": self.prefs.click_feedback.as_u8(),
-            "tooltipSpeed": self.prefs.tooltip_speed.as_u8(),
-            "barSize": self.prefs.bar_size.as_u8(),
-            "uiScale": self.prefs.ui_scale.as_u8(),
-            "cloudProvider": self.prefs.cloud_provider.as_u8(),
-            "offset": self.prefs.bar_offset,
-            "offsetX": self.prefs.bar_offset_x,
-            "hotkey": self.prefs.hotkey,
-            "updatePriority": self.prefs.extra.get("update priority").and_then(|v| v.as_str()).filter(|s| *s == "official").unwrap_or("mirror"),
-            "shortcutEnabled": self.prefs.extra.get("shortcut enabled").and_then(|v| v.as_bool()).unwrap_or(false),
-            "accent": self.prefs.extra.get("accent").and_then(|v| v.as_str()).unwrap_or("blue"),
-            "material": self.prefs.extra.get("window material").and_then(|v| v.as_str()).unwrap_or("window"),
-            "silentStart": self.prefs.extra.get("silent start").and_then(|v| v.as_bool()).unwrap_or(false),
-            "auto": self.prefs.auto_trigger,
-            "hold": self.prefs.hold_trigger,
-            "fallback": self.prefs.clipboard_fallback,
-            "delay": self.prefs.hold_trigger_ms,
-            "extensions": entries,
-            "preview": preview,
-            "apps": rules,
-            "sites": self.prefs.excluded_urls,
-            "subscriptions": subscriptions,
-            "activeRuleCount": self.compiled_rules.active_rule_count(),
-            "todayStats": today_stats,
-            "canUndoLayout": !self.undo_stack.is_empty(),
-            "canRedoLayout": !self.redo_stack.is_empty(),
-        })
+        let today_stats = self.stats.today_summary_typed(stats::LocalNow::now());
+        AppSnapshot {
+            language: self.prefs.language,
+            appearance: self.prefs.theme,
+            click_feedback: self.prefs.click_feedback.as_u8(),
+            tooltip_speed: self.prefs.tooltip_speed.as_u8(),
+            bar_size: self.prefs.bar_size.as_u8(),
+            ui_scale: self.prefs.ui_scale.as_u8(),
+            cloud_provider: self.prefs.cloud_provider.as_u8(),
+            offset: self.prefs.bar_offset,
+            offset_x: self.prefs.bar_offset_x,
+            hotkey: self.prefs.hotkey.clone(),
+            update_priority: self
+                .prefs
+                .extra
+                .get("update priority")
+                .and_then(|v| v.as_str())
+                .filter(|s| *s == "official")
+                .unwrap_or("mirror")
+                .to_owned(),
+            shortcut_enabled: self
+                .prefs
+                .extra
+                .get("shortcut enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            accent: self
+                .prefs
+                .extra
+                .get("accent")
+                .and_then(|v| v.as_str())
+                .unwrap_or("blue")
+                .to_owned(),
+            material: self
+                .prefs
+                .extra
+                .get("window material")
+                .and_then(|v| v.as_str())
+                .unwrap_or("window")
+                .to_owned(),
+            silent_start: self
+                .prefs
+                .extra
+                .get("silent start")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            auto: self.prefs.auto_trigger,
+            hold: self.prefs.hold_trigger,
+            fallback: self.prefs.clipboard_fallback,
+            delay: self.prefs.hold_trigger_ms,
+            extensions: entries,
+            preview: Some(preview),
+            apps: rules,
+            sites: self.prefs.excluded_urls.clone(),
+            subscriptions,
+            active_rule_count: Some(self.compiled_rules.active_rule_count()),
+            today_stats: Some(today_stats),
+            can_undo_layout: !self.undo_stack.is_empty(),
+            can_redo_layout: !self.redo_stack.is_empty(),
+        }
     }
 
     pub(crate) fn change(&mut self, key: &str, value: &str, enabled: bool) -> Result<(), String> {
@@ -1333,7 +1402,7 @@ fn preview_compiled_submenu(
     items: &[mioclip_ext::CompiledAction],
     next_id: &mut u32,
     depth: usize,
-) -> Vec<serde_json::Value> {
+) -> Vec<MenuEntry> {
     if depth >= 4 {
         return Vec::new();
     }
@@ -1360,15 +1429,15 @@ fn preview_compiled_submenu(
         );
         let id = *next_id;
         *next_id = next_id.saturating_add(1);
-        out.push(json!({
-            "id": id,
-            "title": child.title,
-            "icon": child.icon,
-            "separator": pending_sep,
-            "deferredWait": false,
-            "primaryAction": !is_pure_sub && !nested.is_empty(),
-            "children": nested,
-        }));
+        out.push(MenuEntry {
+            id,
+            title: child.title.clone(),
+            icon: child.icon.clone(),
+            separator: pending_sep,
+            deferred_wait: false,
+            primary_action: !is_pure_sub && !nested.is_empty(),
+            children: nested,
+        });
         pending_sep = false;
     }
     out
@@ -1378,7 +1447,7 @@ fn preview_resolve_offers(
     offer: &Offer,
     next_id: &mut u32,
     depth: usize,
-) -> Vec<(Offer, Vec<serde_json::Value>)> {
+) -> Vec<(Offer, Vec<MenuEntry>)> {
     if depth >= 4 {
         return Vec::new();
     }
@@ -1392,7 +1461,7 @@ fn preview_resolve_offers(
     if catalog::is_extension_submenu(offer)
         && let Some(children) = &offer.folder_children
     {
-        let mut visible: Vec<(Offer, Vec<serde_json::Value>, bool)> = Vec::new();
+        let mut visible: Vec<(Offer, Vec<MenuEntry>, bool)> = Vec::new();
         let mut pending_sep = false;
         for child in children {
             if child.is_separator {
@@ -1427,15 +1496,15 @@ fn preview_resolve_offers(
                             );
                         let id = *next_id;
                         *next_id = next_id.saturating_add(1);
-                        json!({
-                            "id": id,
-                            "title": child.action.title,
-                            "icon": child.custom_icon.as_ref().or(child.action.icon.as_ref()),
-                            "separator": sep,
-                            "deferredWait": false,
-                            "primaryAction": !is_pure_sub && !grand.is_empty(),
-                            "children": grand,
-                        })
+                        MenuEntry {
+                            id,
+                            title: child.action.title.clone(),
+                            icon: child.custom_icon.clone().or(child.action.icon.clone()),
+                            separator: sep,
+                            deferred_wait: false,
+                            primary_action: !is_pure_sub && !grand.is_empty(),
+                            children: grand,
+                        }
                     })
                     .collect();
                 vec![(offer.clone(), submenu)]
@@ -1446,7 +1515,7 @@ fn preview_resolve_offers(
     vec![(offer.clone(), submenu)]
 }
 
-fn preview_offer_submenu(offer: &Offer, next_id: &mut u32, depth: usize) -> Vec<serde_json::Value> {
+fn preview_offer_submenu(offer: &Offer, next_id: &mut u32, depth: usize) -> Vec<MenuEntry> {
     if depth >= 4 {
         return Vec::new();
     }
@@ -1466,18 +1535,18 @@ fn preview_offer_submenu(offer: &Offer, next_id: &mut u32, depth: usize) -> Vec<
                     );
                 let id = *next_id;
                 *next_id = next_id.saturating_add(1);
-                out.push(json!({
-                    "id": id,
-                    "title": resolved_child.action.title,
-                    "icon": resolved_child
+                out.push(MenuEntry {
+                    id,
+                    title: resolved_child.action.title.clone(),
+                    icon: resolved_child
                         .custom_icon
-                        .as_ref()
-                        .or(resolved_child.action.icon.as_ref()),
-                    "separator": pending_sep,
-                    "deferredWait": false,
-                    "primaryAction": !is_pure_sub && !nested.is_empty(),
-                    "children": nested,
-                }));
+                        .clone()
+                        .or(resolved_child.action.icon.clone()),
+                    separator: pending_sep,
+                    deferred_wait: false,
+                    primary_action: !is_pure_sub && !nested.is_empty(),
+                    children: nested,
+                });
                 pending_sep = false;
             }
         }
@@ -1489,6 +1558,28 @@ fn preview_offer_submenu(offer: &Offer, next_id: &mut u32, depth: usize) -> Vec<
         _ => return Vec::new(),
     };
     preview_compiled_submenu(nested_src, next_id, depth + 1)
+}
+
+fn offer_action(
+    offer: &Offer,
+    separator: bool,
+    deferred_wait: bool,
+    submenu: Vec<MenuEntry>,
+) -> ActionOffer {
+    let is_pure_sub = offer.folder_children.is_some()
+        || matches!(
+            offer.action.kind,
+            mioclip_ext::runtime::CompiledKind::Submenu { .. }
+        );
+    ActionOffer {
+        title: offer.action.title.clone(),
+        icon: offer.custom_icon.clone().or(offer.action.icon.clone()),
+        separator,
+        deferred_wait,
+        has_submenu: !submenu.is_empty(),
+        primary_action: !is_pure_sub && !submenu.is_empty(),
+        submenu,
+    }
 }
 
 fn offer_label(
@@ -1868,8 +1959,7 @@ pub struct LiveBackend;
 
 impl AppBackend for LiveBackend {
     fn snapshot(&self) -> AppSnapshot {
-        let val = MODEL.lock().unwrap().snapshot_json();
-        serde_json::from_value(val).unwrap_or_default()
+        MODEL.lock().unwrap().snapshot()
     }
 
     fn change(&self, key: &str, value: &str, enabled: bool) -> String {

@@ -256,19 +256,22 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
     let stats_tick = signal(0_u64);
     let main_open = signal(!silent_launch);
     let main_win: Stored<Option<WindowRef>> = stored(None);
-    let prev_ui_scale: Stored<u8> = stored(snapshot.get_untracked().ui_scale);
+    let prev_ui_scale: Stored<u8> = stored(snapshot.with_untracked(|s| s.ui_scale));
     let global_err = signal(None::<String>);
+    let bar_open = signal(false);
 
     // Resize the main window proportionally when the user switches UI scale live.
+    let b_scale_trim = backend.clone();
+    let scale_owner = Owner::current();
     effect(move || {
-        let next_raw = snapshot.get().ui_scale;
-        let changed = prev_ui_scale
+        let next_raw = snapshot.with(|s| s.ui_scale);
+        let (changed, shrunk) = prev_ui_scale
             .try_with(|slot| {
                 let prev = *slot;
                 *slot = next_raw;
-                prev != next_raw
+                (prev != next_raw, next_raw < prev)
             })
-            .unwrap_or(false);
+            .unwrap_or((false, false));
         if !changed {
             return;
         }
@@ -284,9 +287,19 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                 });
             }
         });
+        if shrunk && !headless {
+            let b_trim = b_scale_trim.clone();
+            scale_owner.run(|| {
+                spawn(async move {
+                    timer(Duration::from_millis(250)).await;
+                    if !untracked(|| bar_open.try_get()).unwrap_or(false) {
+                        b_trim.trim_memory();
+                    }
+                });
+            });
+        }
     });
 
-    let bar_open = signal(false);
     let bar_state = signal(ActionBarState::default());
     let result_state = signal(None::<ResultBubbleState>);
     let open_path = signal(Vec::<usize>::new());
@@ -302,9 +315,12 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
         let st = bar_state.get();
         let res = result_state.get();
         let path = open_path.get();
-        let cur_snap = snapshot.get();
-        let cur_bar_size = cur_snap.bar_size;
-        let cur_ui_scale = mioclip_runtime::settings::UiScale::factor_for_u8(cur_snap.ui_scale);
+        let (cur_bar_size, cur_ui_scale) = snapshot.with(|s| {
+            (
+                s.bar_size,
+                mioclip_runtime::settings::UiScale::factor_for_u8(s.ui_scale),
+            )
+        });
         if !is_open || res.is_some() {
             return;
         }
@@ -327,7 +343,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
 
     let updater =
         UpdaterController::new(Arc::clone(&cfg.updater_driver), wall_clock_ms, move || {
-            UpdatePriority::from_str_value(&snapshot.get().update_priority)
+            snapshot.with(|s| UpdatePriority::from_str_value(&s.update_priority))
         });
 
     let backend_snap = backend.clone();
@@ -733,16 +749,17 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
             );
         });
 
-        let snap0 = snapshot.get_untracked();
-        if snap0.shortcut_enabled && !snap0.hotkey.trim().is_empty() {
-            shortcut_ctrl.bind(snap0.hotkey.clone(), true, false);
+        let (shortcut_enabled, hotkey, auto_on, hold_on) =
+            snapshot.with_untracked(|s| (s.shortcut_enabled, s.hotkey.clone(), s.auto, s.hold));
+        if shortcut_enabled && !hotkey.trim().is_empty() {
+            shortcut_ctrl.bind(hotkey.clone(), true, false);
         }
         if silent_launch {
-            let sub_text = if snap0.shortcut_enabled && !snap0.hotkey.is_empty() {
-                format!("{} {}", t("划词即刻弹出，或按"), snap0.hotkey)
-            } else if snap0.auto {
+            let sub_text = if shortcut_enabled && !hotkey.is_empty() {
+                format!("{} {}", t("划词即刻弹出，或按"), hotkey)
+            } else if auto_on {
                 t("选中文本即刻弹出工具条").to_owned()
-            } else if snap0.hold {
+            } else if hold_on {
                 t("长按输入区即可弹出粘贴").to_owned()
             } else {
                 t("点击托盘图标打开主界面").to_owned()
@@ -832,11 +849,12 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                 localize_menu_entries(&mut label.submenu);
                             }
                             let _ = pending_action_exit_rev.try_with(|r| *r = None);
-                            let cur_snap = snapshot.get_untracked();
-                            let cur_bar_size = cur_snap.bar_size;
-                            let cur_ui_scale = mioclip_runtime::settings::UiScale::factor_for_u8(
-                                cur_snap.ui_scale,
-                            );
+                            let (cur_bar_size, cur_ui_scale) = snapshot.with_untracked(|s| {
+                                (
+                                    s.bar_size,
+                                    mioclip_runtime::settings::UiScale::factor_for_u8(s.ui_scale),
+                                )
+                            });
                             let layout = compute_overlay_layout_scaled(
                                 &next_st,
                                 &[],
@@ -863,11 +881,12 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                         ToolbarEvent::Result(res) => {
                             let _ = pending_action_exit_rev.try_with(|r| *r = None);
                             let _ = open_path.try_set(Vec::new());
-                            let cur_snap = snapshot.get_untracked();
-                            let cur_bar_size = cur_snap.bar_size;
-                            let cur_ui_scale = mioclip_runtime::settings::UiScale::factor_for_u8(
-                                cur_snap.ui_scale,
-                            );
+                            let (cur_bar_size, cur_ui_scale) = snapshot.with_untracked(|s| {
+                                (
+                                    s.bar_size,
+                                    mioclip_runtime::settings::UiScale::factor_for_u8(s.ui_scale),
+                                )
+                            });
                             let (wx, wy, tw, th) =
                                 result_bubble_frame_scaled(&res, cur_bar_size, cur_ui_scale);
                             let pl = res.place;
@@ -963,12 +982,12 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                         result_state,
                                         open_path,
                                         ctrl_content.clone(),
-                                        move || snapshot.get().click_feedback,
-                                        move || snapshot.get().tooltip_speed,
-                                        move || snapshot.get().bar_size,
+                                        move || snapshot.with(|s| s.click_feedback),
+                                        move || snapshot.with(|s| s.tooltip_speed),
+                                        move || snapshot.with(|s| s.bar_size),
                                         move || {
                                             mioclip_runtime::settings::UiScale::factor_for_u8(
-                                                snapshot.get().ui_scale,
+                                                snapshot.with(|s| s.ui_scale),
                                             )
                                         },
                                         move |action_id: u32| {
@@ -999,7 +1018,8 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                                     let _ = stats_tick.try_set(n + 1);
                                                 }
                                                 if outcome == "done" {
-                                                    if snapshot.get_untracked().click_feedback == 1
+                                                    if snapshot.with_untracked(|s| s.click_feedback)
+                                                        == 1
                                                     {
                                                         let _ = pending_action_exit_rev
                                                             .try_with(|r| *r = Some(cur.rev));
@@ -1075,7 +1095,8 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                                         return;
                                                     }
                                                     if outcome == "done" {
-                                                        if snapshot.get_untracked().click_feedback
+                                                        if snapshot
+                                                            .with_untracked(|s| s.click_feedback)
                                                             == 1
                                                         {
                                                             let confirm_txt = confirm_label_for(
@@ -1293,12 +1314,14 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                             if let Some((cx, cy)) = b_guard.cursor_pos_dip() {
                                 let st = bar_state.get_untracked();
                                 let path = open_path.get_untracked();
-                                let cur_snap = snapshot.get_untracked();
-                                let cur_bar_size = cur_snap.bar_size;
-                                let cur_ui_scale =
-                                    mioclip_runtime::settings::UiScale::factor_for_u8(
-                                        cur_snap.ui_scale,
-                                    );
+                                let (cur_bar_size, cur_ui_scale) = snapshot.with_untracked(|s| {
+                                    (
+                                        s.bar_size,
+                                        mioclip_runtime::settings::UiScale::factor_for_u8(
+                                            s.ui_scale,
+                                        ),
+                                    )
+                                });
                                 let aabb = overlay_visual_aabb(&compute_overlay_layout_scaled(
                                     &st,
                                     &path,
@@ -1383,6 +1406,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
         // Initial background update check & startup rule subscription sync
         let upd_boot = updater;
         let b_sync_boot = backend.clone();
+        let b_boot_trim = backend.clone();
         let ref_sync_boot = refresh_snapshot.clone();
         spawn(async move {
             timer(Duration::from_millis(1200)).await;
@@ -1393,6 +1417,10 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                 && done.changed
             {
                 ref_sync_boot();
+            }
+            timer(Duration::from_millis(1500)).await;
+            if !untracked(|| bar_open.try_get()).unwrap_or(false) {
+                b_boot_trim.trim_memory();
             }
         });
     }
@@ -1447,26 +1475,27 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
             let sb = sidebar(
                 move || hu_sb(),
                 tab,
-                move || snapshot.get().auto,
-                move || snapshot.get().hold,
+                move || snapshot.with(|s| s.auto),
+                move || snapshot.with(|s| s.hold),
                 move || {
-                    snapshot
-                        .get()
-                        .extensions
-                        .iter()
-                        .filter(|e| e.enabled && e.error.is_none() && !e.separator)
-                        .count()
+                    snapshot.with(|s| {
+                        s.extensions
+                            .iter()
+                            .filter(|e| e.enabled && e.error.is_none() && !e.separator)
+                            .count()
+                    })
                 },
                 move || {
-                    let s = snapshot.get();
-                    let sub_active: usize = s
-                        .subscriptions
-                        .iter()
-                        .filter(|sub| sub.enabled)
-                        .map(|sub| sub.active_count)
-                        .sum();
-                    s.active_rule_count
-                        .unwrap_or(sub_active + s.apps.len() + s.sites.len())
+                    snapshot.with(|s| {
+                        let sub_active: usize = s
+                            .subscriptions
+                            .iter()
+                            .filter(|sub| sub.enabled)
+                            .map(|sub| sub.active_count)
+                            .sum();
+                        s.active_rule_count
+                            .unwrap_or(sub_active + s.apps.len() + s.sites.len())
+                    })
                 },
                 move |idx| {
                     global_err.set(None);
@@ -1623,18 +1652,18 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                     let is_y = ev.key.as_ref().eq_ignore_ascii_case("y")
                         || ev.code.as_ref().eq_ignore_ascii_case("KeyY");
                     if (is_z && ev.modifiers.shift) || (is_y && !ev.modifiers.shift) {
-                        if snapshot.get_untracked().can_redo_layout {
+                        if snapshot.with_untracked(|s| s.can_redo_layout) {
                             ch_root_key("redoLayout", "", true);
                         }
                     } else if is_z
                         && !ev.modifiers.shift
-                        && snapshot.get_untracked().can_undo_layout
+                        && snapshot.with_untracked(|s| s.can_undo_layout)
                     {
                         ch_root_key("undoLayout", "", true);
                     }
                 })
                 .bg(
-                    move || match WindowMaterial::parse(&snapshot.get().material) {
+                    move || match snapshot.with(|s| WindowMaterial::parse(&s.material)) {
                         WindowMaterial::None => theme().background,
                         WindowMaterial::Hud => AdaptiveColor::new(
                             rgb(0xF4F5F7).opacity(0.48),
@@ -1670,8 +1699,19 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
             let zoom_ref_eff = zoom_ref;
             let zoom_ref_scroll = zoom_ref;
             let zoom_owner = Owner::current();
+            let prev_zoom_scale: Stored<f32> = stored(1.0);
             effect(move || {
                 let sc = crate::ui::surface::ui_scale();
+                let should_apply = prev_zoom_scale
+                    .try_with(|slot| {
+                        let prev = *slot;
+                        *slot = sc;
+                        sc > 1.001 || (prev - sc).abs() > 0.001
+                    })
+                    .unwrap_or(sc > 1.001);
+                if !should_apply {
+                    return;
+                }
                 zoom_ref_eff.zoom_to(sc, Some(point(px(0.0), px(0.0))), false);
                 zoom_ref_eff.scroll_to(point(px(0.0), px(0.0)), false);
                 let zr_tick = zoom_ref_eff;
@@ -1718,7 +1758,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
     let b_trim = backend.clone();
     let b_open_ch = backend;
     let init_scale =
-        mioclip_runtime::settings::UiScale::factor_for_u8(snapshot.get_untracked().ui_scale);
+        mioclip_runtime::settings::UiScale::factor_for_u8(snapshot.with_untracked(|s| s.ui_scale));
     let main_window_el = app_window()
         .id("main")
         .kind(WindowKind::Normal)
@@ -1730,8 +1770,12 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
         .default_position(WindowPosition::Center)
         .open(move || main_open.get())
         .attributes(move || {
-            let mat = WindowMaterial::parse(&snapshot.get().material);
-            let sc = mioclip_runtime::settings::UiScale::factor_for_u8(snapshot.get().ui_scale);
+            let (mat, sc) = snapshot.with(|s| {
+                (
+                    WindowMaterial::parse(&s.material),
+                    mioclip_runtime::settings::UiScale::factor_for_u8(s.ui_scale),
+                )
+            });
             let mut attrs = WindowAttributes::for_kind(WindowKind::Normal);
             attrs.close_on_press = Some(false);
             attrs.min_size = Some(Some(size(px(760.0), px(500.0))));

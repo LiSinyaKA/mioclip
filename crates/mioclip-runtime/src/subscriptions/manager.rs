@@ -17,6 +17,42 @@ use super::{
     SubscriptionStoreFile, SyncUpdate, now_ms, write_atomic,
 };
 
+/// Typed rule summary emitted directly for UI snapshots without JSON round-trips.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleItemSummary {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub kind: String,
+    pub mode: Option<String>,
+    pub enabled: bool,
+    pub status: String,
+    pub compat_reason: Option<String>,
+    pub required_version: Option<String>,
+    pub summary: String,
+}
+
+/// Typed subscription summary emitted directly for UI snapshots without JSON round-trips.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleSubscriptionSummary {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub author: Option<String>,
+    pub homepage: Option<String>,
+    pub version: String,
+    pub url: Option<String>,
+    pub is_local: bool,
+    pub enabled: bool,
+    pub last_synced_ms: Option<u64>,
+    pub last_error: Option<String>,
+    pub last_error_code: Option<String>,
+    pub active_count: usize,
+    pub total_count: usize,
+    pub incompatible_count: usize,
+    pub rules: Vec<RuleItemSummary>,
+}
+
 /// Manages rule subscriptions, disk cache, and compiled runtime rules on disk.
 #[derive(Debug)]
 pub struct SubscriptionManager {
@@ -479,6 +515,95 @@ impl SubscriptionManager {
             Some(probe.ticket.as_str()),
             existing.map(|m| m.version.as_str()),
         )
+    }
+
+    /// Number of installed rule subscriptions (avoids serializing manifests just to count them).
+    pub fn subscription_count(&self) -> usize {
+        self.records.len()
+    }
+
+    /// Returns typed summaries for all installed subscriptions without JSON round-trips.
+    pub fn describe_summaries(&self, english: bool) -> Vec<RuleSubscriptionSummary> {
+        self.records
+            .iter()
+            .map(|rec| {
+                if let Some(manifest) = self.manifests.get(&rec.id) {
+                    let mut active_count = 0usize;
+                    let mut incompatible_count = 0usize;
+                    let mut rules = Vec::with_capacity(manifest.items.len());
+                    for item in &manifest.items {
+                        if item.is_active() {
+                            active_count += 1;
+                        }
+                        if item.status != RuleSupportStatus::Supported {
+                            incompatible_count += 1;
+                        }
+                        let status = match item.status {
+                            RuleSupportStatus::Supported => "supported",
+                            RuleSupportStatus::UpgradeRequired => "upgrade_required",
+                            RuleSupportStatus::Unsupported => "unsupported",
+                        };
+                        rules.push(RuleItemSummary {
+                            id: item.id.clone(),
+                            name: item.name.resolve(english).to_owned(),
+                            description: item
+                                .description
+                                .as_ref()
+                                .map(|d| d.resolve(english).to_owned())
+                                .unwrap_or_default(),
+                            kind: item.kind.as_str().to_owned(),
+                            mode: item.mode.map(|m: AppCaptureMode| m.as_str().to_owned()),
+                            enabled: item.enabled,
+                            status: status.to_owned(),
+                            compat_reason: item.compat_reason.clone(),
+                            required_version: item.required_version.clone(),
+                            summary: item.summary(),
+                        });
+                    }
+                    RuleSubscriptionSummary {
+                        id: manifest.id.clone(),
+                        name: manifest.name.resolve(english).to_owned(),
+                        description: manifest
+                            .description
+                            .as_ref()
+                            .map(|d| d.resolve(english).to_owned())
+                            .unwrap_or_default(),
+                        author: manifest.author.clone(),
+                        homepage: manifest.homepage.clone(),
+                        version: manifest.version.clone(),
+                        url: rec.url.clone(),
+                        is_local: rec.url.is_none(),
+                        enabled: rec.enabled,
+                        last_synced_ms: rec.last_synced_ms,
+                        last_error: rec.last_error.clone(),
+                        last_error_code: rec.last_error_code.clone(),
+                        active_count,
+                        total_count: manifest.items.len(),
+                        incompatible_count,
+                        rules,
+                    }
+                } else {
+                    RuleSubscriptionSummary {
+                        id: rec.id.clone(),
+                        name: rec.id.clone(),
+                        description: String::new(),
+                        author: None,
+                        homepage: None,
+                        version: String::new(),
+                        url: rec.url.clone(),
+                        is_local: rec.url.is_none(),
+                        enabled: rec.enabled,
+                        last_synced_ms: rec.last_synced_ms,
+                        last_error: rec.last_error.clone(),
+                        last_error_code: rec.last_error_code.clone(),
+                        active_count: 0,
+                        total_count: 0,
+                        incompatible_count: 0,
+                        rules: Vec::new(),
+                    }
+                }
+            })
+            .collect()
     }
 
     /// Serializes all installed subscriptions for the UI snapshot.

@@ -375,7 +375,27 @@ impl UsageStats {
         self.enqueue_save();
     }
 
-    /// Compact today-only payload embedded inside `Model::snapshot()`.
+    /// Compact today-only typed summary embedded inside `Model::snapshot()`.
+    pub fn today_summary_typed(&mut self, now: LocalNow) -> crate::backend::types::TodayStats {
+        if self.ensure_current(now) {
+            self.enqueue_save();
+        }
+        let Some(today) = self.days.get(&now.day_key()) else {
+            return crate::backend::types::TodayStats::default();
+        };
+        crate::backend::types::TodayStats {
+            popups: today.popups,
+            runs: today.runs,
+            extensions: today
+                .extensions
+                .iter()
+                .map(|(k, &v)| (k.clone(), v))
+                .collect(),
+        }
+    }
+
+    /// Compact today-only payload embedded inside JSON views.
+    #[cfg(test)]
     pub fn today_summary(&mut self, now: LocalNow) -> Value {
         if self.ensure_current(now) {
             self.enqueue_save();

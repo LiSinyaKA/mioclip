@@ -15,33 +15,51 @@ pub const MAX_CUSTOM_ICON_BYTES: usize = crate::ui::icons::MAX_INLINE_SVG_BYTES;
 #[cfg(test)]
 mod tests;
 
-pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
+pub fn describe_item(
+    entry: &ExtensionEntry,
+    settings: &Settings,
+) -> crate::backend::types::ExtensionItem {
+    use crate::backend::types::{
+        ChoiceItem, ExtensionField, ExtensionItem, ListSubField, TokenChoice,
+    };
+
     let id = entry_id(entry);
     let merged_stored = settings.merged_extension_options_for(&id);
     let stored = merged_stored.as_ref();
     let ext = entry.extension.as_ref();
-    let fields: Vec<_> = ext
+    let fields: Vec<ExtensionField> = ext
         .into_iter()
         .flat_map(|e| &e.options)
         .map(|def| {
-            let mut item = json!({
-                "id": def.identifier,
-                "label": def.label.as_ref().unwrap_or(&def.identifier),
-                "hint": def.description,
-            });
+            let mut field = ExtensionField {
+                id: def.identifier.clone(),
+                label: def.label.as_ref().unwrap_or(&def.identifier).clone(),
+                hint: def.description.clone(),
+                kind: String::new(),
+                value: None,
+                choices: None,
+                filters: None,
+                configured: false,
+                integer: false,
+                min: None,
+                max: None,
+                step: None,
+                unit: None,
+                tokens: None,
+                item_label: None,
+                list_fields: None,
+            };
             let kind = match &def.kind {
                 OptionType::String { multiline, tokens } => {
                     if !tokens.is_empty() {
-                        item["tokens"] = Value::Array(
+                        field.tokens = Some(
                             tokens
                                 .iter()
-                                .map(|t| {
-                                    json!({
-                                        "token": t.token,
-                                        "label": t.label,
-                                        "hint": t.hint,
-                                        "group": t.group,
-                                    })
+                                .map(|t| TokenChoice {
+                                    token: t.token.clone(),
+                                    label: t.label.clone(),
+                                    hint: t.hint.clone(),
+                                    group: t.group.clone(),
                                 })
                                 .collect(),
                         );
@@ -55,11 +73,11 @@ pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
                     step,
                     unit,
                 } => {
-                    item["integer"] = json!(*integer);
-                    item["min"] = json!(min);
-                    item["max"] = json!(max);
-                    item["step"] = json!(step);
-                    item["unit"] = json!(unit);
+                    field.integer = *integer;
+                    field.min = *min;
+                    field.max = *max;
+                    field.step = *step;
+                    field.unit = unit.clone();
                     "number"
                 }
                 OptionType::Range {
@@ -69,58 +87,65 @@ pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
                     step,
                     unit,
                 } => {
-                    item["integer"] = json!(*integer);
-                    item["min"] = json!(min);
-                    item["max"] = json!(max);
-                    item["step"] = json!(step);
-                    item["unit"] = json!(unit);
+                    field.integer = *integer;
+                    field.min = Some(*min);
+                    field.max = Some(*max);
+                    field.step = *step;
+                    field.unit = unit.clone();
                     "range"
                 }
                 OptionType::Path { filters, .. } => {
-                    item["filters"] = Value::Array(filters.iter().map(|v| json!(v)).collect());
+                    field.filters = Some(filters.clone());
                     "path"
                 }
                 OptionType::Boolean => "toggle",
                 OptionType::Multiple { values, labels } => {
-                    item["choices"] = Value::Array(
+                    field.choices = Some(
                         values
                             .iter()
                             .enumerate()
-                            .map(
-                                |(i, v)| json!({ "value": v, "label": labels.get(i).unwrap_or(v) }),
-                            )
+                            .map(|(i, v)| ChoiceItem {
+                                value: v.clone(),
+                                label: labels.get(i).unwrap_or(v).clone(),
+                            })
                             .collect(),
                     );
                     "choice"
                 }
                 OptionType::List { fields, item_label } => {
-                    if let Some(lbl) = item_label {
-                        item["itemLabel"] = json!(lbl);
-                    }
-                    item["listFields"] = Value::Array(
+                    field.item_label = item_label.clone();
+                    field.list_fields = Some(
                         fields
                             .iter()
                             .map(|f| {
-                                let mut sub = json!({
-                                    "id": f.identifier,
-                                    "label": f.label.as_ref().unwrap_or(&f.identifier),
-                                    "placeholder": f.placeholder,
-                                    "defaultValue": f.default_value,
-                                    "required": f.required,
-                                });
+                                let mut sub = ListSubField {
+                                    id: f.identifier.clone(),
+                                    label: f.label.as_ref().unwrap_or(&f.identifier).clone(),
+                                    placeholder: f.placeholder.clone(),
+                                    kind: String::new(),
+                                    choices: None,
+                                    filters: None,
+                                    default_value: f.default_value.clone(),
+                                    required: f.required,
+                                    fallback_field: None,
+                                    integer: false,
+                                    min: None,
+                                    max: None,
+                                    step: None,
+                                    unit: None,
+                                    tokens: None,
+                                };
                                 let fkind = match &f.kind {
                                     ListFieldKind::String { multiline, tokens } => {
                                         if !tokens.is_empty() {
-                                            sub["tokens"] = Value::Array(
+                                            sub.tokens = Some(
                                                 tokens
                                                     .iter()
-                                                    .map(|t| {
-                                                        json!({
-                                                            "token": t.token,
-                                                            "label": t.label,
-                                                            "hint": t.hint,
-                                                            "group": t.group,
-                                                        })
+                                                    .map(|t| TokenChoice {
+                                                        token: t.token.clone(),
+                                                        label: t.label.clone(),
+                                                        hint: t.hint.clone(),
+                                                        group: t.group.clone(),
                                                     })
                                                     .collect(),
                                             );
@@ -134,11 +159,11 @@ pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
                                         step,
                                         unit,
                                     } => {
-                                        sub["integer"] = json!(*integer);
-                                        sub["min"] = json!(min);
-                                        sub["max"] = json!(max);
-                                        sub["step"] = json!(step);
-                                        sub["unit"] = json!(unit);
+                                        sub.integer = *integer;
+                                        sub.min = *min;
+                                        sub.max = *max;
+                                        sub.step = *step;
+                                        sub.unit = unit.clone();
                                         "number"
                                     }
                                     ListFieldKind::Range {
@@ -148,41 +173,37 @@ pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
                                         step,
                                         unit,
                                     } => {
-                                        sub["integer"] = json!(*integer);
-                                        sub["min"] = json!(min);
-                                        sub["max"] = json!(max);
-                                        sub["step"] = json!(step);
-                                        sub["unit"] = json!(unit);
+                                        sub.integer = *integer;
+                                        sub.min = Some(*min);
+                                        sub.max = Some(*max);
+                                        sub.step = *step;
+                                        sub.unit = unit.clone();
                                         "range"
                                     }
                                     ListFieldKind::Boolean => "toggle",
                                     ListFieldKind::Multiple { values, labels } => {
-                                        sub["choices"] = Value::Array(
+                                        sub.choices = Some(
                                             values
                                                 .iter()
                                                 .enumerate()
-                                                .map(|(i, v)| {
-                                                    json!({
-                                                        "value": v,
-                                                        "label": labels.get(i).unwrap_or(v),
-                                                    })
+                                                .map(|(i, v)| ChoiceItem {
+                                                    value: v.clone(),
+                                                    label: labels.get(i).unwrap_or(v).clone(),
                                                 })
                                                 .collect(),
                                         );
                                         "choice"
                                     }
                                     ListFieldKind::Path { filters } => {
-                                        sub["filters"] = Value::Array(
-                                            filters.iter().map(|v| json!(v)).collect(),
-                                        );
+                                        sub.filters = Some(filters.clone());
                                         "path"
                                     }
                                     ListFieldKind::Icon { fallback_field } => {
-                                        sub["fallbackField"] = json!(fallback_field);
+                                        sub.fallback_field = fallback_field.clone();
                                         "icon"
                                     }
                                 };
-                                sub["kind"] = json!(fkind);
+                                sub.kind = fkind.to_owned();
                                 sub
                             })
                             .collect(),
@@ -192,16 +213,15 @@ pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
                 OptionType::Secret => "secret",
                 OptionType::Heading => "heading",
             };
-            item["kind"] = json!(kind);
+            field.kind = kind.to_owned();
             if matches!(def.kind, OptionType::Secret) {
-                let is_configured = stored
+                field.configured = stored
                     .and_then(|m| m.get(&def.identifier))
                     .is_some_and(|v| !v.trim().is_empty());
-                item["configured"] = json!(is_configured);
             } else if !matches!(def.kind, OptionType::Heading) {
-                item["value"] = json!(catalog::option_value(def, stored));
+                field.value = Some(catalog::option_value(def, stored));
             }
-            item
+            field
         })
         .collect();
     let folder = is_folder(entry)
@@ -213,40 +233,45 @@ pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
         .iter()
         .find(|f| f.items.iter().any(|child| child == &id))
         .map(|f| f.id.clone());
-    let folder_default_icon = "folder".to_owned();
     let (default_icon, custom_icon) = if let Some(folder) = folder {
         let custom = folder
             .icon
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "folder");
-        (Some(&folder_default_icon), custom)
+            .filter(|s| !s.is_empty() && *s != "folder")
+            .map(str::to_owned);
+        (Some("folder".to_owned()), custom)
     } else {
         let default = ext
-            .and_then(|e| e.icon.as_ref())
-            .or_else(|| ext.and_then(|e| e.actions.first().and_then(|a| a.icon.as_ref())));
-        let custom = settings.extension_icons.get(&id).map(String::as_str);
+            .and_then(|e| e.icon.clone())
+            .or_else(|| ext.and_then(|e| e.actions.first().and_then(|a| a.icon.clone())));
+        let custom = settings.extension_icons.get(&id).cloned();
         (default, custom)
     };
-    let icon = custom_icon.or_else(|| default_icon.map(String::as_str));
-    json!({
-        "version": ext.and_then(|e| e.version.as_ref()),
-        "online": settings.extension_sources.contains_key(&id),
-        "id": id,
-        "name": entry.name,
-        "enabled": entry.is_enabled(),
-        "builtin": is_builtin(entry),
-        "error": entry.error,
-        "separator": is_separator(entry),
-        "folder": is_folder(entry),
-        "folderItems": folder_items,
-        "parentFolder": parent_folder,
-        "icon": icon,
-        "customIcon": custom_icon,
-        "defaultIcon": default_icon,
-        "description": ext.and_then(|e| e.description.as_ref()),
-        "fields": fields,
-    })
+    let icon = custom_icon.clone().or_else(|| default_icon.clone());
+    ExtensionItem {
+        version: ext.and_then(|e| e.version.clone()),
+        online: settings.extension_sources.contains_key(&id),
+        id,
+        name: entry.name.clone(),
+        enabled: entry.is_enabled(),
+        builtin: is_builtin(entry),
+        error: entry.error.clone(),
+        separator: is_separator(entry),
+        folder: is_folder(entry),
+        folder_items,
+        parent_folder,
+        icon,
+        custom_icon,
+        default_icon,
+        description: ext.and_then(|e| e.description.clone()),
+        fields,
+    }
+}
+
+#[cfg(test)]
+pub fn describe(entry: &ExtensionEntry, settings: &Settings) -> Value {
+    serde_json::to_value(describe_item(entry, settings)).unwrap_or_default()
 }
 
 pub fn move_to(
