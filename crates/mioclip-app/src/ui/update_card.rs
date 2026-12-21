@@ -111,45 +111,101 @@ pub fn update_card(
                         | UpdatePhase::Failed
                 );
 
+                let action_buttons = view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(show_check.then(|| {
+                        choice(
+                            None,
+                            move || SharedString::from(tr("检查更新", "Check for updates")),
+                            false,
+                            false,
+                            move || ctrl.check_in_background(true),
+                        )
+                    }))
+                    .child(
+                        (phase == UpdatePhase::Available
+                            && avail.as_ref().is_some_and(|a| a.can_install))
+                        .then(|| {
+                            choice(
+                                None,
+                                move || SharedString::from(tr("下载更新", "Download update")),
+                                true,
+                                false,
+                                move || ctrl.download_in_background(),
+                            )
+                        }),
+                    )
+                    .child((phase == UpdatePhase::Downloading).then(|| {
+                        choice(
+                            None,
+                            move || SharedString::from(tr("取消下载", "Cancel download")),
+                            false,
+                            false,
+                            move || ctrl.cancel(),
+                        )
+                    }))
+                    .child((phase == UpdatePhase::Ready).then(|| {
+                        choice(
+                            None,
+                            move || {
+                                SharedString::from(if english() {
+                                    "Install and restart"
+                                } else {
+                                    "安装并重启"
+                                })
+                            },
+                            true,
+                            false,
+                            move || ctrl.install_in_background(),
+                        )
+                    }));
+
                 view()
                     .gap(px(12.0))
                     .child(
                         view()
                             .flex_row()
                             .items_center()
-                            .gap_2()
-                            .child(avail.is_some().then(|| {
-                                view()
-                                    .w_2()
-                                    .h_2()
-                                    .rounded_full()
-                                    .bg(move || theme().destructive)
-                            }))
+                            .justify_between()
+                            .gap(px(12.0))
                             .child(
-                                text(status_txt)
-                                    .text_size(px(14.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(text_primary),
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .gap(px(3.0))
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(avail.is_some().then(|| {
+                                                view()
+                                                    .w_2()
+                                                    .h_2()
+                                                    .rounded_full()
+                                                    .bg(move || theme().destructive)
+                                            }))
+                                            .child(
+                                                text(status_txt)
+                                                    .text_size(px(14.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(text_primary),
+                                            )
+                                            .child(avail.as_ref().map(|a| {
+                                                text(format!("v{}", a.version))
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(move || theme().primary)
+                                            })),
+                                    )
+                                    .child(source_stamp.map(|st| {
+                                        text(st).text_size(px(12.0)).text_color(text_muted)
+                                    })),
                             )
-                            .child(avail.as_ref().map(|a| {
-                                text(format!("v{}", a.version))
-                                    .text_size(px(13.0))
-                                    .text_color(move || theme().primary)
-                            })),
-                    )
-                    .child(
-                        source_stamp.map(|st| text(st).text_size(px(12.0)).text_color(text_muted)),
-                    )
-                    .child(
-                        avail
-                            .as_ref()
-                            .and_then(|a| a.notes.as_ref())
-                            .filter(|notes| !notes.trim().is_empty())
-                            .map(|notes| {
-                                text(notes.clone())
-                                    .text_size(px(13.0))
-                                    .text_color(text_primary)
-                            }),
+                            .child(action_buttons),
                     )
                     .child(avail.as_ref().filter(|a| !a.can_install).map(|_| {
                         text(|| {
@@ -219,59 +275,36 @@ pub fn update_card(
                             .text_color(move || theme().destructive)
                     }))
                     .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .justify_end()
-                            .gap_2()
-                            .child(show_check.then(|| {
-                                choice(
-                                    None,
-                                    move || SharedString::from(tr("检查更新", "Check for updates")),
-                                    false,
-                                    false,
-                                    move || ctrl.check_in_background(true),
-                                )
-                            }))
-                            .child(
-                                (phase == UpdatePhase::Available
-                                    && avail.as_ref().is_some_and(|a| a.can_install))
-                                .then(|| {
-                                    choice(
-                                        None,
-                                        move || {
-                                            SharedString::from(tr("下载更新", "Download update"))
-                                        },
-                                        true,
-                                        false,
-                                        move || ctrl.download_in_background(),
-                                    )
-                                }),
-                            )
-                            .child((phase == UpdatePhase::Downloading).then(|| {
-                                choice(
-                                    None,
-                                    move || SharedString::from(tr("取消下载", "Cancel download")),
-                                    false,
-                                    false,
-                                    move || ctrl.cancel(),
-                                )
-                            }))
-                            .child((phase == UpdatePhase::Ready).then(|| {
-                                choice(
-                                    None,
-                                    move || {
-                                        SharedString::from(if english() {
-                                            "Install and restart"
-                                        } else {
-                                            "安装并重启"
+                        avail
+                            .as_ref()
+                            .and_then(|a| a.notes.as_ref())
+                            .filter(|notes| !notes.trim().is_empty())
+                            .map(|notes| {
+                                view()
+                                    .rounded(px(10.0))
+                                    .border_1()
+                                    .border_color(move || theme().border)
+                                    .bg(AdaptiveColor::new(
+                                        rgb(0x000000).opacity(0.025),
+                                        rgb(0xFFFFFF).opacity(0.04),
+                                    ))
+                                    .p_3()
+                                    .gap(px(6.0))
+                                    .child(
+                                        text(|| {
+                                            SharedString::from(tr("更新日志", "Release notes"))
                                         })
-                                    },
-                                    true,
-                                    false,
-                                    move || ctrl.install_in_background(),
-                                )
-                            })),
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(text_muted),
+                                    )
+                                    .child(
+                                        text(notes.clone())
+                                            .text_size(px(12.5))
+                                            .line_height(px(19.0))
+                                            .text_color(text_primary),
+                                    )
+                            }),
                     )
             })
         }));
