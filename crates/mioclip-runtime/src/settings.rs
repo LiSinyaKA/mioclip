@@ -1657,7 +1657,12 @@ mod tests {
                 mioclip_core::AppRule::pure_uia("excel.exe"),
             ],
             other_platform_app_rules: [(
-                "macos".into(),
+                (if cfg!(target_os = "macos") {
+                    "windows"
+                } else {
+                    "macos"
+                })
+                .into(),
                 vec![mioclip_core::AppRule::disabled("com.apple.Preview")],
             )]
             .into(),

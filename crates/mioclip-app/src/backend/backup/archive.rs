@@ -745,6 +745,11 @@ mod tests {
         fs::create_dir_all(dir.path().join("rules")).unwrap();
         fs::write(dir.path().join("rules/local-pack.json"), "{\"ok\":true}").unwrap();
 
+        let other_os = if cfg!(target_os = "macos") {
+            "windows"
+        } else {
+            "macos"
+        };
         let original_prefs = Settings {
             theme: 1,
             language: 2,
@@ -752,7 +757,7 @@ mod tests {
             hotkey: "Ctrl+Alt+A".into(),
             excluded_urls: vec!["figma.com".into()],
             other_platform_app_rules: [(
-                "macos".into(),
+                other_os.into(),
                 vec![mioclip_core::AppRule::disabled("com.apple.Preview")],
             )]
             .into(),
@@ -804,7 +809,7 @@ mod tests {
         assert_eq!(reloaded.excluded_urls, vec!["figma.com"]);
         assert_eq!(reloaded.hotkey, "Ctrl+Shift+K");
         assert_eq!(
-            reloaded.other_platform_app_rules["macos"][0].pattern,
+            reloaded.other_platform_app_rules[other_os][0].pattern,
             "com.apple.Preview"
         );
         assert!(ext_a.join("Config.yaml").is_file());

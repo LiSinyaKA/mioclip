@@ -1023,6 +1023,7 @@ mod tests {
         });
     }
 
+    #[cfg(windows)]
     #[test]
     fn legacy_nsh_install_upgrades_seamlessly_to_slim_archive() {
         let dir = tempfile::tempdir().unwrap();
