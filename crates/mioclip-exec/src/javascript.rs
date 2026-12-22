@@ -776,6 +776,7 @@ pub(super) fn run_outcome(
                     .to_string();
                 }
 
+                #[cfg(windows)]
                 let show_window = parse_show_window(&opts_json);
                 let stdin_text = parse_stdin(&opts_json);
                 let mut command = Command::new(&cmd);
@@ -906,6 +907,7 @@ pub(super) fn run_outcome(
         let spawn_fn = Function::new(
             ctx.clone(),
             move |cmd: String, args_json: String, opts_json: String| -> String {
+                #[cfg(windows)]
                 let show_window = parse_show_window(&opts_json);
                 let stdin_text = parse_stdin(&opts_json);
                 let mut command = Command::new(&cmd);
@@ -2044,6 +2046,7 @@ fn parse_cwd(opts_json: &str) -> Option<String> {
     (!expanded.trim().is_empty()).then_some(expanded)
 }
 
+#[cfg(windows)]
 fn parse_show_window(opts_json: &str) -> bool {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(opts_json) else {
         return false;
