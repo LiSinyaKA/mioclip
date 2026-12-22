@@ -357,6 +357,7 @@ fn capture_at_cursor(engine: &Engine) -> Option<Selection> {
     if let Some(fg_hwnd) = fg {
         win::wake_chromium_uia(fg_hwnd);
     }
+    #[allow(clippy::unnecessary_cast)]
     let hwnd = fg.map_or(0, |h| h.0 as isize);
     let trigger = Trigger {
         kind: TriggerKind::Drag,
