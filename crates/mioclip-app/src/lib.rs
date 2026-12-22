@@ -347,6 +347,7 @@ pub fn PopClipParityOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> i
                                 preview: false,
                                 image_svg: None,
                                 image_data_uri: None,
+                                image_file_path: None,
                                 image_size: None,
                                 work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
                             }));
@@ -369,6 +370,7 @@ pub fn PopClipParityOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> i
                                 preview: true,
                                 image_svg: None,
                                 image_data_uri: None,
+                                image_file_path: None,
                                 image_size: None,
                                 work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
                             }));
@@ -391,6 +393,7 @@ pub fn PopClipParityOverlayFixture(_props: EmptyProps, _cx: Scope<NoEvent>) -> i
                                 preview: false,
                                 image_svg: None,
                                 image_data_uri: None,
+                                image_file_path: None,
                                 image_size: None,
                                 work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
                             }));

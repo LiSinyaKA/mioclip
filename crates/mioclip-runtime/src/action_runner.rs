@@ -51,6 +51,7 @@ pub enum ActionFeedback {
     Image {
         svg: Option<String>,
         data_uri: Option<String>,
+        file_path: Option<String>,
         caption: String,
         width: u16,
         height: u16,
@@ -263,6 +264,7 @@ where
         Ok(mioclip_exec::Effect::ShowImage {
             svg,
             data_uri,
+            file_path,
             caption,
             width,
             height,
@@ -271,6 +273,7 @@ where
                 action = %action.title,
                 has_svg = svg.is_some(),
                 has_data_uri = data_uri.is_some(),
+                has_file_path = file_path.is_some(),
                 width,
                 height,
                 "action produced UI image card"
@@ -278,6 +281,7 @@ where
             on_feedback(ActionFeedback::Image {
                 svg,
                 data_uri,
+                file_path,
                 caption,
                 width,
                 height,
@@ -387,6 +391,7 @@ pub fn run_module_action_with_callbacks<E>(
         Ok(mioclip_exec::Effect::ShowImage {
             svg,
             data_uri,
+            file_path,
             caption,
             width,
             height,
@@ -394,6 +399,7 @@ pub fn run_module_action_with_callbacks<E>(
             on_feedback(ActionFeedback::Image {
                 svg,
                 data_uri,
+                file_path,
                 caption,
                 width,
                 height,

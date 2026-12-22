@@ -425,6 +425,7 @@ if (typeof __target.keyCombo === "string" && __target.keyCombo.trim()) {{
         return Ok(Effect::ShowImage {
             svg: img.svg,
             data_uri: img.data_uri,
+            file_path: img.file_path,
             caption: img.caption,
             width: img.width,
             height: img.height,

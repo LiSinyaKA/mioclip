@@ -2450,6 +2450,7 @@ mioclip.fetch({url_json}, {{
                     preview,
                     image_svg: None,
                     image_data_uri: None,
+                    image_file_path: None,
                     image_size: None,
                     work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
                 }));
@@ -2658,5 +2659,404 @@ mioclip.fetch({url_json}, {{
         "expected stream to abort early, but server sent {sent_count}/15 chunks"
     );
 
+    Ok(())
+}
+
+#[test]
+fn show_image_e2e_local_file_data_uri_svg_4096_limit_and_async_copy() -> Result<(), String> {
+    use base64::Engine as _;
+    use mioclip_app::ui::action_bar::{
+        ActionBarState, BarPlace, ResultBubbleState, ResultCopyPayload, SelectionBarController,
+        selection_bar_overlay,
+    };
+    use nsh_core::prelude::*;
+
+    fn run_js_image(script: String) -> mioclip_exec::Effect {
+        let opts = std::collections::HashMap::new();
+        let inv = mioclip_exec::Invocation {
+            full_text: "img",
+            matched: "img",
+            html: None,
+            markdown: None,
+            options: &opts,
+            boolean_options: None,
+            number_options: None,
+            item: None,
+            modifiers: mioclip_ext::keycombo::Modifiers::default(),
+            can_paste: false,
+            can_cut: false,
+            app_name: "test",
+            process: "test.exe",
+            copy_shortcut: mioclip_core::manifest::CopyShortcut::default(),
+            paste_shortcut: mioclip_core::manifest::PasteShortcut::default(),
+            paste_settle_ms: None,
+        };
+        let action = mioclip_ext::CompiledAction {
+            title: "Show Image".into(),
+            identifier: None,
+            icon: None,
+            matcher: mioclip_ext::Matcher::default(),
+            kind: mioclip_ext::runtime::CompiledKind::JavaScript {
+                source: mioclip_ext::ScriptSource::Inline(script),
+            },
+            before: None,
+            after: None,
+            stay_visible: false,
+            capture_html: false,
+            restore_pasteboard: false,
+            from_option: None,
+            icon_field: None,
+            title_field: None,
+            submenu_option: None,
+            auto_unwrap: true,
+            submenu: Vec::new(),
+            base: None,
+        };
+        mioclip_exec::run(&action, &inv).expect("run showImage JS action")
+    }
+
+    let dir = std::env::temp_dir().join(format!("mioclip_show_img_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    // 1. Real 2048x1536 JPEG
+    let jpg_path = dir.join("large.jpg");
+    let jpg_img = image::RgbImage::from_fn(2048, 1536, |x, y| {
+        image::Rgb([((x * 3) & 0xFF) as u8, ((y * 5) & 0xFF) as u8, 120])
+    });
+    jpg_img
+        .save_with_format(&jpg_path, image::ImageFormat::Jpeg)
+        .expect("save 2048x1536 jpeg");
+    let jpg_bytes = std::fs::read(&jpg_path).expect("read jpeg bytes");
+
+    // 2. Real 120x90 PNG for base64 data URI
+    let png_path = dir.join("sample.png");
+    let png_img = image::RgbaImage::from_fn(120, 90, |x, y| {
+        image::Rgba([(x & 0xFF) as u8, (y & 0xFF) as u8, 200, 255])
+    });
+    png_img
+        .save_with_format(&png_path, image::ImageFormat::Png)
+        .expect("save png");
+    let png_bytes = std::fs::read(&png_path).expect("read png bytes");
+    let png_uri = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&png_bytes)
+    );
+
+    // 3. Valid 16x16 GIF89a
+    let gif_path = dir.join("anim.gif");
+    let gif_bytes: Vec<u8> = vec![
+        b'G', b'I', b'F', b'8', b'9', b'a', 16, 0, 16, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255, 0x2C,
+        0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3B,
+    ];
+    std::fs::write(&gif_path, &gif_bytes).expect("write gif");
+
+    // 4. Oversized 4097x16 PNG header (both local file & data URI)
+    let oversized_path = dir.join("oversized.png");
+    let mut oversized_hdr = Vec::with_capacity(24);
+    oversized_hdr.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    oversized_hdr.extend_from_slice(&13u32.to_be_bytes());
+    oversized_hdr.extend_from_slice(b"IHDR");
+    oversized_hdr.extend_from_slice(&4097u32.to_be_bytes());
+    oversized_hdr.extend_from_slice(&16u32.to_be_bytes());
+    std::fs::write(&oversized_path, &oversized_hdr).expect("write oversized png");
+    let oversized_uri = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&oversized_hdr)
+    );
+
+    // 5. Inline SVG
+    let svg_markup = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" fill="#000"/></svg>"##;
+
+    // Verify QuickJS -> media.rs returns the optimal variant without base64 for local rasters
+    let jpg_eff = run_js_image(format!(
+        "mioclip.showImage({}, {{ caption: 'JPG-FILE', width: 320, height: 240 }});",
+        serde_json::to_string(&jpg_path.to_string_lossy()).unwrap()
+    ));
+    let jpg_resolved_path = match jpg_eff {
+        mioclip_exec::Effect::ShowImage {
+            svg: None,
+            data_uri: None,
+            file_path: Some(p),
+            caption,
+            width: 320,
+            height: 240,
+        } => {
+            assert_eq!(caption, "JPG-FILE");
+            p
+        }
+        other => panic!("expected local JPG FilePath effect, got {other:?}"),
+    };
+    let jpg_loc = nsh_core::image::loader::resolve(&jpg_resolved_path, None)
+        .expect("nsh loader should resolve local JPG path");
+    let jpg_loaded = nsh_core::image::loader::read_now(&jpg_loc, &Default::default())
+        .expect("nsh loader should read local JPG bytes");
+    assert_eq!(jpg_loaded.bytes(), jpg_bytes.as_slice());
+
+    let gif_eff = run_js_image(format!(
+        "mioclip.showImage({}, {{ caption: 'GIF-FILE', width: 160, height: 160 }});",
+        serde_json::to_string(&gif_path.to_string_lossy()).unwrap()
+    ));
+    let gif_resolved_path = match gif_eff {
+        mioclip_exec::Effect::ShowImage {
+            svg: None,
+            data_uri: None,
+            file_path: Some(p),
+            caption,
+            ..
+        } => {
+            assert_eq!(caption, "GIF-FILE");
+            p
+        }
+        other => panic!("expected local GIF FilePath effect, got {other:?}"),
+    };
+    let gif_loc = nsh_core::image::loader::resolve(&gif_resolved_path, None)
+        .expect("nsh loader should resolve local GIF path");
+    let gif_loaded = nsh_core::image::loader::read_now(&gif_loc, &Default::default())
+        .expect("nsh loader should read local GIF bytes");
+    assert_eq!(gif_loaded.bytes(), gif_bytes.as_slice());
+
+    let uri_eff = run_js_image(format!(
+        "mioclip.showImage({}, {{ caption: 'PNG-URI', width: 200, height: 150 }});",
+        serde_json::to_string(&png_uri).unwrap()
+    ));
+    let uri_resolved = match uri_eff {
+        mioclip_exec::Effect::ShowImage {
+            svg: None,
+            data_uri: Some(u),
+            file_path: None,
+            caption,
+            ..
+        } => {
+            assert_eq!(caption, "PNG-URI");
+            u
+        }
+        other => panic!("expected PNG DataUri effect, got {other:?}"),
+    };
+
+    let svg_eff = run_js_image(format!(
+        "mioclip.showImage({}, {{ caption: 'SVG-INLINE', width: 220, height: 220 }});",
+        serde_json::to_string(svg_markup).unwrap()
+    ));
+    let svg_resolved = match svg_eff {
+        mioclip_exec::Effect::ShowImage {
+            svg: Some(s),
+            data_uri: None,
+            file_path: None,
+            caption,
+            ..
+        } => {
+            assert_eq!(caption, "SVG-INLINE");
+            s
+        }
+        other => panic!("expected inline SVG effect, got {other:?}"),
+    };
+
+    // Oversized 4097x16 must be rejected for BOTH local file and data URI
+    let over_file_eff = run_js_image(format!(
+        "if (mioclip.showImage({})) throw new Error('expected false for oversized file');",
+        serde_json::to_string(&oversized_path.to_string_lossy()).unwrap()
+    ));
+    assert!(!matches!(
+        over_file_eff,
+        mioclip_exec::Effect::ShowImage { .. }
+    ));
+    let over_uri_eff = run_js_image(format!(
+        "if (mioclip.showImage({})) throw new Error('expected false for oversized uri');",
+        serde_json::to_string(&oversized_uri).unwrap()
+    ));
+    assert!(!matches!(
+        over_uri_eff,
+        mioclip_exec::Effect::ShowImage { .. }
+    ));
+
+    // Mount selection_bar_overlay in Headless and verify rendering + copy payload for all 4 cases
+    let captured_copies: Arc<std::sync::Mutex<Vec<ResultCopyPayload>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let copies_ui = Arc::clone(&captured_copies);
+    let states = vec![
+        ResultBubbleState {
+            x: 200.0,
+            y: 120.0,
+            rev: 1,
+            place: BarPlace::Below,
+            text: "JPG-FILE".into(),
+            ok: true,
+            pastable: false,
+            large: false,
+            preview: false,
+            image_svg: None,
+            image_data_uri: None,
+            image_file_path: Some(jpg_resolved_path.clone()),
+            image_size: Some((320.0, 240.0)),
+            work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
+        },
+        ResultBubbleState {
+            x: 200.0,
+            y: 120.0,
+            rev: 2,
+            place: BarPlace::Below,
+            text: "GIF-FILE".into(),
+            ok: true,
+            pastable: false,
+            large: false,
+            preview: false,
+            image_svg: None,
+            image_data_uri: None,
+            image_file_path: Some(gif_resolved_path.clone()),
+            image_size: Some((160.0, 160.0)),
+            work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
+        },
+        ResultBubbleState {
+            x: 200.0,
+            y: 120.0,
+            rev: 3,
+            place: BarPlace::Below,
+            text: "PNG-URI".into(),
+            ok: true,
+            pastable: false,
+            large: false,
+            preview: false,
+            image_svg: None,
+            image_data_uri: Some(uri_resolved.clone()),
+            image_file_path: None,
+            image_size: Some((200.0, 150.0)),
+            work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
+        },
+        ResultBubbleState {
+            x: 200.0,
+            y: 120.0,
+            rev: 4,
+            place: BarPlace::Below,
+            text: "SVG-INLINE".into(),
+            ok: true,
+            pastable: false,
+            large: false,
+            preview: false,
+            image_svg: Some(svg_resolved.clone()),
+            image_data_uri: None,
+            image_file_path: None,
+            image_size: Some((220.0, 220.0)),
+            work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
+        },
+    ];
+
+    let fixture_id = register_test_fixture(move || {
+        mioclip_app::i18n::set_language(0);
+        let actions = signal(ActionBarState {
+            x: 200.0,
+            y: 120.0,
+            rev: 1,
+            place: BarPlace::Below,
+            labels: Vec::new(),
+            work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
+        });
+        let result: Signal<Option<ResultBubbleState>> = signal(None);
+        let open_path: Signal<Vec<usize>> = signal(Vec::new());
+        let ctrl = SelectionBarController::new();
+        let copies_cb = Arc::clone(&copies_ui);
+        let st_list = states.clone();
+
+        let mk_btn = |id: &'static str, idx: usize| {
+            let st = st_list[idx].clone();
+            nsh_base::button()
+                .test_id(id)
+                .on_press(move || result.set(Some(st.clone())))
+                .child(text(id))
+        };
+
+        view()
+            .w(px(720.0))
+            .h(px(640.0))
+            .gap(px(6.0))
+            .child(
+                view()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .child(mk_btn("show-jpg", 0))
+                    .child(mk_btn("show-gif", 1))
+                    .child(mk_btn("show-uri", 2))
+                    .child(mk_btn("show-svg", 3)),
+            )
+            .child(selection_bar_overlay(
+                actions,
+                result,
+                open_path,
+                ctrl,
+                || 0,
+                || 2,
+                || 1,
+                || 1.0,
+                |_| {},
+                || {},
+                move |payload| {
+                    copies_cb.lock().unwrap().push(payload);
+                    result.set(None);
+                },
+                |_| {},
+                move || result.set(None),
+            ))
+            .into_element()
+    });
+
+    let mut app = Headless::start(desktop_config(windowed_root_with::<TestHost>(move || {
+        TestHostProps { id: fixture_id }
+    })))
+    .expect("start showImage headless fixture");
+
+    for (btn_id, caption_pat) in [
+        ("id:show-jpg", "text:JPG-FILE"),
+        ("id:show-gif", "text:GIF-FILE"),
+        ("id:show-uri", "text:PNG-URI"),
+        ("id:show-svg", "text:SVG-INLINE"),
+    ] {
+        app.wait_for(btn_id)?;
+        app.press(btn_id)?;
+        app.wait_for("id:result-bubble")?;
+        app.wait_for(caption_pat)?;
+        app.press("id:result-copy-btn")?;
+        app.wait_for_gone("id:result-bubble", Duration::from_secs(1))?;
+    }
+
+    let got = captured_copies.lock().unwrap().clone();
+    assert_eq!(got.len(), 4);
+    assert_eq!(
+        got[0],
+        ResultCopyPayload::Image {
+            svg: None,
+            data_uri: None,
+            file_path: Some(jpg_resolved_path),
+            size: Some((320.0, 240.0)),
+        }
+    );
+    assert_eq!(
+        got[1],
+        ResultCopyPayload::Image {
+            svg: None,
+            data_uri: None,
+            file_path: Some(gif_resolved_path),
+            size: Some((160.0, 160.0)),
+        }
+    );
+    assert_eq!(
+        got[2],
+        ResultCopyPayload::Image {
+            svg: None,
+            data_uri: Some(uri_resolved),
+            file_path: None,
+            size: Some((200.0, 150.0)),
+        }
+    );
+    assert_eq!(
+        got[3],
+        ResultCopyPayload::Image {
+            svg: Some(svg_resolved),
+            data_uri: None,
+            file_path: None,
+            size: Some((220.0, 220.0)),
+        }
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

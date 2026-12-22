@@ -143,6 +143,7 @@ pub(crate) fn parse_toolbar_event(raw: &str) -> ToolbarEvent {
                 preview: res.preview,
                 image_svg: res.image_svg,
                 image_data_uri: res.image_data_uri,
+                image_file_path: res.image_file_path,
                 image_size: res
                     .image_width
                     .zip(res.image_height)
@@ -1178,11 +1179,13 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                                 crate::ui::action_bar::ResultCopyPayload::Image {
                                                     svg,
                                                     data_uri,
+                                                    file_path,
                                                     size,
                                                 } => {
                                                     let _ = b_res_copy.copy_image(
                                                         svg.as_deref(),
                                                         data_uri.as_deref(),
+                                                        file_path.as_deref(),
                                                         size,
                                                     );
                                                 }

@@ -456,6 +456,8 @@ pub struct ResultPayload {
     #[serde(default)]
     pub image_data_uri: Option<String>,
     #[serde(default)]
+    pub image_file_path: Option<String>,
+    #[serde(default)]
     pub image_width: Option<u16>,
     #[serde(default)]
     pub image_height: Option<u16>,

@@ -1342,13 +1342,15 @@ pub(super) fn run_outcome(
                         } else {
                             w
                         };
-                        let (svg, data_uri) = match resolved {
-                            crate::media::ResolvedImage::Svg(s) => (Some(s), None),
-                            crate::media::ResolvedImage::DataUri(u) => (None, Some(u)),
+                        let (svg, data_uri, file_path) = match resolved {
+                            crate::media::ResolvedImage::Svg(s) => (Some(s), None, None),
+                            crate::media::ResolvedImage::DataUri(u) => (None, Some(u), None),
+                            crate::media::ResolvedImage::FilePath(p) => (None, None, Some(p)),
                         };
                         *show_image_slot.borrow_mut() = Some(crate::ImagePayload {
                             svg,
                             data_uri,
+                            file_path,
                             caption,
                             width: w,
                             height: h,

@@ -183,6 +183,7 @@ pub struct ResultBubbleState {
     pub preview: bool,
     pub image_svg: Option<String>,
     pub image_data_uri: Option<String>,
+    pub image_file_path: Option<String>,
     pub image_size: Option<(f32, f32)>,
     pub work_area: Option<[f32; 4]>,
 }
@@ -729,7 +730,11 @@ pub fn result_bubble_size(state: &ResultBubbleState) -> (f32, f32) {
     if !state.ok && state.text.trim().is_empty() {
         return (104.0, 35.0);
     }
-    if state.ok && (state.image_svg.is_some() || state.image_data_uri.is_some()) {
+    if state.ok
+        && (state.image_svg.is_some()
+            || state.image_data_uri.is_some()
+            || state.image_file_path.is_some())
+    {
         let (raw_w, raw_h) = state.image_size.unwrap_or((220.0, 220.0));
         let mut img_w = raw_w.clamp(120.0, 640.0);
         let mut img_h = raw_h.clamp(120.0, 640.0);
@@ -888,6 +893,7 @@ pub enum ResultCopyPayload {
     Image {
         svg: Option<String>,
         data_uri: Option<String>,
+        file_path: Option<String>,
         size: Option<(f32, f32)>,
     },
 }
@@ -911,9 +917,13 @@ pub fn result_bubble(
     let close_tip: SharedString = if en { "Close" } else { "关闭" }.into();
     let is_fail_pill = !state.ok && state.text.trim().is_empty();
     let is_large = state.large && state.ok;
-    let is_image = state.ok && (state.image_svg.is_some() || state.image_data_uri.is_some());
+    let is_image = state.ok
+        && (state.image_svg.is_some()
+            || state.image_data_uri.is_some()
+            || state.image_file_path.is_some());
     let image_svg = state.image_svg.clone();
     let image_data_uri = state.image_data_uri.clone();
+    let image_file_path = state.image_file_path.clone();
     let image_size = state.image_size;
     let display_text = if is_large {
         truncate_result_text(&state.text, 400, 6)
@@ -1055,12 +1065,19 @@ pub fn result_bubble(
         let is_svg_media = image_svg.is_some();
         let copy_svg = image_svg.clone();
         let copy_data_uri = image_data_uri.clone();
+        let copy_file_path = image_file_path.clone();
         let copy_img_tip: SharedString = if en { "Copy image" } else { "复制图片" }.into();
         let caption_text = truncate_result_text(&text_to_copy, 120, 1);
         let media_el: AnyElement = if let Some(markup) = image_svg {
             svg(ImageSrc::svg_markup(&markup))
                 .w(px(img_w))
                 .h(px(img_h))
+                .into_element()
+        } else if let Some(path) = image_file_path {
+            image(ImageSrc::from(SharedString::from(path)))
+                .w(px(img_w))
+                .h(px(img_h))
+                .object_fit(ResizeMode::Contain)
                 .into_element()
         } else if let Some(uri) = image_data_uri {
             image(ImageSrc::from(SharedString::from(uri)))
@@ -1129,6 +1146,7 @@ pub fn result_bubble(
                                     on_copy(ResultCopyPayload::Image {
                                         svg: copy_svg.clone(),
                                         data_uri: copy_data_uri.clone(),
+                                        file_path: copy_file_path.clone(),
                                         size: image_size,
                                     });
                                 },
@@ -2948,6 +2966,7 @@ mod tests {
             preview: false,
             image_svg: None,
             image_data_uri: None,
+            image_file_path: None,
             image_size: None,
             work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
         };

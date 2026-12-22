@@ -103,10 +103,11 @@ pub enum Effect {
         large: bool,
         preview: bool,
     },
-    /// Show an inline SVG or base64 raster image card inside the floating bubble.
+    /// Show an inline SVG, base64 data URI, or local raster image card inside the floating bubble.
     ShowImage {
         svg: Option<String>,
         data_uri: Option<String>,
+        file_path: Option<String>,
         caption: String,
         width: u16,
         height: u16,
@@ -125,6 +126,7 @@ pub enum Effect {
 pub struct ImagePayload {
     pub svg: Option<String>,
     pub data_uri: Option<String>,
+    pub file_path: Option<String>,
     pub caption: String,
     pub width: u16,
     pub height: u16,
@@ -319,6 +321,7 @@ pub fn run(action: &CompiledAction, inv: &Invocation<'_>) -> Result<Effect, Exec
         return Ok(Effect::ShowImage {
             svg: img.svg,
             data_uri: img.data_uri,
+            file_path: img.file_path,
             caption: img.caption,
             width: img.width,
             height: img.height,
@@ -440,6 +443,7 @@ fn perform(action: &CompiledAction, inv: &Invocation<'_>) -> Result<PerformOutco
                 Effect::ShowImage {
                     svg,
                     data_uri,
+                    file_path,
                     caption,
                     width,
                     height,
@@ -447,6 +451,7 @@ fn perform(action: &CompiledAction, inv: &Invocation<'_>) -> Result<PerformOutco
                     show_image: Some(ImagePayload {
                         svg,
                         data_uri,
+                        file_path,
                         caption,
                         width,
                         height,

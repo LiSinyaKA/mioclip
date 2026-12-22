@@ -71,9 +71,10 @@ pub trait AppBackend: Send + Sync + 'static {
         &self,
         svg: Option<&str>,
         data_uri: Option<&str>,
+        file_path: Option<&str>,
         size: Option<(f32, f32)>,
     ) -> bool {
-        let _ = (svg, data_uri, size);
+        let _ = (svg, data_uri, file_path, size);
         false
     }
     fn paste_text(&self, text: &str) -> bool {
@@ -1302,6 +1303,7 @@ fn deliver_feedback(
         action_runner::ActionFeedback::Image {
             svg,
             data_uri,
+            file_path,
             caption,
             width,
             height,
@@ -1333,6 +1335,7 @@ fn deliver_feedback(
                 "preview": false,
                 "imageSvg": svg,
                 "imageDataUri": data_uri,
+                "imageFilePath": file_path,
                 "imageWidth": width,
                 "imageHeight": height,
                 "workArea": work_area,
@@ -2116,36 +2119,56 @@ impl AppBackend for LiveBackend {
         &self,
         svg: Option<&str>,
         data_uri: Option<&str>,
+        file_path: Option<&str>,
         size: Option<(f32, f32)>,
     ) -> bool {
-        if let Some(uri) = data_uri
-            && let Some(gif_bytes) = decode_gif_data_uri(uri)
-        {
+        let svg = svg.map(str::to_owned);
+        let data_uri = data_uri.map(str::to_owned);
+        let file_path = file_path.map(str::to_owned);
+        std::thread::spawn(move || {
+            #[cfg(any(windows, target_os = "macos"))]
+            if let Some(p) = file_path.as_deref()
+                && is_gif_file(std::path::Path::new(p))
+            {
+                let path = std::path::Path::new(p);
+                let _ = mioclip_core::capture::clipboard::write_file_drop(&[path]);
+                return;
+            }
+            if let Some(uri) = data_uri.as_deref()
+                && let Some(gif_bytes) = decode_gif_data_uri(uri)
+            {
+                #[cfg(any(windows, target_os = "macos"))]
+                {
+                    if let Some(path) = stage_gif_for_clipboard(&gif_bytes) {
+                        let _ =
+                            mioclip_core::capture::clipboard::write_file_drop(&[path.as_path()]);
+                    }
+                    return;
+                }
+                #[cfg(all(not(windows), not(target_os = "macos")))]
+                {
+                    let _ = gif_bytes;
+                    return;
+                }
+            }
+            let Some((rgba, w, h, png)) = rasterize_image_for_clipboard(
+                svg.as_deref(),
+                data_uri.as_deref(),
+                file_path.as_deref(),
+                size,
+            ) else {
+                return;
+            };
             #[cfg(any(windows, target_os = "macos"))]
             {
-                let Some(path) = stage_gif_for_clipboard(&gif_bytes) else {
-                    return false;
-                };
-                return mioclip_core::capture::clipboard::write_file_drop(&[path.as_path()]);
+                let _ = mioclip_core::capture::clipboard::write_image(&rgba, w, h, png.as_deref());
             }
             #[cfg(all(not(windows), not(target_os = "macos")))]
             {
-                let _ = gif_bytes;
-                return false;
+                let _ = (rgba, w, h, png);
             }
-        }
-        let Some((rgba, w, h, png)) = rasterize_image_for_clipboard(svg, data_uri, size) else {
-            return false;
-        };
-        #[cfg(any(windows, target_os = "macos"))]
-        {
-            mioclip_core::capture::clipboard::write_image(&rgba, w, h, png.as_deref())
-        }
-        #[cfg(all(not(windows), not(target_os = "macos")))]
-        {
-            let _ = (rgba, w, h, png);
-            false
-        }
+        });
+        true
     }
 
     fn paste_text(&self, text: &str) -> bool {
@@ -2969,11 +2992,24 @@ pub(crate) fn stage_gif_for_clipboard(gif_bytes: &[u8]) -> Option<std::path::Pat
     Some(path)
 }
 
+fn is_gif_file(path: &std::path::Path) -> bool {
+    use std::io::Read as _;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 6];
+    if file.read_exact(&mut header).is_err() {
+        return false;
+    }
+    &header == b"GIF87a" || &header == b"GIF89a"
+}
+
 pub(crate) type RasterizedImage = (Vec<u8>, u32, u32, Option<Vec<u8>>);
 
 pub(crate) fn rasterize_image_for_clipboard(
     svg: Option<&str>,
     data_uri: Option<&str>,
+    file_path: Option<&str>,
     size: Option<(f32, f32)>,
 ) -> Option<RasterizedImage> {
     if let Some(markup) = svg.filter(|s| !s.trim().is_empty()) {
@@ -2999,30 +3035,44 @@ pub(crate) fn rasterize_image_for_clipboard(
         return Some((pixmap.take(), out_w, out_h, png));
     }
 
-    if let Some(uri) = data_uri.filter(|s| !s.trim().is_empty()) {
+    let raw = if let Some(path) = file_path.filter(|s| !s.trim().is_empty()) {
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() || meta.len() > mioclip_exec::media::MAX_SHOW_IMAGE_BYTES as u64 {
+            return None;
+        }
+        std::fs::read(path).ok()?
+    } else {
+        let uri = data_uri.filter(|s| !s.trim().is_empty())?;
         use base64::Engine as _;
-        let (header, payload) = uri.split_once(',')?;
-        let is_png = header.to_ascii_lowercase().starts_with("data:image/png");
+        let (_, payload) = uri.split_once(',')?;
         let clean: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
-        let raw = base64::engine::general_purpose::STANDARD
+        base64::engine::general_purpose::STANDARD
             .decode(clean)
-            .ok()?;
-        let img = image::load_from_memory(&raw).ok()?;
-        let rgba = img.to_rgba8();
-        let (w, h) = rgba.dimensions();
-        let png = if is_png {
-            Some(raw)
-        } else {
-            let mut buf = Vec::new();
-            image::DynamicImage::ImageRgba8(rgba.clone())
-                .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
-                .ok()
-                .map(|()| buf)
-        };
-        return Some((rgba.into_raw(), w, h, png));
-    }
+            .ok()?
+    };
 
-    None
+    let is_png = raw.starts_with(b"\x89PNG\r\n\x1a\n");
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(mioclip_exec::media::MAX_SHOW_IMAGE_DIMENSION);
+    limits.max_image_height = Some(mioclip_exec::media::MAX_SHOW_IMAGE_DIMENSION);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&raw))
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let png = if is_png {
+        Some(raw)
+    } else {
+        use image::ImageEncoder as _;
+        let mut buf = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut buf)
+            .write_image(rgba.as_raw(), w, h, image::ExtendedColorType::Rgba8)
+            .ok()
+            .map(|()| buf)
+    };
+    Some((rgba.into_raw(), w, h, png))
 }
 
 #[cfg(test)]
@@ -3168,22 +3218,74 @@ mod tests {
     fn rasterizes_svg_and_png_data_uri_for_clipboard() {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#FFFFFF"/><rect x="2" y="2" width="6" height="6" fill="#000000"/></svg>"##;
         let (rgba, w, h, png) =
-            super::rasterize_image_for_clipboard(Some(svg), None, Some((220.0, 220.0)))
+            super::rasterize_image_for_clipboard(Some(svg), None, None, Some((220.0, 220.0)))
                 .expect("svg rasterize");
         assert_eq!((w, h), (440, 440));
         assert_eq!(rgba.len(), 440 * 440 * 4);
         assert!(png.as_ref().is_some_and(|b| b.starts_with(b"\x89PNG")));
+        let png_bytes = png.unwrap();
 
         use base64::Engine as _;
         let uri = format!(
             "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(png.unwrap())
+            base64::engine::general_purpose::STANDARD.encode(&png_bytes)
         );
         let (rgba2, w2, h2, png2) =
-            super::rasterize_image_for_clipboard(None, Some(&uri), None).expect("png decode");
+            super::rasterize_image_for_clipboard(None, Some(&uri), None, None).expect("png decode");
         assert_eq!((w2, h2), (440, 440));
         assert_eq!(rgba2.len(), 440 * 440 * 4);
         assert!(png2.is_some());
+
+        let dir = std::env::temp_dir().join(format!("mioclip_clip_img_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let png_path = dir.join("sample.png");
+        std::fs::write(&png_path, &png_bytes).unwrap();
+        let (_, wp, hp, png_from_file) = super::rasterize_image_for_clipboard(
+            None,
+            None,
+            Some(&png_path.to_string_lossy()),
+            None,
+        )
+        .expect("png file decode");
+        assert_eq!((wp, hp), (440, 440));
+        assert_eq!(png_from_file.as_deref(), Some(png_bytes.as_slice()));
+
+        let jpg_path = dir.join("sample.jpg");
+        let rgb = image::RgbImage::from_pixel(4, 4, image::Rgb([10, 20, 30]));
+        rgb.save_with_format(&jpg_path, image::ImageFormat::Jpeg)
+            .unwrap();
+        let (jpg_rgba, wj, hj, jpg_png) = super::rasterize_image_for_clipboard(
+            None,
+            None,
+            Some(&jpg_path.to_string_lossy()),
+            None,
+        )
+        .expect("jpeg file decode and png re-encode");
+        assert_eq!((wj, hj), (4, 4));
+        assert_eq!(jpg_rgba.len(), 4 * 4 * 4);
+        assert!(jpg_png.as_ref().is_some_and(|b| b.starts_with(b"\x89PNG")));
+
+        let big_png_path = dir.join("too_big.png");
+        let mut hdr = Vec::with_capacity(24);
+        hdr.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        hdr.extend_from_slice(&13u32.to_be_bytes());
+        hdr.extend_from_slice(b"IHDR");
+        hdr.extend_from_slice(&4097u32.to_be_bytes());
+        hdr.extend_from_slice(&16u32.to_be_bytes());
+        std::fs::write(&big_png_path, &hdr).unwrap();
+        assert!(
+            super::rasterize_image_for_clipboard(
+                None,
+                None,
+                Some(&big_png_path.to_string_lossy()),
+                None,
+            )
+            .is_none()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3215,5 +3317,178 @@ mod tests {
         super::clear_and_cancel(&mut slot);
         assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
         assert!(slot.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "mutates live Windows clipboard"]
+    fn live_copy_image_async_jpeg_and_local_gif_clipboard_round_trip() {
+        use super::AppBackend as _;
+        use std::time::{Duration, Instant};
+
+        struct ClipboardGuard(Option<String>);
+        impl Drop for ClipboardGuard {
+            fn drop(&mut self) {
+                if let Some(txt) = &self.0 {
+                    let _ = mioclip_core::capture::clipboard::write_text(txt);
+                }
+            }
+        }
+
+        fn inspect_clipboard() -> serde_json::Value {
+            let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$hasImg = [System.Windows.Forms.Clipboard]::ContainsImage()
+$hasPng = [System.Windows.Forms.Clipboard]::ContainsData('PNG')
+$w = 0; $h = 0
+if ($hasImg) {
+    $img = [System.Windows.Forms.Clipboard]::GetImage()
+    if ($null -ne $img) {
+        $w = $img.Width
+        $h = $img.Height
+        $img.Dispose()
+    }
+}
+$files = @()
+if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
+    $files = @([System.Windows.Forms.Clipboard]::GetFileDropList() | ForEach-Object { [string]$_ })
+}
+@{ hasImg = $hasImg; hasPng = $hasPng; w = $w; h = $h; files = $files } | ConvertTo-Json -Compress
+"#;
+            let out = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Sta", "-Command", script])
+                .output()
+                .expect("run powershell clipboard probe");
+            assert!(
+                out.status.success(),
+                "clipboard probe failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            serde_json::from_str(stdout.trim())
+                .unwrap_or_else(|e| panic!("invalid probe json {stdout:?}: {e}"))
+        }
+
+        let _guard = ClipboardGuard(mioclip_core::capture::clipboard::read_text());
+        let dir = std::env::temp_dir().join(format!("mioclip_live_clip_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let jpg_path = dir.join("test_2048x1536.jpg");
+        let jpg_img = image::RgbImage::from_fn(2048, 1536, |x, y| {
+            image::Rgb([((x * 2) & 0xFF) as u8, ((y * 3) & 0xFF) as u8, 160])
+        });
+        jpg_img
+            .save_with_format(&jpg_path, image::ImageFormat::Jpeg)
+            .expect("save test jpeg");
+        let jpg_str = jpg_path.to_string_lossy().into_owned();
+
+        let gif_path = dir.join("test_anim.gif");
+        let gif_bytes: &[u8] = &[
+            b'G', b'I', b'F', b'8', b'9', b'a', 16, 0, 16, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255,
+            0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3B,
+        ];
+        std::fs::write(&gif_path, gif_bytes).expect("write test gif");
+        let gif_str = gif_path.to_string_lossy().into_owned();
+
+        let backend = super::LiveBackend;
+
+        // 1. 2048x1536 local JPEG: async return must be fast (<50ms) and clipboard must receive CF_DIB + PNG
+        let t0 = Instant::now();
+        assert!(backend.copy_image(None, None, Some(&jpg_str), None));
+        let sync_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("LIVE_CLIP_TEST jpg_sync_return_ms={sync_ms:.2}");
+        assert!(
+            sync_ms < 50.0,
+            "copy_image blocked UI thread for {sync_ms:.2}ms"
+        );
+
+        let mut jpg_ok = false;
+        while t0.elapsed() < Duration::from_secs(3) {
+            let info = inspect_clipboard();
+            if info["hasImg"] == true
+                && info["hasPng"] == true
+                && info["w"] == 2048
+                && info["h"] == 1536
+            {
+                eprintln!(
+                    "LIVE_CLIP_TEST jpg_async_done_ms={:.2} info={info}",
+                    t0.elapsed().as_secs_f64() * 1000.0
+                );
+                jpg_ok = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        assert!(jpg_ok, "expected 2048x1536 JPEG + PNG on clipboard");
+
+        // 2. Local GIF: async return <50ms, pure CF_HDROP referencing the exact original path
+        let t1 = Instant::now();
+        assert!(backend.copy_image(None, None, Some(&gif_str), None));
+        let gif_sync_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("LIVE_CLIP_TEST gif_sync_return_ms={gif_sync_ms:.2}");
+        assert!(
+            gif_sync_ms < 50.0,
+            "GIF copy_image blocked UI thread for {gif_sync_ms:.2}ms"
+        );
+
+        let expected_gif = std::path::Path::new(&gif_str)
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        let mut gif_ok = false;
+        while t1.elapsed() < Duration::from_secs(2) {
+            let info = inspect_clipboard();
+            let has_exact_file = info["files"].as_array().is_some_and(|arr| {
+                arr.iter().any(|v| {
+                    v.as_str()
+                        .is_some_and(|s| s.to_ascii_lowercase() == expected_gif)
+                })
+            });
+            if has_exact_file && info["hasImg"] == false {
+                eprintln!(
+                    "LIVE_CLIP_TEST gif_async_done_ms={:.2} info={info}",
+                    t1.elapsed().as_secs_f64() * 1000.0
+                );
+                gif_ok = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        assert!(
+            gif_ok,
+            "expected pure CF_HDROP referencing original local GIF path (no CF_DIB)"
+        );
+
+        // 3. Inline SVG (240x240): 2x rasterized to 480x480 image + PNG
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#FFFFFF"/><rect x="2" y="2" width="6" height="6" fill="#000000"/></svg>"##;
+        let t2 = Instant::now();
+        assert!(backend.copy_image(Some(svg), None, None, Some((240.0, 240.0))));
+        let svg_sync_ms = t2.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("LIVE_CLIP_TEST svg_sync_return_ms={svg_sync_ms:.2}");
+        assert!(
+            svg_sync_ms < 50.0,
+            "SVG copy_image blocked UI thread for {svg_sync_ms:.2}ms"
+        );
+
+        let mut svg_ok = false;
+        while t2.elapsed() < Duration::from_secs(2) {
+            let info = inspect_clipboard();
+            if info["hasImg"] == true
+                && info["hasPng"] == true
+                && info["w"] == 480
+                && info["h"] == 480
+            {
+                eprintln!(
+                    "LIVE_CLIP_TEST svg_async_done_ms={:.2} info={info}",
+                    t2.elapsed().as_secs_f64() * 1000.0
+                );
+                svg_ok = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        assert!(svg_ok, "expected 480x480 rasterized SVG + PNG on clipboard");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
