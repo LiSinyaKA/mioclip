@@ -178,6 +178,10 @@ pub struct ClipboardBackup {
 }
 
 impl ClipboardBackup {
+    pub fn snapshot() -> Option<Self> {
+        Self::capture()
+    }
+
     pub fn capture() -> Option<Self> {
         autoreleasepool(|_| {
             let pb = general_pasteboard();
@@ -235,7 +239,12 @@ impl ClipboardBackup {
         })
     }
 
-    pub fn restore(self) {
+    pub fn restore(&self, provoked: Option<&str>) {
+        if let Some(expected) = provoked
+            && read_text().as_deref() != Some(expected)
+        {
+            return;
+        }
         autoreleasepool(|_| {
             let pb = general_pasteboard();
             let Some(item_cls) = AnyClass::get(c"NSPasteboardItem") else {
@@ -254,7 +263,7 @@ impl ClipboardBackup {
             if list.is_null() {
                 return;
             }
-            for saved in self.items {
+            for saved in &self.items {
                 let raw_item: *mut AnyObject = unsafe { msg_send![item_cls, alloc] };
                 if raw_item.is_null() {
                     continue;
@@ -263,8 +272,8 @@ impl ClipboardBackup {
                 if item.is_null() {
                     continue;
                 }
-                for (ty, bytes) in saved.entries {
-                    let uti = ns_string(&ty);
+                for (ty, bytes) in &saved.entries {
+                    let uti = ns_string(ty);
                     if uti.is_null() {
                         continue;
                     }
@@ -423,7 +432,7 @@ pub(crate) fn capture_via_clipboard(
     let should_restore = (result.is_some() && now_seq == observed_seq)
         || (result.is_none() && now_seq != before && is_effectively_empty());
     if should_restore && let Some(b) = backup {
-        b.restore();
+        b.restore(None);
     }
 
     result

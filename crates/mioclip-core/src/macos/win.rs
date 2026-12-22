@@ -475,7 +475,13 @@ pub fn edit_menu_enabled(pid: i32, item: EditMenuItem) -> Option<bool> {
     find_edit_menu_item(pid, item).map(|(_, enabled)| enabled)
 }
 
-pub fn enumerate_running_gui_apps(all: bool) -> Vec<String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningApp {
+    pub process_name: String,
+    pub window_title: String,
+}
+
+pub fn enumerate_running_gui_apps(all: bool) -> Vec<RunningApp> {
     autoreleasepool(|_| {
         let Some(ws_cls) = AnyClass::get(c"NSWorkspace") else {
             return Vec::new();
@@ -509,6 +515,12 @@ pub fn enumerate_running_gui_apps(all: bool) -> Vec<String> {
         names.sort();
         names.dedup();
         names
+            .into_iter()
+            .map(|process_name| RunningApp {
+                process_name,
+                window_title: String::new(),
+            })
+            .collect()
     })
 }
 

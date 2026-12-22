@@ -482,17 +482,19 @@ fn reveal_in_default_manager_blocking(path: &Path) {
     }
 }
 
-/// Open a directory using Windows' default file manager (respecting third-party managers
-/// like Directory Opus, Total Commander, Files, etc.) on an isolated background thread
+/// Open a directory using the OS default file manager (respecting third-party managers
+/// like Directory Opus, Total Commander, Files, etc. on Windows) on an isolated background thread
 /// so slow or hung shell extensions never freeze the UI thread.
-#[cfg(windows)]
 pub fn dir_in_default_manager(path: PathBuf) -> bool {
     std::thread::Builder::new()
         .name("open-file-manager".to_string())
         .spawn(move || {
-            if let Err(err) =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open_dir_blocking(&path)))
-            {
+            if let Err(err) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                #[cfg(windows)]
+                open_dir_blocking(&path);
+                #[cfg(not(windows))]
+                open_path_blocking(&path);
+            })) {
                 tracing::error!("打开文件管理器后台线程异常: {:?}", err);
             }
         })
