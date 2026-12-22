@@ -199,7 +199,9 @@ fn main() {
 
     let _clipboard_guard = ClipboardGuard(ClipboardBackup::snapshot());
     let mut passed = 0usize;
+    let only_py_dict = std::env::args().any(|a| a == "--only-py-dict");
 
+    if !only_py_dict {
     // 1. Pinyin
     let b = load_bundle(&ext_root, "Pinyin.mioclipext");
     assert_eq!(
@@ -531,6 +533,80 @@ fn main() {
         assert_eq!(eff, Effect::None);
         println!("LIVE_SOTTO_OK: detected={detected}");
     }
+    passed += 1;
+    }
+
+    // 16. PythonDictToJSON
+    let b = load_bundle(&ext_root, "PythonDictToJSON.mioclipext");
+    assert_eq!(
+        run_paste_action(
+            &b,
+            0,
+            "{'name': '张三', 'ok': True, 'off': False, 'empty': None, 'nums': (1, 2), # comment\n}",
+            &[],
+        ),
+        "{\n  \"name\": \"张三\",\n  \"ok\": true,\n  \"off\": false,\n  \"empty\": null,\n  \"nums\": [\n    1,\n    2\n  ]\n}"
+    );
+    assert_eq!(
+        run_paste_action(&b, 0, "{'a': [1]}", &[("indent", "4")]),
+        "{\n    \"a\": [\n        1\n    ]\n}"
+    );
+    assert_eq!(
+        run_paste_action(&b, 0, "{'a': [1, 2]}", &[("indent", "0")]),
+        r#"{"a": [1, 2]}"#
+    );
+    assert_eq!(
+        run_paste_action(
+            &b,
+            0,
+            "{'name': '张三', 'emoji': '😀'}",
+            &[("indent", "0"), ("escapeNonAscii", "1")],
+        ),
+        r#"{"name": "\u5f20\u4e09", "emoji": "\ud83d\ude00"}"#
+    );
+    assert_eq!(
+        run_paste_action(
+            &b,
+            0,
+            "{'name': '张三', 'emoji': '😀'}",
+            &[("indent", "0"), ("escapeNonAscii", "0")],
+        ),
+        r#"{"name": "张三", "emoji": "😀"}"#
+    );
+    assert_eq!(
+        run_paste_action(
+            &b,
+            0,
+            "{'big': 9007199254740993123456, 'hex': 0xFF, 'oct': 0o10, 'bin': 0b1010, 'under': 1_000, 'f1': 1.0, 'f2': -0.0, 'raw': r'C:\\new\\test', 'tri': '''a\nb'''}",
+            &[("indent", "0")],
+        ),
+        r#"{"big": 9007199254740993123456, "hex": 255, "oct": 8, "bin": 10, "under": 1000, "f1": 1.0, "f2": -0.0, "raw": "C:\\new\\test", "tri": "a\nb"}"#
+    );
+    assert_eq!(
+        run_paste_action(&b, 0, "{True: 'a', 1: 'b'}", &[("indent", "0")]),
+        r#"{"true": "b"}"#
+    );
+    assert!(
+        matches!(exec_action(&b, 0, "   \n  ", &[]), Err(ExecError::JavaScript(m)) if m.contains("没有选中"))
+    );
+    assert!(
+        matches!(exec_action(&b, 0, "{1, 2}", &[]), Err(ExecError::JavaScript(m)) if m.contains("set"))
+    );
+    assert!(
+        matches!(exec_action(&b, 0, "{'a': f'{x}'}", &[]), Err(ExecError::JavaScript(m)) if m.contains("f-string"))
+    );
+    assert!(
+        matches!(exec_action(&b, 0, "{'a': b'x'}", &[]), Err(ExecError::JavaScript(m)) if m.contains("bytes"))
+    );
+    assert!(
+        matches!(exec_action(&b, 0, "{'a': foo}", &[]), Err(ExecError::JavaScript(m)) if m.contains("不支持的标识符"))
+    );
+    assert!(
+        matches!(exec_action(&b, 0, "{'a': 1", &[]), Err(ExecError::JavaScript(m)) if m.contains("字典没有闭合"))
+    );
+    assert!(
+        matches!(exec_action(&b, 0, "{'a': 1} extra", &[]), Err(ExecError::JavaScript(m)) if m.contains("结尾有多余内容"))
+    );
     passed += 1;
 
     println!("SMOKE_EXTENSIONS_OK: {passed} extension suites passed end-to-end.");
