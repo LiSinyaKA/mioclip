@@ -619,7 +619,9 @@ mod tests {
 
     #[test]
     fn command_maps_to_ctrl() {
-        let c = chord("command b");
+        let c = parse_chord_for("command b", crate::model::Platform::Windows)
+            .unwrap()
+            .0;
         assert_eq!(c.modifiers, mods(true, false, false, false));
         assert_eq!(c.key, Key::Char('b'));
     }
@@ -806,10 +808,15 @@ mod tests {
             modifiers: 1 << 20,
         }];
         let (steps, _) = compile(&combos).unwrap();
+        let expected_mods = if cfg!(target_os = "macos") {
+            mods(false, false, false, true)
+        } else {
+            mods(true, false, false, false)
+        };
         assert_eq!(
             steps[0],
             KeyStep::Press(Chord {
-                modifiers: mods(true, false, false, false),
+                modifiers: expected_mods,
                 key: Key::Vk(VK_BACK),
             })
         );

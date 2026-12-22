@@ -70,7 +70,8 @@ fn mixed_v1_manifest_keeps_healthy_rules_active_while_flagging_future_items() {
           ]
         }"#;
 
-    let manifest = parse_and_validate_manifest(raw, "0.1.0").expect("should parse v1 manifest");
+    let manifest = parse_and_validate_manifest_for_platform(raw, "0.1.0", RulePlatform::Windows)
+        .expect("should parse v1 manifest");
     assert_eq!(manifest.items.len(), 4);
     assert_eq!(manifest.items[0].status, RuleSupportStatus::Supported);
     assert!(manifest.items[0].is_active());
@@ -151,7 +152,8 @@ fn compiled_rules_resolve_overrides_and_adapter_profiles() {
             }
           ]
         }"#;
-    let manifest = parse_and_validate_manifest(raw, "0.1.0").unwrap();
+    let manifest =
+        parse_and_validate_manifest_for_platform(raw, "0.1.0", RulePlatform::Windows).unwrap();
     let compiled = CompiledRules::compile(
         &[AppRule::disabled("code.exe")],
         &["!docs.figma.com".into()],
@@ -262,7 +264,8 @@ fn remote_and_office_adapters_and_unknown_place_compat() {
             }
           ]
         }"#;
-    let manifest = parse_and_validate_manifest(raw, "0.1.0").unwrap();
+    let manifest =
+        parse_and_validate_manifest_for_platform(raw, "0.1.0", RulePlatform::Windows).unwrap();
     assert_eq!(manifest.items[0].status, RuleSupportStatus::Supported);
     assert_eq!(manifest.items[1].status, RuleSupportStatus::Supported);
     assert_eq!(manifest.items[2].status, RuleSupportStatus::Supported);
@@ -418,7 +421,8 @@ fn negative_matchers_priority_shortcuts_triggers_and_insets_work() {
           ]
         }"#;
 
-    let manifest = parse_and_validate_manifest(raw, "0.1.0").unwrap();
+    let manifest =
+        parse_and_validate_manifest_for_platform(raw, "0.1.0", RulePlatform::Windows).unwrap();
     assert_eq!(manifest.items[0].status, RuleSupportStatus::Supported);
     assert_eq!(manifest.items[1].status, RuleSupportStatus::Supported);
     assert_eq!(manifest.items[2].status, RuleSupportStatus::Unsupported);

@@ -1,8 +1,11 @@
 use std::fs;
 
 use crate::settings::Settings;
+#[cfg(windows)]
 use mioclip_core::AppCaptureMode;
-use mioclip_core::manifest::{CURRENT_APP_VERSION, RuleSupportStatus, parse_and_validate_manifest};
+#[cfg(windows)]
+use mioclip_core::manifest::RuleSupportStatus;
+use mioclip_core::manifest::{CURRENT_APP_VERSION, parse_and_validate_manifest};
 
 use super::*;
 
@@ -15,75 +18,83 @@ fn seed_official_manifest_parses_cleanly_with_zero_incompatibilities() {
     assert_eq!(mgr.records.len(), 1);
     assert_eq!(mgr.records[0].id, OFFICIAL_SUBSCRIPTION_ID);
     let manifest = &mgr.manifests[OFFICIAL_SUBSCRIPTION_ID];
-    assert_eq!(manifest.items.len(), 13);
-    assert!(
-        manifest
-            .items
-            .iter()
-            .all(|i| i.status == RuleSupportStatus::Supported && i.enabled)
-    );
+    #[cfg(not(windows))]
+    {
+        assert_eq!(manifest.version, "1.2.3");
+        assert!(manifest.items.is_empty());
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(manifest.items.len(), 13);
+        assert!(
+            manifest
+                .items
+                .iter()
+                .all(|i| i.status == RuleSupportStatus::Supported && i.enabled)
+        );
 
-    let compiled = mgr.compile(&Settings::default());
-    assert_eq!(compiled.active_rule_count(), 13);
-    assert!(compiled.is_process_disabled("gameviewer.exe"));
-    assert!(compiled.is_process_disabled("gameviewerserver.exe"));
-    assert_eq!(
-        compiled.resolve_process_mode("fork.exe"),
-        Some(AppCaptureMode::PureUia)
-    );
-    assert!(
-        compiled
-            .resolve_capture_profile(
-                &mioclip_core::manifest::WindowSnapshot::from_process("fork.exe"),
-                None,
-                None,
-                None,
-                None,
-            )
-            .allow_deferred
-    );
-    assert_eq!(
-        compiled.resolve_process_mode("excel.exe"),
-        Some(AppCaptureMode::PureUia)
-    );
-    assert_eq!(
-        compiled.resolve_process_mode("winword.exe"),
-        Some(AppCaptureMode::PureUia)
-    );
-    assert_eq!(
-        compiled.clipboard_policy_for_process("acrobat.exe"),
-        (Some(135), true)
-    );
-    assert_eq!(
-        compiled.clipboard_policy_for_process("herdr-app.exe"),
-        (None, false)
-    );
-    let wt_profile = compiled.resolve_capture_profile(
-        &mioclip_core::manifest::WindowSnapshot::from_process("windowsterminal.exe"),
-        None,
-        None,
-        None,
-        None,
-    );
-    assert_eq!(wt_profile.auto_copy_ms, Some(160));
-    let wt_policy = compiled.action_policy_for_process("windowsterminal.exe");
-    assert_eq!(
-        wt_policy.copy_shortcut,
-        mioclip_core::manifest::CopyShortcut::CtrlShiftC
-    );
-    assert_eq!(
-        wt_policy.paste_shortcut,
-        mioclip_core::manifest::PasteShortcut::CtrlV
-    );
-    let mintty_policy = compiled.action_policy_for_process("mintty.exe");
-    assert_eq!(
-        mintty_policy.copy_shortcut,
-        mioclip_core::manifest::CopyShortcut::CtrlInsert
-    );
-    assert_eq!(
-        mintty_policy.paste_shortcut,
-        mioclip_core::manifest::PasteShortcut::ShiftInsert
-    );
+        let compiled = mgr.compile(&Settings::default());
+        assert_eq!(compiled.active_rule_count(), 13);
+        assert!(compiled.is_process_disabled("gameviewer.exe"));
+        assert!(compiled.is_process_disabled("gameviewerserver.exe"));
+        assert_eq!(
+            compiled.resolve_process_mode("fork.exe"),
+            Some(AppCaptureMode::PureUia)
+        );
+        assert!(
+            compiled
+                .resolve_capture_profile(
+                    &mioclip_core::manifest::WindowSnapshot::from_process("fork.exe"),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .allow_deferred
+        );
+        assert_eq!(
+            compiled.resolve_process_mode("excel.exe"),
+            Some(AppCaptureMode::PureUia)
+        );
+        assert_eq!(
+            compiled.resolve_process_mode("winword.exe"),
+            Some(AppCaptureMode::PureUia)
+        );
+        assert_eq!(
+            compiled.clipboard_policy_for_process("acrobat.exe"),
+            (Some(135), true)
+        );
+        assert_eq!(
+            compiled.clipboard_policy_for_process("herdr-app.exe"),
+            (None, false)
+        );
+        let wt_profile = compiled.resolve_capture_profile(
+            &mioclip_core::manifest::WindowSnapshot::from_process("windowsterminal.exe"),
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(wt_profile.auto_copy_ms, Some(160));
+        let wt_policy = compiled.action_policy_for_process("windowsterminal.exe");
+        assert_eq!(
+            wt_policy.copy_shortcut,
+            mioclip_core::manifest::CopyShortcut::CtrlShiftC
+        );
+        assert_eq!(
+            wt_policy.paste_shortcut,
+            mioclip_core::manifest::PasteShortcut::CtrlV
+        );
+        let mintty_policy = compiled.action_policy_for_process("mintty.exe");
+        assert_eq!(
+            mintty_policy.copy_shortcut,
+            mioclip_core::manifest::CopyShortcut::CtrlInsert
+        );
+        assert_eq!(
+            mintty_policy.paste_shortcut,
+            mioclip_core::manifest::PasteShortcut::ShiftInsert
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -120,6 +131,7 @@ fn deleted_official_subscription_stays_deleted_across_reloads() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(windows)]
 #[test]
 fn toggle_rule_and_preserve_cache_on_upgrade_required_sync_error() {
     let dir = std::env::temp_dir().join("mioclip-subs-toggle-test");
@@ -222,15 +234,18 @@ fn seed_upgrade_replaces_older_cached_official_and_blocks_remote_downgrade() {
     let mut mgr = SubscriptionManager::load_in(Some(dir.clone()));
     let manifest = &mgr.manifests[OFFICIAL_SUBSCRIPTION_ID];
     assert_eq!(manifest.version, "1.2.3");
-    assert!(manifest.items.iter().any(|i| i.id == "fork-git-client"));
-    assert!(
-        !manifest
-            .items
-            .iter()
-            .find(|i| i.id == "herdr-terminal")
-            .unwrap()
-            .enabled
-    );
+    #[cfg(windows)]
+    {
+        assert!(manifest.items.iter().any(|i| i.id == "fork-git-client"));
+        assert!(
+            !manifest
+                .items
+                .iter()
+                .find(|i| i.id == "herdr-terminal")
+                .unwrap()
+                .enabled
+        );
+    }
     assert!(mgr.records[0].etag.is_none());
 
     let older_remote = parse_and_validate_manifest(older_json, CURRENT_APP_VERSION).unwrap();
@@ -245,6 +260,7 @@ fn seed_upgrade_replaces_older_cached_official_and_blocks_remote_downgrade() {
 
     let after = SubscriptionManager::load_in(Some(dir.clone()));
     assert_eq!(after.manifests[OFFICIAL_SUBSCRIPTION_ID].version, "1.2.3");
+    #[cfg(windows)]
     assert!(
         after.manifests[OFFICIAL_SUBSCRIPTION_ID]
             .items
@@ -294,15 +310,18 @@ fn missing_cache_ignores_etag_and_local_rules_live_in_rules_dir() {
     assert!(targets[0].2.is_none(), "missing cache must drop etag");
 
     // Missing official cache re-seeds while keeping disabled_rule_ids
-    let official = &mgr.manifests[OFFICIAL_SUBSCRIPTION_ID];
-    assert!(
-        !official
-            .items
-            .iter()
-            .find(|i| i.id == "image-viewers")
-            .unwrap()
-            .enabled
-    );
+    #[cfg(windows)]
+    {
+        let official = &mgr.manifests[OFFICIAL_SUBSCRIPTION_ID];
+        assert!(
+            !official
+                .items
+                .iter()
+                .find(|i| i.id == "image-viewers")
+                .unwrap()
+                .enabled
+        );
+    }
 
     // 2. Local-imported pack (url: None) persists under rules/<id>.json, not local/rules_cache/
     let local_raw = r#"{
