@@ -511,7 +511,7 @@ fn main() {
         matches!(exec_action(&b, 0, "hello", &[("exe_path", r"C:\__missing__\Sotto.exe")]), Err(ExecError::JavaScript(m)) if m.contains("启动 Sotto 失败"))
     );
     if std::env::args().any(|a| a == "--live-sotto") {
-        let detected = mioclip_core::win::detect_installed_executable(
+        let detected = mioclip_core::detect::detect_installed_executable(
             &["SOTTO_EXE".into()],
             &["Sotto".into(), "doyuli.Sotto".into()],
             Some("Sotto.exe"),
