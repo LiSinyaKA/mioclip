@@ -800,7 +800,7 @@ pub fn allowed_with_rules(
 
         let website_patterns = rules.website_patterns();
         if !website_patterns.is_empty() {
-            let hwnd = windows::Win32::Foundation::HWND(selection.hwnd as *mut _);
+            let hwnd = mioclip_core::win::to_hwnd(selection.hwnd);
             let snap = mioclip_core::win::window_snapshot(hwnd, Some(&selection.process));
             let adapter_info = rules.browser_adapter_for(&snap);
             let is_adapter_browser = adapter_info.is_some();

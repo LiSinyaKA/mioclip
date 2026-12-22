@@ -140,11 +140,41 @@ fn run(shared: &Shared, sink: fn(Message)) {
 
     let mut detector = GestureDetector::new(win::double_click_time_ms());
 
-    let (_hook, events) = match MouseHook::start() {
-        Ok(pair) => pair,
-        Err(e) => {
-            tracing::error!("could not install the mouse hook: {e}");
-            return;
+    let (_hook, events) = {
+        #[cfg(target_os = "macos")]
+        {
+            let mut logged = false;
+            loop {
+                match MouseHook::start() {
+                    Ok(pair) => {
+                        if logged {
+                            tracing::info!(
+                                "macOS Accessibility permission granted; mouse hook started automatically"
+                            );
+                        }
+                        break pair;
+                    }
+                    Err(e) => {
+                        if !logged {
+                            tracing::warn!(
+                                "waiting for macOS Accessibility permission to install CGEventTap: {e}"
+                            );
+                            logged = true;
+                        }
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            match MouseHook::start() {
+                Ok(pair) => pair,
+                Err(e) => {
+                    tracing::error!("could not install the mouse hook: {e}");
+                    return;
+                }
+            }
         }
     };
 

@@ -56,6 +56,12 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "=0.10.1", default-features = false, features = ["plot", "svg", "updater"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 

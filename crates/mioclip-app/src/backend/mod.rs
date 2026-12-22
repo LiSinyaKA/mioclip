@@ -1251,7 +1251,7 @@ fn deliver_feedback(
     let Some((x, y, place, source_hwnd, work_area)) = anchor else {
         return false;
     };
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if win::foreground_window() != Some(win::to_hwnd(source_hwnd)) {
         return false;
     }
@@ -1401,7 +1401,12 @@ fn monitor_scale(point_px: (i32, i32), hwnd: isize) -> f64 {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn monitor_scale(point_px: (i32, i32), hwnd: isize) -> f64 {
+    win::monitor_scale(point_px, hwnd)
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn monitor_scale(_point_px: (i32, i32), _hwnd: isize) -> f64 {
     1.0
 }
@@ -1439,7 +1444,12 @@ fn monitor_work_area(point_px: (i32, i32), scale: f64) -> Option<[f32; 4]> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn monitor_work_area(point_px: (i32, i32), scale: f64) -> Option<[f32; 4]> {
+    win::monitor_work_area(point_px, scale)
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn monitor_work_area(_point_px: (i32, i32), _scale: f64) -> Option<[f32; 4]> {
     None
 }
@@ -2065,13 +2075,13 @@ impl AppBackend for LiveBackend {
     }
 
     fn cursor_pos_dip(&self) -> Option<(f32, f32)> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let pt = win::cursor_pos();
             let scale = MODEL.lock().unwrap().last_scale.max(1.0);
             Some(((pt.x as f64 / scale) as f32, (pt.y as f64 / scale) as f32))
         }
-        #[cfg(not(windows))]
+        #[cfg(all(not(windows), not(target_os = "macos")))]
         {
             None
         }
@@ -2090,14 +2100,14 @@ impl AppBackend for LiveBackend {
         if let Some(uri) = data_uri
             && let Some(gif_bytes) = decode_gif_data_uri(uri)
         {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 let Some(path) = stage_gif_for_clipboard(&gif_bytes) else {
                     return false;
                 };
                 return mioclip_core::capture::clipboard::write_file_drop(&[path.as_path()]);
             }
-            #[cfg(not(windows))]
+            #[cfg(all(not(windows), not(target_os = "macos")))]
             {
                 let _ = gif_bytes;
                 return false;
@@ -2106,11 +2116,11 @@ impl AppBackend for LiveBackend {
         let Some((rgba, w, h, png)) = rasterize_image_for_clipboard(svg, data_uri, size) else {
             return false;
         };
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             mioclip_core::capture::clipboard::write_image(&rgba, w, h, png.as_deref())
         }
-        #[cfg(not(windows))]
+        #[cfg(all(not(windows), not(target_os = "macos")))]
         {
             let _ = (rgba, w, h, png);
             false
@@ -2122,14 +2132,14 @@ impl AppBackend for LiveBackend {
         let (policy, source_hwnd) = {
             let mut m = MODEL.lock().unwrap();
             let src = m.source;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let policy = if src != 0 {
                 let snap = win::window_snapshot(win::to_hwnd(src), None);
                 m.compiled_rules.action_policy_for_window(&snap)
             } else {
                 mioclip_core::manifest::ProcessActionPolicy::default()
             };
-            #[cfg(not(windows))]
+            #[cfg(all(not(windows), not(target_os = "macos")))]
             let policy = mioclip_core::manifest::ProcessActionPolicy::default();
             m.dismiss();
             (policy, src)
@@ -2596,7 +2606,26 @@ impl AppBackend for LiveBackend {
                 .await
                 .unwrap_or_default()
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            {
+                let _ = filters;
+                blocking(|| {
+                    let out = std::process::Command::new("osascript")
+                        .args(["-e", "POSIX path of (choose file)"])
+                        .output()
+                        .ok()?;
+                    if !out.status.success() {
+                        return None;
+                    }
+                    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    (!path.is_empty()).then_some(path)
+                })
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+            }
+            #[cfg(all(not(windows), not(target_os = "macos")))]
             {
                 let _ = filters;
                 String::new()
@@ -2960,7 +2989,15 @@ pub(crate) fn rasterize_image_for_clipboard(
         let img = image::load_from_memory(&raw).ok()?;
         let rgba = img.to_rgba8();
         let (w, h) = rgba.dimensions();
-        let png = if is_png { Some(raw) } else { None };
+        let png = if is_png {
+            Some(raw)
+        } else {
+            let mut buf = Vec::new();
+            image::DynamicImage::ImageRgba8(rgba.clone())
+                .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                .ok()
+                .map(|()| buf)
+        };
         return Some((rgba.into_raw(), w, h, png));
     }
 

@@ -39,7 +39,24 @@ impl LocalNow {
                 hour: (st.wHour as u8).min(23),
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as libc::time_t)
+                .unwrap_or(0);
+            let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+            let ptr = unsafe { libc::localtime_r(&now_secs, &mut tm) };
+            if !ptr.is_null() {
+                return Self {
+                    year: tm.tm_year + 1900,
+                    month: ((tm.tm_mon + 1) as u32).clamp(1, 12),
+                    day: (tm.tm_mday as u32).clamp(1, 31),
+                    hour: (tm.tm_hour as u8).min(23),
+                };
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
         Self {
             year: 2026,
             month: 1,

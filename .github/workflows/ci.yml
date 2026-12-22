@@ -73,3 +73,32 @@ jobs:
 
       - name: Run workspace tests
         run: cargo test --workspace
+
+  lint-and-test-macos:
+    name: Lint & Test (macOS)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          shared-key: "mioclip-macos"
+          cache-all-crates: true
+
+      - name: Check code format
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace

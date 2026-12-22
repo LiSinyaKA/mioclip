@@ -15,55 +15,67 @@
 //! * No change → it never touched the clipboard, so it reads the app some other
 //!   way, and that is the path to build.
 
-use std::time::{Duration, Instant};
+#[cfg(windows)]
+mod win_main {
+    use std::time::{Duration, Instant};
 
-use windows::Win32::System::DataExchange::{GetClipboardOwner, GetClipboardSequenceNumber};
+    use windows::Win32::System::DataExchange::{GetClipboardOwner, GetClipboardSequenceNumber};
 
-/// Dense enough that two writes a few milliseconds apart stay distinguishable,
-/// cheap enough to leave running.
-const POLL: Duration = Duration::from_millis(1);
+    /// Dense enough that two writes a few milliseconds apart stay distinguishable,
+    /// cheap enough to leave running.
+    const POLL: Duration = Duration::from_millis(1);
 
-fn main() {
-    println!("Watching the clipboard. Ctrl+C to stop.\n");
-    println!("Now make a selection in the app you are testing, with the other");
-    println!("tool running. Watch whether anything appears below.\n");
+    pub(super) fn main() {
+        println!("Watching the clipboard. Ctrl+C to stop.\n");
+        println!("Now make a selection in the app you are testing, with the other");
+        println!("tool running. Watch whether anything appears below.\n");
 
-    let started = Instant::now();
-    // SAFETY: a counter read; no clipboard lock is taken and none is needed.
-    let mut last = unsafe { GetClipboardSequenceNumber() };
-    println!("[  0.000s] baseline sequence = {last}");
+        let started = Instant::now();
+        // SAFETY: a counter read; no clipboard lock is taken and none is needed.
+        let mut last = unsafe { GetClipboardSequenceNumber() };
+        println!("[  0.000s] baseline sequence = {last}");
 
-    let mut changes = 0u32;
-    loop {
-        // SAFETY: same counter read.
-        let now = unsafe { GetClipboardSequenceNumber() };
-        if now != last {
-            changes += 1;
-            println!(
-                "[{:>7.3}s] CHANGED  seq {last} -> {now}   set by: {}",
-                started.elapsed().as_secs_f64(),
-                owner(),
-            );
-            if changes == 1 {
-                println!("           ^ something copied. The clipboard IS involved.");
+        let mut changes = 0u32;
+        loop {
+            // SAFETY: same counter read.
+            let now = unsafe { GetClipboardSequenceNumber() };
+            if now != last {
+                changes += 1;
+                println!(
+                    "[{:>7.3}s] CHANGED  seq {last} -> {now}   set by: {}",
+                    started.elapsed().as_secs_f64(),
+                    owner(),
+                );
+                if changes == 1 {
+                    println!("           ^ something copied. The clipboard IS involved.");
+                }
+                last = now;
             }
-            last = now;
+            std::thread::sleep(POLL);
         }
-        std::thread::sleep(POLL);
+    }
+
+    /// Which program set the clipboard, when it says.
+    ///
+    /// Sampled right after the change, while the winner is still the owner. A
+    /// program that opened the clipboard with a null window is invisible here,
+    /// which is legal and worth distinguishing from nobody having set it.
+    fn owner() -> String {
+        // SAFETY: returns the window that last set the clipboard, or null.
+        match unsafe { GetClipboardOwner() } {
+            Ok(hwnd) if !hwnd.is_invalid() => mioclip_core::win::process_name(hwnd)
+                .unwrap_or_else(|| format!("hwnd {:?}", hwnd.0)),
+            _ => "not saying (null owner window)".into(),
+        }
     }
 }
 
-/// Which program set the clipboard, when it says.
-///
-/// Sampled right after the change, while the winner is still the owner. A
-/// program that opened the clipboard with a null window is invisible here,
-/// which is legal and worth distinguishing from nobody having set it.
-fn owner() -> String {
-    // SAFETY: returns the window that last set the clipboard, or null.
-    match unsafe { GetClipboardOwner() } {
-        Ok(hwnd) if !hwnd.is_invalid() => {
-            mioclip_core::win::process_name(hwnd).unwrap_or_else(|| format!("hwnd {:?}", hwnd.0))
-        }
-        _ => "not saying (null owner window)".into(),
-    }
+#[cfg(windows)]
+fn main() {
+    win_main::main();
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("clipwatch is a Windows-only diagnostic example.");
 }

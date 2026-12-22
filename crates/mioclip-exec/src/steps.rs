@@ -32,13 +32,20 @@ const PREVIEW_LIMIT: usize = 160;
 /// Default settle delay before restoring the clipboard after injecting a paste keystroke.
 const PASTE_SETTLE: Duration = Duration::from_millis(150);
 
-/// Ctrl+X / Ctrl+C / Ctrl+V edit chords.
+/// Primary edit chord: `Cmd+X/C/V` on macOS, `Ctrl+X/C/V` on Windows/Linux.
 fn edit_chord(ch: char) -> KeyStep {
+    #[cfg(target_os = "macos")]
+    let modifiers = Modifiers {
+        win: true,
+        ..Modifiers::default()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let modifiers = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
     KeyStep::Press(Chord {
-        modifiers: Modifiers {
-            ctrl: true,
-            ..Modifiers::default()
-        },
+        modifiers,
         key: Key::Char(ch),
     })
 }

@@ -1,4 +1,5 @@
 pub mod detect;
+pub mod hook;
 pub mod html;
 pub mod manifest;
 pub mod rules;
@@ -6,11 +7,19 @@ pub mod secret;
 pub mod tld;
 pub mod types;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
+
 #[cfg(windows)]
 pub mod capture;
+#[cfg(target_os = "macos")]
+#[path = "macos/capture.rs"]
+pub mod capture;
+
 #[cfg(windows)]
-pub mod hook;
-#[cfg(windows)]
+pub mod win;
+#[cfg(target_os = "macos")]
+#[path = "macos/win.rs"]
 pub mod win;
 
 pub use html::html_to_markdown;
@@ -20,14 +29,13 @@ pub use rules::{
 };
 pub use types::{Anchor, CaptureMethod, Place, Point, PosLevel, Rect, Selection};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub use capture::{
     Engine, fetch_deferred_selection_with_shortcut, fetch_deferred_text, fetch_deferred_text_with,
     fetch_deferred_text_with_shortcut,
 };
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub use hook::MouseHook;
-#[cfg(windows)]
 pub use hook::gesture::{
     Event, GestureDetector, MouseEventKind, RawMouseEvent, Trigger, TriggerKind,
 };
@@ -40,7 +48,12 @@ pub fn system_is_chinese() -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn system_is_chinese() -> bool {
+    macos::ffi::preferred_language_is_chinese()
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn system_is_chinese() -> bool {
     std::env::var("LANG")
         .map(|s| s.starts_with("zh"))
@@ -67,7 +80,12 @@ pub fn system_is_dark() -> bool {
     if res.is_ok() { data == 0 } else { true }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn system_is_dark() -> bool {
+    macos::ffi::apple_interface_is_dark()
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn system_is_dark() -> bool {
     true
 }

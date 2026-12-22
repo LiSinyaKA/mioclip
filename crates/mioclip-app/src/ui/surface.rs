@@ -308,6 +308,24 @@ pub fn format_local_timestamp(epoch_ms: u64) -> String {
         }
     }
 
+    #[cfg(unix)]
+    {
+        let secs = (epoch_ms / 1000) as libc::time_t;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let ptr = unsafe { libc::localtime_r(&secs, &mut tm) };
+        if !ptr.is_null() {
+            return format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min,
+                tm.tm_sec
+            );
+        }
+    }
+
     let total_secs = (epoch_ms / 1000) as i64;
     let days = total_secs.div_euclid(86_400);
     let secs_of_day = total_secs.rem_euclid(86_400);

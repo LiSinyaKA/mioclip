@@ -107,7 +107,19 @@ pub fn pick_save_backup_path(default_name: &str) -> String {
             String::new()
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let escaped = default_name.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!("POSIX path of (choose file name default name \"{escaped}\")");
+        std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .unwrap_or_default()
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = default_name;
         String::new()
@@ -418,7 +430,14 @@ fn open_dir_in_default_manager_blocking(path: &Path) {
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        if let Err(err) = std::process::Command::new("open").arg(&normalized).spawn() {
+            tracing::warn!("open 打开目录失败: path={} err={err}", normalized.display());
+        }
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         let _ = normalized;
     }
