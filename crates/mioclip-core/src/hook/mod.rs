@@ -449,3 +449,6 @@ pub use windows_impl::{MouseHook, QUEUE_SIZE, callback_hits, is_dismiss_key};
 
 #[cfg(target_os = "macos")]
 pub use crate::macos::hook::{MouseHook, QUEUE_SIZE, callback_hits};
+
+#[cfg(target_os = "linux")]
+pub use crate::linux::hook::{MouseHook, QUEUE_SIZE, callback_hits};

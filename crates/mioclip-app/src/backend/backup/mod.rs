@@ -119,7 +119,32 @@ pub fn pick_save_backup_path(default_name: &str) -> String {
             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
             .unwrap_or_default()
     }
-    #[cfg(all(not(windows), not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = std::process::Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--save",
+                "--confirm-overwrite",
+                &format!("--filename={default_name}"),
+            ])
+            .output()
+            && out.status.success()
+        {
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !path.is_empty() {
+                return path;
+            }
+        }
+        std::process::Command::new("kdialog")
+            .args(["--getsavefilename", default_name])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = default_name;
         String::new()
@@ -437,7 +462,20 @@ fn open_dir_in_default_manager_blocking(path: &Path) {
         }
     }
 
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        if let Err(err) = std::process::Command::new("xdg-open")
+            .arg(&normalized)
+            .spawn()
+        {
+            tracing::warn!(
+                "xdg-open 打开目录失败: path={} err={err}",
+                normalized.display()
+            );
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = normalized;
     }

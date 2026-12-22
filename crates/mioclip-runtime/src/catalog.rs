@@ -2672,6 +2672,8 @@ exports.actions = (input, options) => {
     fn option_resolution_skips_other_platform_options() {
         let (current_os, other_os) = if cfg!(target_os = "windows") {
             ("windows", "macos")
+        } else if cfg!(target_os = "linux") {
+            ("linux", "macos")
         } else {
             ("macos", "windows")
         };

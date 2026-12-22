@@ -102,3 +102,37 @@ jobs:
 
       - name: Run workspace tests
         run: cargo test --workspace
+
+  lint-and-test-linux:
+    name: Lint & Test (Linux)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux GTK 4 & Xvfb dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev xvfb
+
+      - name: Setup Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          shared-key: "mioclip-linux"
+          cache-all-crates: true
+
+      - name: Check code format
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        run: xvfb-run --auto-servernum cargo test --workspace

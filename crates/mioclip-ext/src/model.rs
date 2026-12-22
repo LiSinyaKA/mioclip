@@ -1923,6 +1923,8 @@ mod tests {
     fn parses_option_and_action_platforms_and_gates_extension() {
         let (current_os, other_os, other_label) = if cfg!(target_os = "windows") {
             ("windows", "macos", "macOS")
+        } else if cfg!(target_os = "linux") {
+            ("linux", "macos", "macOS")
         } else {
             ("macos", "windows", "Windows")
         };

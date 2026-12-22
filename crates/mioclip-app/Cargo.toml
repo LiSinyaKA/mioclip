@@ -59,6 +59,9 @@ windows = { version = "0.62.2", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "=0.10.1", default-features = false, features = ["plot", "svg", "updater"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "=0.10.1", default-features = false, features = ["plot", "svg", "updater", "webp"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

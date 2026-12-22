@@ -317,6 +317,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
     let hwnd_sync_gen: Stored<u64> = stored(0);
 
     // Keep the overlay window resized smoothly when hover dropdowns open/cascade/close.
+    let b_pos_overlay = backend.clone();
     effect(move || {
         let is_open = bar_open.get();
         let st = bar_state.get();
@@ -341,6 +342,12 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                     height: Some(px(layout.win_h)),
                     animated: Some(false),
                 });
+                b_pos_overlay.position_overlay(
+                    layout.win_x,
+                    layout.win_y,
+                    layout.win_w,
+                    layout.win_h,
+                );
             }
         });
     });
@@ -931,6 +938,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                         height: Some(px(total_h)),
                         animated: Some(false),
                     });
+                    b_show.position_overlay(win_x, win_y, total_w, total_h);
                     if replay_enter {
                         ctrl_bar.play_enter(next_place);
                     }
@@ -1262,6 +1270,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                         )
                     });
                     let _ = bar_win.try_with(|slot| *slot = opened);
+                    b_show.position_overlay(win_x, win_y, total_w, total_h);
                 }
 
                 if untracked(|| main_open.try_get()).unwrap_or(false) {

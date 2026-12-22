@@ -7,6 +7,8 @@ pub mod secret;
 pub mod tld;
 pub mod types;
 
+#[cfg(target_os = "linux")]
+pub(crate) mod linux;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 
@@ -15,11 +17,17 @@ pub mod capture;
 #[cfg(target_os = "macos")]
 #[path = "macos/capture.rs"]
 pub mod capture;
+#[cfg(target_os = "linux")]
+#[path = "linux/capture.rs"]
+pub mod capture;
 
 #[cfg(windows)]
 pub mod win;
 #[cfg(target_os = "macos")]
 #[path = "macos/win.rs"]
+pub mod win;
+#[cfg(target_os = "linux")]
+#[path = "linux/win.rs"]
 pub mod win;
 
 pub use html::html_to_markdown;
@@ -29,12 +37,12 @@ pub use rules::{
 };
 pub use types::{Anchor, CaptureMethod, Place, Point, PosLevel, Rect, Selection};
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub use capture::{
     Engine, fetch_deferred_selection_with_shortcut, fetch_deferred_text, fetch_deferred_text_with,
     fetch_deferred_text_with_shortcut,
 };
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub use hook::MouseHook;
 pub use hook::gesture::{
     Event, GestureDetector, MouseEventKind, RawMouseEvent, Trigger, TriggerKind,
@@ -55,9 +63,21 @@ pub fn system_is_chinese() -> bool {
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn system_is_chinese() -> bool {
-    std::env::var("LANG")
-        .map(|s| s.starts_with("zh"))
-        .unwrap_or(false)
+    for key in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if key == "LANGUAGE" {
+                return trimmed
+                    .split(':')
+                    .any(|entry| entry.trim().to_ascii_lowercase().starts_with("zh"));
+            }
+            return trimmed.to_ascii_lowercase().starts_with("zh");
+        }
+    }
+    false
 }
 
 #[cfg(windows)]
@@ -85,7 +105,12 @@ pub fn system_is_dark() -> bool {
     macos::ffi::apple_interface_is_dark()
 }
 
-#[cfg(all(not(windows), not(target_os = "macos")))]
+#[cfg(target_os = "linux")]
+pub fn system_is_dark() -> bool {
+    win::system_is_dark()
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn system_is_dark() -> bool {
     true
 }

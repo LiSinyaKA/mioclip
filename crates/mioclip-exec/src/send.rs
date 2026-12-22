@@ -514,7 +514,349 @@ mod imp {
     }
 }
 
-#[cfg(all(not(windows), not(target_os = "macos")))]
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::process::{Command, Stdio};
+    use std::thread::sleep;
+
+    use mioclip_ext::keycombo::{Chord, Key, KeyStep, Modifiers};
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{
+        ConnectionExt as _, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, KeyButMask,
+    };
+    use x11rb::protocol::xtest::ConnectionExt as _;
+    use x11rb::rust_connection::RustConnection;
+
+    const XK_SHIFT_L: u32 = 0xFFE1;
+    const XK_CONTROL_L: u32 = 0xFFE3;
+    const XK_ALT_L: u32 = 0xFFE9;
+    const XK_SUPER_L: u32 = 0xFFEB;
+
+    struct SyntheticGuard;
+
+    impl SyntheticGuard {
+        fn new() -> Self {
+            mioclip_core::win::set_synthetic_input(true);
+            Self
+        }
+    }
+
+    impl Drop for SyntheticGuard {
+        fn drop(&mut self) {
+            mioclip_core::win::set_synthetic_input(false);
+        }
+    }
+
+    pub fn current_modifiers() -> Modifiers {
+        let Ok((conn, screen_num)) = RustConnection::connect(None) else {
+            return Modifiers::default();
+        };
+        let Some(screen) = conn.setup().roots.get(screen_num) else {
+            return Modifiers::default();
+        };
+        let Ok(reply) = conn.query_pointer(screen.root).and_then(|c| {
+            c.reply()
+                .map_err(|_| x11rb::errors::ConnectionError::UnknownError)
+        }) else {
+            return Modifiers::default();
+        };
+        let mask = reply.mask;
+        Modifiers {
+            ctrl: mask.contains(KeyButMask::CONTROL),
+            alt: mask.contains(KeyButMask::MOD1),
+            shift: mask.contains(KeyButMask::SHIFT),
+            win: mask.contains(KeyButMask::MOD4),
+        }
+    }
+
+    pub fn play(steps: &[KeyStep]) -> usize {
+        let _guard = SyntheticGuard::new();
+        let x11_conn = RustConnection::connect(None).ok();
+        let keymap = x11_conn.as_ref().and_then(|(conn, _)| load_keymap(conn));
+        let mut unresolved = 0;
+
+        for step in steps {
+            match step {
+                KeyStep::Wait(duration) => sleep(*duration),
+                KeyStep::Press(chord) => {
+                    let ok = if let (Some((conn, screen_num)), Some(km)) = (&x11_conn, &keymap) {
+                        press_x11(conn, *screen_num, km, chord)
+                    } else {
+                        press_wtype(chord)
+                    };
+                    if !ok {
+                        unresolved += 1;
+                    }
+                }
+            }
+        }
+        unresolved
+    }
+
+    struct Keymap {
+        min_keycode: u8,
+        per: usize,
+        keysyms: Vec<u32>,
+    }
+
+    fn load_keymap(conn: &RustConnection) -> Option<Keymap> {
+        let min_kc = conn.setup().min_keycode;
+        let max_kc = conn.setup().max_keycode;
+        let count = max_kc.checked_sub(min_kc)?.checked_add(1)?;
+        let reply = conn
+            .get_keyboard_mapping(min_kc, count)
+            .ok()?
+            .reply()
+            .ok()?;
+        let per = reply.keysyms_per_keycode as usize;
+        (per > 0).then_some(Keymap {
+            min_keycode: min_kc,
+            per,
+            keysyms: reply.keysyms,
+        })
+    }
+
+    impl Keymap {
+        fn find_keysym(&self, keysym: u32) -> Option<(u8, bool)> {
+            for (i, chunk) in self.keysyms.chunks_exact(self.per).enumerate() {
+                for (col, &ks) in chunk.iter().enumerate() {
+                    if ks == keysym {
+                        return Some((self.min_keycode.wrapping_add(i as u8), col == 1));
+                    }
+                }
+            }
+            None
+        }
+    }
+
+    fn fake_key(conn: &RustConnection, keycode: u8, down: bool) {
+        let ev_type = if down {
+            KEY_PRESS_EVENT
+        } else {
+            KEY_RELEASE_EVENT
+        };
+        let _ = conn.xtest_fake_input(ev_type, keycode, 0, 0, 0, 0, 0);
+    }
+
+    fn press_x11(conn: &RustConnection, screen_num: usize, km: &Keymap, chord: &Chord) -> bool {
+        let Some(keysym) = key_to_keysym(chord.key) else {
+            return false;
+        };
+        let Some((keycode, needs_shift)) = km.find_keysym(keysym) else {
+            tracing::warn!(?chord, keysym, "no X11 keycode mapping for keysym");
+            return false;
+        };
+
+        let held_now = conn
+            .setup()
+            .roots
+            .get(screen_num)
+            .and_then(|s| conn.query_pointer(s.root).ok()?.reply().ok())
+            .map(|r| r.mask)
+            .unwrap_or_default();
+
+        let wanted = Modifiers {
+            ctrl: chord.modifiers.ctrl,
+            alt: chord.modifiers.alt,
+            shift: chord.modifiers.shift || needs_shift,
+            win: chord.modifiers.win,
+        };
+
+        let mod_defs = [
+            (
+                XK_CONTROL_L,
+                wanted.ctrl,
+                held_now.contains(KeyButMask::CONTROL),
+            ),
+            (XK_ALT_L, wanted.alt, held_now.contains(KeyButMask::MOD1)),
+            (
+                XK_SHIFT_L,
+                wanted.shift,
+                held_now.contains(KeyButMask::SHIFT),
+            ),
+            (XK_SUPER_L, wanted.win, held_now.contains(KeyButMask::MOD4)),
+        ];
+
+        for (ks, want, is_held) in mod_defs {
+            if !want
+                && is_held
+                && let Some((mk, _)) = km.find_keysym(ks)
+            {
+                fake_key(conn, mk, false);
+            }
+        }
+        for (ks, want, _) in mod_defs {
+            if want && let Some((mk, _)) = km.find_keysym(ks) {
+                fake_key(conn, mk, true);
+            }
+        }
+
+        fake_key(conn, keycode, true);
+        fake_key(conn, keycode, false);
+
+        for (ks, want, _) in mod_defs.into_iter().rev() {
+            if want && let Some((mk, _)) = km.find_keysym(ks) {
+                fake_key(conn, mk, false);
+            }
+        }
+        let _ = conn.flush();
+        true
+    }
+
+    fn press_wtype(chord: &Chord) -> bool {
+        let mut cmd = Command::new("wtype");
+        if chord.modifiers.ctrl {
+            cmd.args(["-M", "ctrl"]);
+        }
+        if chord.modifiers.alt {
+            cmd.args(["-M", "alt"]);
+        }
+        if chord.modifiers.shift {
+            cmd.args(["-M", "shift"]);
+        }
+        if chord.modifiers.win {
+            cmd.args(["-M", "logo"]);
+        }
+        match chord.key {
+            Key::Char(ch) => {
+                if chord.modifiers.is_empty() {
+                    cmd.arg(ch.to_string());
+                } else {
+                    cmd.args(["-k", &ch.to_string()]);
+                }
+            }
+            Key::Vk(vk) => {
+                let Some(name) = vk_to_wtype_name(vk) else {
+                    return false;
+                };
+                cmd.args(["-k", name]);
+            }
+        }
+        if chord.modifiers.win {
+            cmd.args(["-m", "logo"]);
+        }
+        if chord.modifiers.shift {
+            cmd.args(["-m", "shift"]);
+        }
+        if chord.modifiers.alt {
+            cmd.args(["-m", "alt"]);
+        }
+        if chord.modifiers.ctrl {
+            cmd.args(["-m", "ctrl"]);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    fn vk_to_wtype_name(vk: u16) -> Option<&'static str> {
+        Some(match vk {
+            0x08 => "BackSpace",
+            0x09 => "Tab",
+            0x0D => "Return",
+            0x1B => "Escape",
+            0x20 => "space",
+            0x21 => "Prior",
+            0x22 => "Next",
+            0x23 => "End",
+            0x24 => "Home",
+            0x25 => "Left",
+            0x26 => "Up",
+            0x27 => "Right",
+            0x28 => "Down",
+            0x2D => "Insert",
+            0x2E => "Delete",
+            _ => return None,
+        })
+    }
+
+    pub(super) fn key_to_keysym(key: Key) -> Option<u32> {
+        match key {
+            Key::Char(ch) => char_to_keysym(ch),
+            Key::Vk(vk) => vk_to_keysym(vk),
+        }
+    }
+
+    pub(super) fn char_to_keysym(ch: char) -> Option<u32> {
+        match ch {
+            '\n' | '\r' => Some(0xFF0D),
+            '\t' => Some(0xFF09),
+            ' '..='~' => Some(ch as u32),
+            c if !c.is_control() => Some(0x0100_0000 | (c as u32)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn vk_to_keysym(vk: u16) -> Option<u32> {
+        Some(match vk {
+            0x08 => 0xFF08, // BackSpace
+            0x09 => 0xFF09, // Tab
+            0x0D => 0xFF0D, // Return
+            0x14 => 0xFFE5, // Caps_Lock
+            0x1B => 0xFF1B, // Escape
+            0x20 => 0x0020, // space
+            0x21 => 0xFF55, // Page_Up
+            0x22 => 0xFF56, // Page_Down
+            0x23 => 0xFF57, // End
+            0x24 => 0xFF50, // Home
+            0x25 => 0xFF51, // Left
+            0x26 => 0xFF52, // Up
+            0x27 => 0xFF53, // Right
+            0x28 => 0xFF54, // Down
+            0x2D => 0xFF63, // Insert
+            0x2E => 0xFFFF, // Delete
+            0x30..=0x39 => u32::from(vk),
+            0x41..=0x5A => u32::from(vk + 32), // lowercase ASCII keysym
+            0x60..=0x69 => 0xFFB0 + u32::from(vk - 0x60), // KP_0..KP_9
+            0x6A => 0xFFAA,                    // KP_Multiply
+            0x6B => 0xFFAB,                    // KP_Add
+            0x6D => 0xFFAD,                    // KP_Subtract
+            0x6E => 0xFFAE,                    // KP_Decimal
+            0x6F => 0xFFAF,                    // KP_Divide
+            0x70..=0x87 => 0xFFBE + u32::from(vk - 0x70), // F1..F24
+            0xAD => 0x1008_FF12,               // XF86AudioMute
+            0xAE => 0x1008_FF11,               // XF86AudioLowerVolume
+            0xAF => 0x1008_FF13,               // XF86AudioRaiseVolume
+            0xBA => 0x003B,                    // ;
+            0xBB => 0x003D,                    // =
+            0xBC => 0x002C,                    // ,
+            0xBD => 0x002D,                    // -
+            0xBE => 0x002E,                    // .
+            0xBF => 0x002F,                    // /
+            0xC0 => 0x0060,                    // `
+            0xDB => 0x005B,                    // [
+            0xDC => 0x005C,                    // \
+            0xDD => 0x005D,                    // ]
+            0xDE => 0x0027,                    // '
+            _ => return None,
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{char_to_keysym, vk_to_keysym};
+
+        #[test]
+        fn maps_chars_and_unicode_to_keysyms() {
+            assert_eq!(char_to_keysym('a'), Some(0x61));
+            assert_eq!(char_to_keysym('A'), Some(0x41));
+            assert_eq!(char_to_keysym('\n'), Some(0xFF0D));
+            assert_eq!(char_to_keysym('中'), Some(0x0100_4E2D));
+        }
+
+        #[test]
+        fn maps_common_vks_to_keysyms() {
+            assert_eq!(vk_to_keysym(0x2D), Some(0xFF63)); // Insert
+            assert_eq!(vk_to_keysym(0x43), Some(0x0063)); // 'c'
+            assert_eq!(vk_to_keysym(0x70), Some(0xFFBE)); // F1
+            assert_eq!(vk_to_keysym(0x0D), Some(0xFF0D)); // Return
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod imp {
     use mioclip_ext::keycombo::{KeyStep, Modifiers};
 

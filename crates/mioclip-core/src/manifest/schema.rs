@@ -231,7 +231,7 @@ pub enum RuleTriggerKind {
 }
 
 impl RuleTriggerKind {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn matches_trigger(self, kind: crate::hook::gesture::TriggerKind) -> bool {
         use crate::hook::gesture::TriggerKind;
         matches!(

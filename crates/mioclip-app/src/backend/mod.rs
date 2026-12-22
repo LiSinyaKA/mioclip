@@ -55,6 +55,8 @@ pub trait AppBackend: Send + Sync + 'static {
     fn cursor_pos_dip(&self) -> Option<(f32, f32)> {
         None
     }
+    /// Position the native floating action bar window (used on Linux X11 where GTK 4 lacks window positioning).
+    fn position_overlay(&self, _x: f32, _y: f32, _w: f32, _h: f32) {}
     /// Read manifest and text script files for an extension bundle.
     fn extension_source(&self, _id: &str) -> Result<ExtensionSourceView, String> {
         Err("不支持查看源码".into())
@@ -1258,7 +1260,7 @@ fn deliver_feedback(
     let Some((x, y, place, source_hwnd, work_area)) = anchor else {
         return false;
     };
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     if win::foreground_window() != Some(win::to_hwnd(source_hwnd)) {
         return false;
     }
@@ -1425,12 +1427,12 @@ fn monitor_scale(point_px: (i32, i32), hwnd: isize) -> f64 {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn monitor_scale(point_px: (i32, i32), hwnd: isize) -> f64 {
     win::monitor_scale(point_px, hwnd)
 }
 
-#[cfg(all(not(windows), not(target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn monitor_scale(_point_px: (i32, i32), _hwnd: isize) -> f64 {
     1.0
 }
@@ -1468,12 +1470,12 @@ fn monitor_work_area(point_px: (i32, i32), scale: f64) -> Option<[f32; 4]> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn monitor_work_area(point_px: (i32, i32), scale: f64) -> Option<[f32; 4]> {
     win::monitor_work_area(point_px, scale)
 }
 
-#[cfg(all(not(windows), not(target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn monitor_work_area(_point_px: (i32, i32), _scale: f64) -> Option<[f32; 4]> {
     None
 }
@@ -2014,7 +2016,7 @@ impl Future for WaitEventFuture<'_> {
 
 static EVENT_WAITER: EventWaiter = EventWaiter::new();
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub(crate) fn parse_filter_extensions(filters: &str) -> Vec<String> {
     let raw: Vec<String> = serde_json::from_str::<Vec<String>>(filters)
         .unwrap_or_else(|_| filters.split(',').map(str::to_owned).collect());
@@ -2100,16 +2102,44 @@ impl AppBackend for LiveBackend {
     }
 
     fn cursor_pos_dip(&self) -> Option<(f32, f32)> {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             let pt = win::cursor_pos();
             let scale = MODEL.lock().unwrap().last_scale.max(1.0);
             Some(((pt.x as f64 / scale) as f32, (pt.y as f64 / scale) as f32))
         }
-        #[cfg(all(not(windows), not(target_os = "macos")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             None
         }
+    }
+
+    fn position_overlay(&self, x: f32, y: f32, w: f32, h: f32) {
+        #[cfg(target_os = "linux")]
+        {
+            let (scale, shared) = {
+                let m = MODEL.lock().unwrap();
+                (m.last_scale.max(1.0), m.shared.clone())
+            };
+            if let Some(xid) = win::position_overlay_window("MioClip Actions", x, y, w, h, scale) {
+                shared.set_bar_hwnd(xid);
+                return;
+            }
+            // Retry briefly for freshly-opened GTK 4 windows not yet mapped into X11.
+            std::thread::spawn(move || {
+                for delay_ms in [16u64, 32, 50, 60] {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    if let Some(xid) =
+                        win::position_overlay_window("MioClip Actions", x, y, w, h, scale)
+                    {
+                        shared.set_bar_hwnd(xid);
+                        return;
+                    }
+                }
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (x, y, w, h);
     }
 
     fn copy_text(&self, text: &str) -> bool {
@@ -2127,7 +2157,7 @@ impl AppBackend for LiveBackend {
         let data_uri = data_uri.map(str::to_owned);
         let file_path = file_path.map(str::to_owned);
         std::thread::spawn(move || {
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             if let Some(p) = file_path.as_deref()
                 && is_gif_file(std::path::Path::new(p))
             {
@@ -2138,7 +2168,7 @@ impl AppBackend for LiveBackend {
             if let Some(uri) = data_uri.as_deref()
                 && let Some(gif_bytes) = decode_gif_data_uri(uri)
             {
-                #[cfg(any(windows, target_os = "macos"))]
+                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 {
                     if let Some(path) = stage_gif_for_clipboard(&gif_bytes) {
                         let _ =
@@ -2146,7 +2176,7 @@ impl AppBackend for LiveBackend {
                     }
                     return;
                 }
-                #[cfg(all(not(windows), not(target_os = "macos")))]
+                #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
                 {
                     let _ = gif_bytes;
                     return;
@@ -2160,11 +2190,11 @@ impl AppBackend for LiveBackend {
             ) else {
                 return;
             };
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             {
                 let _ = mioclip_core::capture::clipboard::write_image(&rgba, w, h, png.as_deref());
             }
-            #[cfg(all(not(windows), not(target_os = "macos")))]
+            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
             {
                 let _ = (rgba, w, h, png);
             }
@@ -2177,14 +2207,14 @@ impl AppBackend for LiveBackend {
         let (policy, source_hwnd) = {
             let mut m = MODEL.lock().unwrap();
             let src = m.source;
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             let policy = if src != 0 {
                 let snap = win::window_snapshot(win::to_hwnd(src), None);
                 m.compiled_rules.action_policy_for_window(&snap)
             } else {
                 mioclip_core::manifest::ProcessActionPolicy::default()
             };
-            #[cfg(all(not(windows), not(target_os = "macos")))]
+            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
             let policy = mioclip_core::manifest::ProcessActionPolicy::default();
             m.dismiss();
             (policy, src)
@@ -2670,7 +2700,52 @@ impl AppBackend for LiveBackend {
                 .flatten()
                 .unwrap_or_default()
             }
-            #[cfg(all(not(windows), not(target_os = "macos")))]
+            #[cfg(target_os = "linux")]
+            {
+                blocking(move || {
+                    let exts = parse_filter_extensions(&filters);
+                    let mut zenity = std::process::Command::new("zenity");
+                    zenity.arg("--file-selection");
+                    if !exts.is_empty() {
+                        let pattern = exts
+                            .iter()
+                            .map(|e| format!("*.{e}"))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        zenity.arg(format!("--file-filter=Files ({pattern}) | {pattern}"));
+                        zenity.arg("--file-filter=All files | *");
+                    }
+                    if let Ok(out) = zenity.output()
+                        && out.status.success()
+                    {
+                        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if !path.is_empty() {
+                            return Some(path);
+                        }
+                    }
+                    let mut kdialog = std::process::Command::new("kdialog");
+                    kdialog.arg("--getopenfilename").arg(".");
+                    if !exts.is_empty() {
+                        let pattern = exts
+                            .iter()
+                            .map(|e| format!("*.{e}"))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        kdialog.arg(pattern);
+                    }
+                    let out = kdialog.output().ok()?;
+                    if !out.status.success() {
+                        return None;
+                    }
+                    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    (!path.is_empty()).then_some(path)
+                })
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+            }
+            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
             {
                 let _ = filters;
                 String::new()
