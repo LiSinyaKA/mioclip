@@ -1732,7 +1732,11 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert!(saved_json["app rules"].is_object());
         assert_eq!(
-            saved_json["app rules"]["macos"][0]["pattern"],
+            saved_json["app rules"][if cfg!(target_os = "macos") {
+                "windows"
+            } else {
+                "macos"
+            }][0]["pattern"],
             "com.apple.Preview"
         );
         let (legacy, legacy_warnings) = Settings::from_value(&json!({
