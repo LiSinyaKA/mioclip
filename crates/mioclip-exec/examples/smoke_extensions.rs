@@ -13,7 +13,7 @@ use mioclip_core::capture::clipboard::{self, ClipboardBackup};
 use mioclip_exec::{Effect, ExecError, Invocation, run};
 use mioclip_ext::config::load_package;
 use mioclip_ext::model::{Extension, OptionType};
-use mioclip_ext::{CompiledAction, Modifiers, compile_extension_in};
+use mioclip_ext::{CompiledAction, CompiledKind, Modifiers, compile_extension_in};
 
 struct ClipboardGuard(Option<ClipboardBackup>);
 
@@ -30,6 +30,17 @@ struct LoadedBundle {
     actions: Vec<CompiledAction>,
     defaults: HashMap<String, String>,
     boolean_options: HashSet<String>,
+}
+
+fn flatten_actions(actions: Vec<CompiledAction>) -> Vec<CompiledAction> {
+    let mut out = Vec::new();
+    for action in actions {
+        match action.kind {
+            CompiledKind::Submenu { items } => out.extend(flatten_actions(items)),
+            _ => out.push(action),
+        }
+    }
+    out
 }
 
 fn load_bundle(ext_root: &Path, folder: &str) -> LoadedBundle {
@@ -61,7 +72,7 @@ fn load_bundle(ext_root: &Path, folder: &str) -> LoadedBundle {
         .unwrap_or_else(|e| panic!("compile {folder}: {e}"));
     LoadedBundle {
         dir,
-        actions: compiled.actions,
+        actions: flatten_actions(compiled.actions),
         defaults,
         boolean_options,
     }
@@ -199,9 +210,7 @@ fn main() {
 
     let _clipboard_guard = ClipboardGuard(ClipboardBackup::snapshot());
     let mut passed = 0usize;
-    let only_py_dict = std::env::args().any(|a| a == "--only-py-dict");
 
-    if !only_py_dict {
     // 1. Pinyin
     let b = load_bundle(&ext_root, "Pinyin.mioclipext");
     assert_eq!(
@@ -534,7 +543,6 @@ fn main() {
         println!("LIVE_SOTTO_OK: detected={detected}");
     }
     passed += 1;
-    }
 
     // 16. PythonDictToJSON
     let b = load_bundle(&ext_root, "PythonDictToJSON.mioclipext");
