@@ -16,9 +16,9 @@ use nsh_core::{
         WindowPosition,
     },
     element::desktop::{
-        MenuItem, WindowRef, current_window, open_window, quit, register_global_shortcut,
-        set_quit_mode, set_tray, title_bar, tray, unregister_all_global_shortcuts,
-        unregister_global_shortcut, window as app_window,
+        MenuItem, WindowRef, current_window, on_reopen, open_window, quit,
+        register_global_shortcut, set_dock_menu, set_quit_mode, set_tray, title_bar, tray,
+        unregister_all_global_shortcuts, unregister_global_shortcut, window as app_window,
     },
     prelude::*,
 };
@@ -40,7 +40,7 @@ use crate::{
         preferences::{PreferencesParams, ShortcutController, preferences_page},
         rule_subscriptions::RuleSubscriptionController,
         rules::{RulesPageParams, rules_page},
-        sidebar::{PAGES, app_icon, sidebar},
+        sidebar::{PAGES, sidebar, tray_icon},
         startup_hud::{StartupHudState, startup_hud_window},
         statistics::statistics_page,
         surface::{WindowMaterial, text_primary, ui_page_transition},
@@ -715,12 +715,19 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
     if !headless {
         set_quit_mode(QuitMode::Explicit);
 
-        // Reactive system tray menu.
+        let show_reopen = show_main.clone();
+        on_reopen(move || show_reopen());
+
+        // Reactive system tray menu (and macOS Dock menu).
         let show_t1 = show_main.clone();
         let show_t2 = show_main.clone();
+        let show_d1 = show_main.clone();
+        let show_d2 = show_main.clone();
         let show_click = show_main.clone();
         let ch_auto = on_change.clone();
         let ch_hold = on_change.clone();
+        let ch_d_auto = on_change.clone();
+        let ch_d_hold = on_change.clone();
         let close_quit = close_selection_bar_immediate.clone();
         let backend_quit = backend.clone();
         effect(move || {
@@ -729,38 +736,59 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
             let _ = crate::i18n::language();
             let show_1 = show_t1.clone();
             let show_2 = show_t2.clone();
+            let show_d1 = show_d1.clone();
+            let show_d2 = show_d2.clone();
             let show_clk = show_click.clone();
             let ch_a = ch_auto.clone();
             let ch_h = ch_hold.clone();
+            let ch_da = ch_d_auto.clone();
+            let ch_dh = ch_d_hold.clone();
             let close_q = close_quit.clone();
             let b_q = backend_quit.clone();
-            set_tray(
-                tray()
-                    .icon(app_icon())
-                    .tooltip("MioClip")
-                    .menu([
-                        MenuItem::new(t("显示主界面")).on_select(move || show_1()),
-                        MenuItem::new(t("打开扩展中心")).on_select(move || {
-                            tab.set(1);
-                            global_err.set(None);
-                            show_2();
-                        }),
-                        MenuItem::separator(),
-                        MenuItem::new(t("划词弹出"))
-                            .checked(auto)
-                            .on_select(move || ch_a("auto", "", !auto)),
-                        MenuItem::new(t("长按粘贴"))
-                            .checked(hold)
-                            .on_select(move || ch_h("hold", "", !hold)),
-                        MenuItem::separator(),
-                        MenuItem::new(t("退出")).on_select(move || {
-                            close_q();
-                            b_q.dismiss();
-                            quit();
-                        }),
-                    ])
-                    .on_click(move |_| show_clk()),
-            );
+            let tray_item = tray().icon(tray_icon()).tooltip("MioClip").menu([
+                MenuItem::new(t("显示主界面")).on_select(move || show_1()),
+                MenuItem::new(t("打开扩展中心")).on_select(move || {
+                    tab.set(1);
+                    global_err.set(None);
+                    show_2();
+                }),
+                MenuItem::separator(),
+                MenuItem::new(t("划词弹出"))
+                    .checked(auto)
+                    .on_select(move || ch_a("auto", "", !auto)),
+                MenuItem::new(t("长按粘贴"))
+                    .checked(hold)
+                    .on_select(move || ch_h("hold", "", !hold)),
+                MenuItem::separator(),
+                MenuItem::new(t("退出")).on_select(move || {
+                    close_q();
+                    b_q.dismiss();
+                    quit();
+                }),
+            ]);
+            #[cfg(target_os = "macos")]
+            {
+                let _ = show_clk;
+                set_tray(tray_item);
+            }
+            #[cfg(not(target_os = "macos"))]
+            set_tray(tray_item.on_click(move |_| show_clk()));
+
+            set_dock_menu(vec![
+                MenuItem::new(t("显示主界面")).on_select(move || show_d1()),
+                MenuItem::new(t("打开扩展中心")).on_select(move || {
+                    tab.set(1);
+                    global_err.set(None);
+                    show_d2();
+                }),
+                MenuItem::separator(),
+                MenuItem::new(t("划词弹出"))
+                    .checked(auto)
+                    .on_select(move || ch_da("auto", "", !auto)),
+                MenuItem::new(t("长按粘贴"))
+                    .checked(hold)
+                    .on_select(move || ch_dh("hold", "", !hold)),
+            ]);
         });
 
         let (shortcut_enabled, hotkey, auto_on, hold_on) =
@@ -1448,6 +1476,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
             close_cleanup();
             b_cleanup.dismiss();
             set_tray(None);
+            set_dock_menu(None);
         });
 
         // Initial background update check & startup rule subscription sync

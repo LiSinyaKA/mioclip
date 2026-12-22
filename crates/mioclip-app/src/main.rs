@@ -30,6 +30,27 @@ fn main() -> impl std::process::Termination {
 }
 
 #[cfg(target_os = "macos")]
+fn macos_dev_icon_path() -> Option<std::path::PathBuf> {
+    // Packaged .app bundles supply their native AppIcon.icns via Info.plist.
+    if std::env::current_exe()
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .is_some_and(|s| s.contains(".app/Contents/MacOS/"))
+    {
+        return None;
+    }
+    let bytes = include_bytes!("../../../icon.png");
+    let path = std::env::temp_dir().join("mioclip-app-icon.png");
+    let already_current = std::fs::metadata(&path)
+        .map(|m| m.len() == bytes.len() as u64)
+        .unwrap_or(false);
+    if !already_current && std::fs::write(&path, bytes).is_err() {
+        return None;
+    }
+    Some(path)
+}
+
+#[cfg(target_os = "macos")]
 fn main() -> impl std::process::Termination {
     use nsh_core::platform::Appearance;
     use nsh_platform_macos::{AppOptions, AppSource, Limits, Root, run_app};
@@ -45,6 +66,7 @@ fn main() -> impl std::process::Termination {
         AppOptions {
             title: "MioClip".to_owned(),
             app_id: "com.unifan.mioclip".to_owned(),
+            icon: macos_dev_icon_path(),
             size: (960, 660),
             appearance: Appearance::System,
             limits: Limits::standalone(),

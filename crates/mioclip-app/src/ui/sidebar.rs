@@ -28,6 +28,23 @@ pub fn app_icon() -> ImageSrc {
     ImageSrc::from(APP_ICON_DATA_URI.clone())
 }
 
+pub const MACOS_TRAY_ICON_SVG: &str = include_str!("../../../../assets/tray_macos.svg");
+
+pub fn macos_tray_icon() -> ImageSrc {
+    ImageSrc::svg_markup(MACOS_TRAY_ICON_SVG)
+}
+
+pub fn tray_icon() -> ImageSrc {
+    #[cfg(target_os = "macos")]
+    {
+        macos_tray_icon()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        app_icon()
+    }
+}
+
 pub const PAGES: [&str; 5] = ["概览", "扩展中心", "规则管理", "使用统计", "常规设置"];
 const GLYPHS: [NavGlyph; 5] = [
     NavGlyph::Gauge,
@@ -497,4 +514,37 @@ pub fn sidebar(
                         ),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MACOS_TRAY_ICON_SVG, macos_tray_icon};
+
+    #[test]
+    fn macos_tray_svg_parses_and_renders_visible_alpha_pixels() {
+        let _ = macos_tray_icon();
+        let tree =
+            resvg::usvg::Tree::from_str(MACOS_TRAY_ICON_SVG, &resvg::usvg::Options::default())
+                .expect("tray_macos.svg should parse");
+        let svg_size = tree.size();
+        assert!(svg_size.width() > 0.0 && svg_size.height() > 0.0);
+
+        let mut pixmap = tiny_skia::Pixmap::new(36, 36).expect("pixmap");
+        let sx = 36.0 / svg_size.width();
+        let sy = 36.0 / svg_size.height();
+        let transform = tiny_skia::Transform::from_scale(sx, sy);
+        resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+        let opaque_pixels = pixmap
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 0)
+            .count();
+        assert!(
+            opaque_pixels > 50,
+            "expected visible tray icon pixels, got {opaque_pixels}"
+        );
+    }
 }
