@@ -2303,3 +2303,360 @@ fn extensions_center_handles_large_list_search_and_folder_ops() -> Result<(), St
     eprintln!("BENCH_250_ITEMS mount_ms={mount_ms} search_ms={search_ms}");
     Ok(())
 }
+
+#[test]
+fn streaming_ai_sse_updates_result_bubble_live_and_cancels_cleanly() -> Result<(), String> {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicUsize;
+
+    use mioclip_app::ui::action_bar::{
+        ActionBarState, BarPlace, ResultBubbleState, ResultCopyPayload, SelectionBarController,
+        selection_bar_overlay,
+    };
+    use nsh_core::prelude::*;
+
+    fn spawn_sse_server(
+        chunks: Vec<Vec<u8>>,
+        delay: Duration,
+        sent_counter: Arc<AtomicUsize>,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind sse test server");
+        let port = listener.local_addr().expect("local addr").port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req = [0u8; 2048];
+                let _ = stream.read(&mut req);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                );
+                let _ = stream.flush();
+                for (idx, chunk) in chunks.into_iter().enumerate() {
+                    if idx > 0 {
+                        std::thread::sleep(delay);
+                    }
+                    if stream.write_all(&chunk).is_err() || stream.flush().is_err() {
+                        break;
+                    }
+                    sent_counter.fetch_add(1, Ordering::Release);
+                }
+            }
+        });
+        format!("http://127.0.0.1:{port}/v1/chat/completions")
+    }
+
+    fn make_stream_js(url: &str) -> String {
+        format!(
+            r#"
+let buf = "";
+let answer = "";
+mioclip.fetch({url_json}, {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json" }},
+    body: JSON.stringify({{ model: "test", stream: true, messages: [{{ role: "user", content: mioclip.input.text }}] }}),
+    onChunk(chunk) {{
+        buf += chunk;
+        const lines = buf.split("\n");
+        buf = lines.pop() || "";
+        for (const line of lines) {{
+            if (!line.startsWith("data: ")) continue;
+            const data = line.slice(6).trim();
+            if (data === "[DONE]") return false;
+            try {{
+                const delta = JSON.parse(data).choices?.[0]?.delta?.content;
+                if (delta) {{
+                    answer += delta;
+                    mioclip.showText(answer, {{ preview: true, pastable: true }});
+                }}
+            }} catch (_) {{}}
+        }}
+    }}
+}});
+"#,
+            url_json = serde_json::to_string(url).unwrap()
+        )
+    }
+
+    // Split UTF-8 bytes of "流式输出完成" right across chunk boundaries.
+    let e1 = b"data: {\"choices\":[{\"delta\":{\"content\":\"\xe4\xbd\xa0\xe5\xa5\xbd\"}}]}\n\n"
+        .to_vec();
+    let e2_full = "data: {\"choices\":[{\"delta\":{\"content\":\"，世界！\"}}]}\n\n".as_bytes();
+    let e2a = e2_full[..45].to_vec();
+    let e2b = e2_full[45..].to_vec();
+    let e3_full = "data: {\"choices\":[{\"delta\":{\"content\":\"流式输出完成\"}}]}\n\n".as_bytes();
+    let e3a = e3_full[..43].to_vec();
+    let e3b = e3_full[43..].to_vec();
+    let done = b"data: [DONE]\n\n".to_vec();
+
+    let sent_a = Arc::new(AtomicUsize::new(0));
+    let url_a = spawn_sse_server(
+        vec![e1, e2a, e2b, e3a, e3b, done],
+        Duration::from_millis(45),
+        Arc::clone(&sent_a),
+    );
+    let js_a = make_stream_js(&url_a);
+
+    let sent_b = Arc::new(AtomicUsize::new(0));
+    let slow_chunks: Vec<Vec<u8>> = (1..=15)
+        .map(|i| {
+            format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"第{i}段 \"}}}}]}}\n\n")
+                .into_bytes()
+        })
+        .collect();
+    let url_b = spawn_sse_server(slow_chunks, Duration::from_millis(70), Arc::clone(&sent_b));
+    let js_b = make_stream_js(&url_b);
+
+    let live_updates = Arc::new(AtomicUsize::new(0));
+    let live_updates_ui = Arc::clone(&live_updates);
+    let cancel_b_flag = Arc::new(AtomicBool::new(false));
+    let cancel_b_ui = Arc::clone(&cancel_b_flag);
+
+    let fixture_id = register_test_fixture(move || {
+        mioclip_app::i18n::set_language(0);
+        let actions = signal(ActionBarState {
+            x: 200.0,
+            y: 120.0,
+            rev: 1,
+            place: BarPlace::Below,
+            labels: Vec::new(),
+            work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
+        });
+        let result: Signal<Option<ResultBubbleState>> = signal(None);
+        let open_path: Signal<Vec<usize>> = signal(Vec::new());
+        let last_copied: Signal<String> = signal(String::new());
+        let active_cancel: Stored<Option<Arc<AtomicBool>>> = stored(None);
+        let rev_seq: Stored<u32> = stored(1);
+        let (tx, rx) = async_channel::unbounded::<(String, bool, bool, bool, Arc<AtomicBool>)>();
+        let rx_pump = rx.clone();
+
+        spawn(async move {
+            while let Ok((txt, pastable, large, preview, cancel)) = rx_pump.recv().await {
+                if cancel.load(Ordering::Acquire) {
+                    continue;
+                }
+                let next_rev = rev_seq.with(|r| {
+                    *r += 1;
+                    *r
+                });
+                let _ = result.try_set(Some(ResultBubbleState {
+                    x: 200.0,
+                    y: 120.0,
+                    rev: next_rev,
+                    place: BarPlace::Below,
+                    text: txt,
+                    ok: true,
+                    pastable,
+                    large,
+                    preview,
+                    image_svg: None,
+                    image_data_uri: None,
+                    image_size: None,
+                    work_area: Some([0.0, 0.0, 1920.0, 1080.0]),
+                }));
+            }
+        });
+
+        let ctrl = SelectionBarController::new();
+        let js_a_click = js_a.clone();
+        let tx_a = tx.clone();
+        let live_a = Arc::clone(&live_updates_ui);
+
+        let js_b_click = js_b.clone();
+        let tx_b = tx.clone();
+        let cancel_b_btn = Arc::clone(&cancel_b_ui);
+
+        let start_stream =
+            move |script: String,
+                  tx_chan: async_channel::Sender<(String, bool, bool, bool, Arc<AtomicBool>)>,
+                  cancel: Arc<AtomicBool>,
+                  counter: Option<Arc<AtomicUsize>>| {
+                let _ = active_cancel.try_with(|slot| *slot = Some(Arc::clone(&cancel)));
+                std::thread::spawn(move || {
+                    let c_live = Arc::clone(&cancel);
+                    let live_cb: mioclip_exec::LiveShowCallback =
+                        Arc::new(move |text, pastable, large, preview| {
+                            if c_live.load(Ordering::Acquire) {
+                                return;
+                            }
+                            if let Some(cnt) = &counter {
+                                cnt.fetch_add(1, Ordering::Release);
+                            }
+                            let _ = tx_chan.send_blocking((
+                                text,
+                                pastable,
+                                large,
+                                preview,
+                                Arc::clone(&c_live),
+                            ));
+                        });
+                    let opts = std::collections::HashMap::new();
+                    let inv = mioclip_exec::Invocation {
+                        full_text: "hello",
+                        matched: "hello",
+                        html: None,
+                        markdown: None,
+                        options: &opts,
+                        boolean_options: None,
+                        number_options: None,
+                        item: None,
+                        modifiers: mioclip_ext::keycombo::Modifiers::default(),
+                        can_paste: true,
+                        can_cut: false,
+                        app_name: "test",
+                        process: "test.exe",
+                        copy_shortcut: mioclip_core::manifest::CopyShortcut::default(),
+                        paste_shortcut: mioclip_core::manifest::PasteShortcut::default(),
+                        paste_settle_ms: None,
+                    };
+                    let action = mioclip_ext::CompiledAction {
+                        title: "AI Stream".into(),
+                        identifier: None,
+                        icon: None,
+                        matcher: mioclip_ext::Matcher::default(),
+                        kind: mioclip_ext::runtime::CompiledKind::JavaScript {
+                            source: mioclip_ext::ScriptSource::Inline(script),
+                        },
+                        before: None,
+                        after: None,
+                        stay_visible: false,
+                        capture_html: false,
+                        restore_pasteboard: false,
+                        from_option: None,
+                        icon_field: None,
+                        title_field: None,
+                        submenu_option: None,
+                        auto_unwrap: true,
+                        submenu: Vec::new(),
+                        base: None,
+                    };
+                    let _ = mioclip_exec::with_cancel(cancel, || {
+                        mioclip_exec::with_live_show(live_cb, || mioclip_exec::run(&action, &inv))
+                    });
+                });
+            };
+
+        let start_a = start_stream;
+        let start_b = start_stream;
+
+        view()
+            .w(px(640.0))
+            .h(px(420.0))
+            .gap(px(8.0))
+            .child(
+                view()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(
+                        nsh_base::button()
+                            .test_id("start-sse-a")
+                            .on_press(move || {
+                                let cancel = Arc::new(AtomicBool::new(false));
+                                start_a(
+                                    js_a_click.clone(),
+                                    tx_a.clone(),
+                                    cancel,
+                                    Some(Arc::clone(&live_a)),
+                                );
+                            })
+                            .child(text("StartA")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("start-sse-b")
+                            .on_press(move || {
+                                cancel_b_btn.store(false, Ordering::Release);
+                                start_b(
+                                    js_b_click.clone(),
+                                    tx_b.clone(),
+                                    Arc::clone(&cancel_b_btn),
+                                    None,
+                                );
+                            })
+                            .child(text("StartB")),
+                    )
+                    .child(text(move || format!("copied:{}", last_copied.get()))),
+            )
+            .child(selection_bar_overlay(
+                actions,
+                result,
+                open_path,
+                ctrl,
+                || 0,
+                || 2,
+                || 1,
+                || 1.0,
+                |_| {},
+                move || {
+                    let _ = active_cancel.try_with(|slot| {
+                        if let Some(f) = slot.take() {
+                            f.store(true, Ordering::Release);
+                        }
+                    });
+                },
+                move |payload| {
+                    let _ = active_cancel.try_with(|slot| {
+                        if let Some(f) = slot.take() {
+                            f.store(true, Ordering::Release);
+                        }
+                    });
+                    if let ResultCopyPayload::Text(t) = payload {
+                        last_copied.set(t);
+                    }
+                    result.set(None);
+                },
+                |_| {},
+                move || {
+                    let _ = active_cancel.try_with(|slot| {
+                        if let Some(f) = slot.take() {
+                            f.store(true, Ordering::Release);
+                        }
+                    });
+                    result.set(None);
+                },
+            ))
+            .into_element()
+    });
+
+    let mut app = Headless::start(desktop_config(windowed_root_with::<TestHost>(move || {
+        TestHostProps { id: fixture_id }
+    })))
+    .expect("start streaming fixture");
+
+    // Part A: progressive OpenAI SSE stream with split UTF-8 bytes
+    app.wait_for("id:start-sse-a")?;
+    app.press("id:start-sse-a")?;
+    app.wait_for("id:result-bubble")?;
+    app.wait_for("text:/你好/")?;
+    app.wait_for("text:/你好，世界！流式输出完成/")?;
+    assert!(
+        live_updates.load(Ordering::Acquire) >= 3,
+        "expected >= 3 live updates, got {}",
+        live_updates.load(Ordering::Acquire)
+    );
+    app.press("id:result-copy-btn")?;
+    app.wait_for("text:copied:你好，世界！流式输出完成")?;
+    app.wait_for_gone("id:result-bubble", Duration::from_secs(1))?;
+
+    // Part B: mid-stream cancellation via close button
+    app.press("id:start-sse-b")?;
+    app.wait_for("id:result-bubble")?;
+    app.wait_for("text:/第1段/")?;
+    app.press("id:result-close-btn")?;
+    app.wait_for_gone("id:result-bubble", Duration::from_secs(1))?;
+    app.wait(Duration::from_millis(350))?;
+    assert!(
+        cancel_b_flag.load(Ordering::Acquire),
+        "close button should flip cancel flag"
+    );
+    assert!(
+        !app.screen().matches("id:result-bubble")?,
+        "result bubble must not re-open after mid-stream cancel"
+    );
+    let sent_count = sent_b.load(Ordering::Acquire);
+    assert!(
+        sent_count < 15,
+        "expected stream to abort early, but server sent {sent_count}/15 chunks"
+    );
+
+    Ok(())
+}

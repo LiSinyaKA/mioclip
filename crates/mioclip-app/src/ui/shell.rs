@@ -902,6 +902,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                             let is_err = !res.ok;
 
                             ctrl_bar.cancel_exit();
+                            ctrl_bar.clear_pending();
                             bar_state.update(|st| {
                                 st.rev = res_rev;
                                 st.place = pl;
@@ -1186,6 +1187,7 @@ pub fn mioclip_shell(cfg: ShellConfig) -> impl IntoElement {
                                                     );
                                                 }
                                             }
+                                            b_res_copy.cancel_running();
                                             let res_cur = result_state.get_untracked();
                                             let rev_now = res_cur
                                                 .as_ref()

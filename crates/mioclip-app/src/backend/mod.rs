@@ -424,6 +424,12 @@ pub(crate) static MODEL: LazyLock<Mutex<Model>> = LazyLock::new(|| {
     })
 });
 
+fn clear_and_cancel(slot: &mut Option<Arc<std::sync::atomic::AtomicBool>>) {
+    if let Some(flag) = slot.take() {
+        flag.store(true, Ordering::Release);
+    }
+}
+
 impl Model {
     pub(crate) fn is_english(&self) -> bool {
         self.prefs.language == 2 || (self.prefs.language == 0 && !mioclip_core::system_is_chinese())
@@ -479,7 +485,7 @@ impl Model {
         self.button_roots.clear();
         self.current_labels.clear();
         self.source = 0;
-        self.active_cancel = None;
+        clear_and_cancel(&mut self.active_cancel);
         self.shared.set_bar_hwnd(0);
         mioclip_core::hook::MouseHook::set_bar_active(false);
         if was_active {
@@ -1263,13 +1269,18 @@ fn deliver_feedback(
             preview,
         } => {
             let mut m = MODEL.lock().unwrap();
+            if cancel.load(Ordering::Acquire) {
+                return false;
+            }
             let rev = m.revision.wrapping_add(1);
             m.revision = rev;
             m.buttons.clear();
             m.button_roots.clear();
             m.current_labels.clear();
+            if m.source != source_hwnd {
+                m.shared.set_bar_hwnd(0);
+            }
             m.source = source_hwnd;
-            m.shared.set_bar_hwnd(0);
             mioclip_core::hook::MouseHook::set_bar_active(true);
             m.event = json!({
                 "kind": "result",
@@ -1296,13 +1307,18 @@ fn deliver_feedback(
             height,
         } => {
             let mut m = MODEL.lock().unwrap();
+            if cancel.load(Ordering::Acquire) {
+                return false;
+            }
             let rev = m.revision.wrapping_add(1);
             m.revision = rev;
             m.buttons.clear();
             m.button_roots.clear();
             m.current_labels.clear();
+            if m.source != source_hwnd {
+                m.shared.set_bar_hwnd(0);
+            }
             m.source = source_hwnd;
-            m.shared.set_bar_hwnd(0);
             mioclip_core::hook::MouseHook::set_bar_active(true);
             m.event = json!({
                 "kind": "result",
@@ -1353,13 +1369,18 @@ fn deliver_feedback(
         }
         action_runner::ActionFeedback::Error { message } => {
             let mut m = MODEL.lock().unwrap();
+            if cancel.load(Ordering::Acquire) {
+                return false;
+            }
             let rev = m.revision.wrapping_add(1);
             m.revision = rev;
             m.buttons.clear();
             m.button_roots.clear();
             m.current_labels.clear();
+            if m.source != source_hwnd {
+                m.shared.set_bar_hwnd(0);
+            }
             m.source = source_hwnd;
-            m.shared.set_bar_hwnd(0);
             mioclip_core::hook::MouseHook::set_bar_active(true);
             m.event = json!({
                 "kind": "result",
@@ -3185,5 +3206,14 @@ mod tests {
         assert_eq!(path1.extension().and_then(|s| s.to_str()), Some("gif"));
         assert_eq!(std::fs::read(&path1).expect("read staged gif"), gif);
         let _ = std::fs::remove_file(&path1);
+    }
+
+    #[test]
+    fn dismiss_cancels_active_stream_flag() {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut slot = Some(std::sync::Arc::clone(&cancel));
+        super::clear_and_cancel(&mut slot);
+        assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+        assert!(slot.is_none());
     }
 }
