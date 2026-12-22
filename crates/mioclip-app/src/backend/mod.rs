@@ -2014,6 +2014,7 @@ impl Future for WaitEventFuture<'_> {
 
 static EVENT_WAITER: EventWaiter = EventWaiter::new();
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn parse_filter_extensions(filters: &str) -> Vec<String> {
     let raw: Vec<String> = serde_json::from_str::<Vec<String>>(filters)
         .unwrap_or_else(|_| filters.split(',').map(str::to_owned).collect());

@@ -7,7 +7,7 @@ use std::ptr;
 
 use objc2::msg_send;
 use objc2::rc::autoreleasepool;
-use objc2::runtime::{AnyClass, AnyObject, Bool};
+use objc2::runtime::{AnyClass, AnyObject};
 
 pub type CFAllocatorRef = *const c_void;
 pub type CFTypeRef = *const c_void;
@@ -124,16 +124,17 @@ pub const K_AX_VALUE_CFRANGE_TYPE: AXValueType = 4;
 pub const K_AX_ERROR_SUCCESS: AXError = 0;
 
 #[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {}
+
 #[link(name = "Foundation", kind = "framework")]
+unsafe extern "C" {}
+
 #[link(name = "CoreFoundation", kind = "framework")]
-#[link(name = "CoreGraphics", kind = "framework")]
-#[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     pub static kCFRunLoopCommonModes: CFStringRef;
     pub static kCFBooleanTrue: CFBooleanRef;
     pub static kCFTypeDictionaryKeyCallBacks: c_void;
     pub static kCFTypeDictionaryValueCallBacks: c_void;
-    pub static kAXTrustedCheckOptionPrompt: CFStringRef;
 
     pub fn CFStringCreateWithBytes(
         alloc: CFAllocatorRef,
@@ -196,7 +197,10 @@ unsafe extern "C" {
         port: CFMachPortRef,
         order: CFIndex,
     ) -> CFRunLoopSourceRef;
+}
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
     pub fn CGEventTapCreate(
         tap: CGEventTapLocation,
         place: CGEventTapPlacement,
@@ -228,6 +232,11 @@ unsafe extern "C" {
         option: CGWindowListOption,
         relative_to_window: CGWindowID,
     ) -> CFArrayRef;
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    pub static kAXTrustedCheckOptionPrompt: CFStringRef;
 
     pub fn AXIsProcessTrusted() -> bool;
     pub fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> bool;

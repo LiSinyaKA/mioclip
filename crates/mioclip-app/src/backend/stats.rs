@@ -56,7 +56,7 @@ impl LocalNow {
                 };
             }
         }
-        #[cfg(not(any(windows, unix)))]
+        #[cfg(not(windows))]
         Self {
             year: 2026,
             month: 1,

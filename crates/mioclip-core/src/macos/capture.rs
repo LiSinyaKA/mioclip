@@ -68,6 +68,12 @@ impl Engine {
         let is_ibeam =
             win::is_cursor_ibeam(trigger.down_cursor) || win::is_cursor_ibeam(trigger.up_cursor);
 
+        let prefer_place = match profile.prefer_place {
+            crate::manifest::BarPlacePolicy::Below => Some(crate::types::Place::Below),
+            crate::manifest::BarPlacePolicy::Above => Some(crate::types::Place::Above),
+            _ => None,
+        };
+
         let pid = hwnd.0 as i32;
         if trigger.kind == TriggerKind::Hold {
             let is_editable = ax_focused_element(pid)
@@ -86,7 +92,7 @@ impl Engine {
                 hwnd: hwnd.0,
                 trigger_kind: Some(TriggerKind::Hold),
                 is_editable,
-                prefer_place: profile.prefer_place,
+                prefer_place,
                 ..Default::default()
             });
         }
@@ -97,8 +103,7 @@ impl Engine {
 
         // Tier 1: macOS Accessibility API (`AXUIElement`) — zero clipboard perturbation.
         if win::accessibility_trusted()
-            && let Some(ax_sel) =
-                capture_via_ax(trigger, pid, &process, hwnd.0, profile.prefer_place)
+            && let Some(ax_sel) = capture_via_ax(trigger, pid, &process, hwnd.0, prefer_place)
         {
             return Some(ax_sel);
         }
@@ -150,7 +155,7 @@ impl Engine {
             hwnd: hwnd.0,
             trigger_kind: Some(trigger.kind),
             is_editable,
-            prefer_place: profile.prefer_place,
+            prefer_place,
             ..Default::default()
         })
     }

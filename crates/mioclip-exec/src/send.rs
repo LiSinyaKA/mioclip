@@ -237,10 +237,13 @@ mod imp {
     const K_CG_EVENT_FLAG_MASK_ALTERNATE: CGEventFlags = 0x0008_0000;
     const K_CG_EVENT_FLAG_MASK_COMMAND: CGEventFlags = 0x0010_0000;
 
-    #[link(name = "CoreGraphics", kind = "framework")]
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         fn CFRelease(cf: *const c_void);
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
         fn CGEventSourceFlagsState(state_id: CGEventSourceStateID) -> CGEventFlags;
         fn CGEventCreateKeyboardEvent(
             source: CGEventSourceRef,
