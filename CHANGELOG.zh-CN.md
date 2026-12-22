@@ -4,6 +4,23 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本规范](https://semver.org/lang/zh-CN/)。
 
+## [0.4.0] - 2026-12-22
+
+### 新增
+- 原生图片与 SVG 气泡预览（`mioclip.showImage`）：支持 SVG、本地图片文件与 Base64（PNG / JPEG / WebP / GIF），预览框最大支持 `640×640`，支持一键复制渲染图片（GIF 自动走 `CF_HDROP` 保留动图）。
+- 流式网络请求与实时输出气泡（`mioclip.fetch(..., { onChunk })`）：AI 等扩展可边生成边实时刷新结果气泡，关闭气泡或点击复制时自动取消后台流。
+- 本地文件与文件夹路径触发条件（`file` / `folder`）及统一路径打开接口 `mioclip.openPath(path, { reveal })`。
+- 扩展文件系统、本地存储与上下文 API：新增 `mioclip.fs`、`mioclip.storage`、`mioclip.context.extensionDir`、按需懒创建的独立数据目录 `mioclip.context.dataDir`，以及 `platform` / `language` / `version` 上下文；`mioclip.run` / `mioclip.spawn` 支持 `cwd`。
+- 扩展、动作与选项支持 `platforms` 跨平台声明，扩展中心自动识别并过滤不兼容平台的扩展。
+
+### 变更
+- `local/secrets.json` 改用 Windows DPAPI 加密落盘，自动无感兼容旧版明文密钥升级，导出便携备份时自动还原为明文。
+- 优化 `showImage` 性能与内存占用：本地图片直读绕过 Base64 编解码、限制最大解码分辨率为 `4096×4096`，并将图片写入剪贴板改为异步执行。
+- `show-result` 返回空内容时不再弹出空白结果气泡。
+
+### 修复
+- 修复 Windows Terminal（含 TUI 工具如 `pi`、Claude Code）在 UIA 取词失败后虽触发终端自动复制但工具条未弹出的问题，并内置 `windows-terminal` 官方规则（规则集 `v1.2.3`）。
+
 ## [0.3.1] - 2026-12-21
 
 ### 变更

@@ -5,6 +5,23 @@ All notable changes to MioClip will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-22
+
+### Added
+- Native image and SVG result bubble preview (`mioclip.showImage`) supporting inline SVG, local image files, and Base64 data URIs (PNG / JPEG / WebP / GIF) up to `640×640`, with one-click image copy (GIFs copy via `CF_HDROP` to preserve animation).
+- Streaming network requests and live result bubbles (`mioclip.fetch(..., { onChunk })`), allowing AI and similar extensions to stream output in real time; active streams cancel automatically when dismissing or copying.
+- Local file and folder path requirements (`file` / `folder`) and a unified `mioclip.openPath(path, { reveal })` API.
+- Extension filesystem, local storage, and context APIs: added `mioclip.fs`, `mioclip.storage`, `mioclip.context.extensionDir`, lazily created per-extension `mioclip.context.dataDir`, and `platform` / `language` / `version` context fields; `mioclip.run` / `mioclip.spawn` now support `cwd`.
+- Cross-platform `platforms` declarations on extensions, actions, and options, automatically filtered by the Extensions Center.
+
+### Changed
+- Encrypted `local/secrets.json` at rest with Windows DPAPI while seamlessly loading legacy plaintext entries and exporting plaintext in portable backups.
+- Optimized `showImage` performance and memory usage by reading local image files directly without Base64 round-trips, capping decoded dimensions at `4096×4096`, and copying images to the clipboard asynchronously.
+- `show-result` now skips opening an empty result bubble when no text is returned.
+
+### Fixed
+- Fixed Windows Terminal (including TUI agents such as `pi` and Claude Code) failing to show the toolbar after UIA fallback auto-copy, and bundled the `windows-terminal` official rule (`v1.2.3`).
+
 ## [0.3.1] - 2026-12-21
 
 ### Changed
