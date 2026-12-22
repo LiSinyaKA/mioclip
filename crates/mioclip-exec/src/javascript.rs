@@ -599,7 +599,7 @@ fn drain_valid_utf8(pending: &mut Vec<u8>, flush: bool) -> String {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(super) fn run(
     source: &ScriptSource,
     base: Option<&Path>,
