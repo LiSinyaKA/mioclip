@@ -401,7 +401,10 @@ mod tests {
         let compiled = compile(json!({
             "name": "Odd", "key combo": "command control x"
         }));
-        assert_eq!(compiled.warnings.len(), 1);
+        assert_eq!(
+            compiled.warnings.len(),
+            if cfg!(target_os = "macos") { 0 } else { 1 }
+        );
     }
 
     #[test]

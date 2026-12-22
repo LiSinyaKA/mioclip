@@ -329,10 +329,12 @@ mod tests {
             required: false,
             kind: ListFieldKind::Path { filters: vec![] },
         }];
-        let item_path = json!({ "exe": r"C:\Apps\Sotto.exe" })
-            .as_object()
-            .unwrap()
-            .clone();
+        let sample_path = if cfg!(windows) {
+            r"C:\Apps\Sotto.exe"
+        } else {
+            "/Applications/Sotto.app"
+        };
+        let item_path = json!({ "exe": sample_path }).as_object().unwrap().clone();
         let (ic, title) =
             resolve_list_item_display(&path_fields, &item_path, Some("sparkles"), 0, None, None);
         assert_eq!(ic.as_deref(), Some("text:Sotto"));

@@ -427,10 +427,12 @@ mod tests {
     #[test]
     fn path_narrows_to_the_expanded_form() {
         let temp = std::env::temp_dir();
-        let messy = format!("{}\\.\\", temp.display());
+        let sep = std::path::MAIN_SEPARATOR;
+        let dot_seg = format!("{sep}.{sep}");
+        let messy = format!("{}{dot_seg}", temp.display());
         let r = parse(&["path"]);
         let got = r.evaluate(&messy, &ctx()).expect("temp dir exists");
-        assert!(!got.contains("\\.\\"), "should have collapsed: {got}");
+        assert!(!got.contains(&dot_seg), "should have collapsed: {got}");
     }
 
     #[test]
