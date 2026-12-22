@@ -135,6 +135,7 @@ pub fn expand_env_vars(template: &str) -> String {
     expand_dollar_vars(&pct)
 }
 
+#[cfg(windows)]
 fn existing_file(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_matches('"').trim();
     if trimmed.is_empty() {

@@ -2240,16 +2240,20 @@ mod tests {
     fn javascript_run_command_returns_contract() {
         let options = HashMap::new();
         let inv = test_inv("test", "test", &options);
-        let code = ScriptSource::Inline(
+        let run_call = if cfg!(windows) {
+            r#"mioclip.run("cmd", ["/c", "echo", "mioclip_cli_test"])"#
+        } else {
+            r#"mioclip.run("/bin/echo", ["mioclip_cli_test"])"#
+        };
+        let code = ScriptSource::Inline(format!(
             r#"
-            const res = mioclip.run("cmd", ["/c", "echo", "mioclip_cli_test"]);
-            if (res.code === 0) {
+            const res = {run_call};
+            if (res.code === 0) {{
                 return res.stdout.trim();
-            }
+            }}
             return "failed: " + res.stderr;
             "#
-            .into(),
-        );
+        ));
         let res = run(&code, None, None, &inv).unwrap();
         assert_eq!(res, Some("mioclip_cli_test".into()));
     }
@@ -2258,14 +2262,24 @@ mod tests {
     fn javascript_spawn_detached_returns_pid() {
         let options = HashMap::new();
         let inv = test_inv("test", "test", &options);
-        let code = ScriptSource::Inline(
+        let (spawn_call, run_call) = if cfg!(windows) {
+            (
+                r#"mioclip.spawn("cmd", ["/c", "exit", "0"], { hideWindow: true })"#,
+                r#"mioclip.run("cmd", ["/c", "echo", "ok"], { showWindow: false })"#,
+            )
+        } else {
+            (
+                r#"mioclip.spawn("/usr/bin/true", [], { hideWindow: true })"#,
+                r#"mioclip.run("/bin/echo", ["ok"], { showWindow: false })"#,
+            )
+        };
+        let code = ScriptSource::Inline(format!(
             r#"
-            const s = mioclip.spawn("cmd", ["/c", "exit", "0"], { hideWindow: true });
-            const r = mioclip.run("cmd", ["/c", "echo", "ok"], { showWindow: false });
+            const s = {spawn_call};
+            const r = {run_call};
             return s.ok && s.pid > 0 && r.code === 0 && r.stdout.trim() === "ok" ? "spawn_ok" : "fail";
             "#
-            .into(),
-        );
+        ));
         let res = run(&code, None, None, &inv).unwrap();
         assert_eq!(res, Some("spawn_ok".into()));
     }
@@ -2274,14 +2288,18 @@ mod tests {
     fn javascript_run_large_output_no_deadlock() {
         let options = HashMap::new();
         let inv = test_inv("test", "test", &options);
-        // dir C:\Windows\System32 generates hundreds of KB of output, which would deadlock an un-drained pipe
-        let code = ScriptSource::Inline(
+        // Generate substantial output to ensure large stdout streams do not deadlock an un-drained pipe.
+        let run_call = if cfg!(windows) {
+            r#"mioclip.run("cmd", ["/c", "dir", "C:\\Windows\\System32"])"#
+        } else {
+            r#"mioclip.run("/bin/ls", ["-la", "/usr/bin"])"#
+        };
+        let code = ScriptSource::Inline(format!(
             r#"
-            const res = mioclip.run("cmd", ["/c", "dir", "C:\\Windows\\System32"]);
+            const res = {run_call};
             return res.code === 0 && res.stdout.length > 1000 ? "large_output_ok" : "fail";
             "#
-            .into(),
-        );
+        ));
         let res = run(&code, None, None, &inv).unwrap();
         assert_eq!(res, Some("large_output_ok".into()));
     }
@@ -2404,12 +2422,8 @@ mod tests {
     fn javascript_run_and_spawn_support_utf8_stdin() {
         let options = HashMap::new();
         let inv = test_inv("sample", "sample", &options);
-        let code = ScriptSource::Inline(
-            r#"
-            if (mioclip.run.supportsStdin !== true || mioclip.spawn.supportsStdin !== true) {
-                return "missing_flag";
-            }
-            const res = mioclip.run(
+        let run_call = if cfg!(windows) {
+            r#"mioclip.run(
                 "powershell.exe",
                 [
                     "-NoProfile",
@@ -2417,11 +2431,19 @@ mod tests {
                     "[Console]::InputEncoding=[Text.Encoding]::UTF8;[Console]::OutputEncoding=[Text.Encoding]::UTF8;[Console]::In.ReadToEnd()"
                 ],
                 { stdin: "你好 Sotto" }
-            );
+            )"#
+        } else {
+            r#"mioclip.run("/bin/cat", [], { stdin: "你好 Sotto" })"#
+        };
+        let code = ScriptSource::Inline(format!(
+            r#"
+            if (mioclip.run.supportsStdin !== true || mioclip.spawn.supportsStdin !== true) {{
+                return "missing_flag";
+            }}
+            const res = {run_call};
             return res.code === 0 ? res.stdout.trim() : ("err:" + res.stderr);
             "#
-            .into(),
-        );
+        ));
         let res = run(&code, None, None, &inv).unwrap();
         assert_eq!(res, Some("你好 Sotto".into()));
     }
@@ -2716,8 +2738,13 @@ return JSON.stringify({ states, readyState: xhr.readyState, hasGlobal: typeof XM
         let inv = test_inv("test", "test", &options);
         let temp = std::env::temp_dir();
         let temp_json = serde_json::to_string(&temp.to_string_lossy().into_owned()).unwrap();
+        let (pwd_cmd, pwd_args) = if cfg!(windows) {
+            ("cmd", r#"["/c", "cd"]"#)
+        } else {
+            ("/bin/pwd", "[]")
+        };
         let code = ScriptSource::Inline(format!(
-            r#"const runRes = mioclip.run("cmd", ["/c", "cd"], {{ cwd: {temp_json} }});
+            r#"const runRes = mioclip.run("{pwd_cmd}", {pwd_args}, {{ cwd: {temp_json} }});
             return JSON.stringify({{
                 hasOpenPath: typeof mioclip.openPath === "function" && typeof popclip.openPath === "function",
                 hasRevealFn: typeof mioclip.revealInFolder !== "undefined",
@@ -2736,17 +2763,20 @@ return JSON.stringify({ states, readyState: xhr.readyState, hasGlobal: typeof XM
         assert_eq!(parsed["hasRevealFn"], false);
         assert_eq!(parsed["missingOpen"], false);
         assert_eq!(parsed["missingReveal"], false);
-        assert_eq!(parsed["platform"], "windows");
+        assert_eq!(parsed["platform"], current_platform());
         assert_eq!(parsed["hasLanguage"], true);
         assert!(!parsed["appVersion"].as_str().unwrap().is_empty());
         assert_eq!(parsed["runCode"], 0);
-        let expected_dir = temp
+        let canon_expected = std::fs::canonicalize(&temp).unwrap_or_else(|_| temp.clone());
+        let actual_raw = parsed["runCwd"].as_str().unwrap();
+        let canon_actual = std::fs::canonicalize(std::path::Path::new(actual_raw))
+            .unwrap_or_else(|_| std::path::PathBuf::from(actual_raw));
+        let expected_dir = canon_expected
             .to_string_lossy()
             .trim_end_matches(['\\', '/'])
             .to_ascii_lowercase();
-        let actual_dir = parsed["runCwd"]
-            .as_str()
-            .unwrap()
+        let actual_dir = canon_actual
+            .to_string_lossy()
             .trim_end_matches(['\\', '/'])
             .to_ascii_lowercase();
         assert_eq!(actual_dir, expected_dir);

@@ -538,12 +538,14 @@ pub fn reveal_in_default_manager(target: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        extract_exe_from_shell_command, file_uri_from_path, normalize_path_for_shell,
-        resolve_existing_path,
-    };
-    use std::path::{Path, PathBuf};
+    #[cfg(windows)]
+    use super::normalize_path_for_shell;
+    use super::{extract_exe_from_shell_command, file_uri_from_path, resolve_existing_path};
+    use std::path::Path;
+    #[cfg(windows)]
+    use std::path::PathBuf;
 
+    #[cfg(windows)]
     #[test]
     fn test_normalize_path_for_shell() {
         assert_eq!(

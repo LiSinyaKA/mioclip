@@ -415,9 +415,11 @@ mod tests {
 
     #[test]
     fn an_inline_powershell_script_sees_the_text_and_returns_its_output() {
-        let source = ScriptSource::Inline(
-            "Write-Output (\"[$env:POPCLIP_TEXT] from \" + $env:POPCLIP_BUNDLEIDENTIFIER + \" alt=\" + $env:POPCLIP_MODIFIER_FLAGS)".into(),
-        );
+        #[cfg(windows)]
+        let script = "Write-Output (\"[$env:POPCLIP_TEXT] from \" + $env:POPCLIP_BUNDLEIDENTIFIER + \" alt=\" + $env:POPCLIP_MODIFIER_FLAGS)";
+        #[cfg(not(windows))]
+        let script = "printf '[%s] from %s alt=%s\\n' \"$POPCLIP_TEXT\" \"$POPCLIP_BUNDLEIDENTIFIER\" \"$POPCLIP_MODIFIER_FLAGS\"";
+        let source = ScriptSource::Inline(script.into());
         let options = HashMap::new();
         let inv = invocation("hello", &options);
         let result =
@@ -429,9 +431,13 @@ mod tests {
     fn a_script_file_resolves_against_the_package_root() {
         let dir = std::env::temp_dir().join("mioclip_exec_script_test");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("echo.ps1"), "Write-Output $env:MIOCLIP_TEXT").unwrap();
+        #[cfg(windows)]
+        let (file_name, content) = ("echo.ps1", "Write-Output $env:MIOCLIP_TEXT");
+        #[cfg(not(windows))]
+        let (file_name, content) = ("echo.sh", "printf '%s\\n' \"$MIOCLIP_TEXT\"");
+        std::fs::write(dir.join(file_name), content).unwrap();
 
-        let source = ScriptSource::File("echo.ps1".into());
+        let source = ScriptSource::File(file_name.into());
         let options = HashMap::new();
         let inv = invocation("from-file", &options);
         let result = run(&source, None, None, Some(&dir), None, &inv).expect("the script runs");
@@ -464,9 +470,11 @@ mod tests {
         .len()
         .to_string();
 
-        let source = ScriptSource::Inline(
-            "$txt = [Console]::In.ReadToEnd(); Write-Output $txt.Length".into(),
-        );
+        #[cfg(windows)]
+        let script = "$txt = [Console]::In.ReadToEnd(); Write-Output $txt.Length";
+        #[cfg(not(windows))]
+        let script = "wc -c | tr -d ' '";
+        let source = ScriptSource::Inline(script.into());
         let inv = invocation(&large_text, &options);
         let result = run(&source, None, Some("{popclip text}"), None, None, &inv)
             .expect("large stdin stream completes without pipe deadlock");
