@@ -450,24 +450,21 @@ pub fn open_data_dir() -> Result<(), String> {
     spawn_file_manager_worker(move || open_dir_in_default_manager_blocking(&dir))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::normalize_path_for_shell;
 
     #[test]
     fn normalize_path_for_shell_strips_verbatim_and_normalizes_slashes() {
-        #[cfg(target_os = "windows")]
-        {
-            assert_eq!(
-                normalize_path_for_shell(std::path::Path::new(
-                    r"\\?\C:\Users\demo/AppData/Local\com.unifan.mioclip"
-                )),
-                std::path::PathBuf::from(r"C:\Users\demo\AppData\Local\com.unifan.mioclip")
-            );
-            assert_eq!(
-                normalize_path_for_shell(std::path::Path::new(r"\\?\UNC\server\share/mioclip")),
-                std::path::PathBuf::from(r"\\server\share\mioclip")
-            );
-        }
+        assert_eq!(
+            normalize_path_for_shell(std::path::Path::new(
+                r"\\?\C:\Users\demo/AppData/Local\com.unifan.mioclip"
+            )),
+            std::path::PathBuf::from(r"C:\Users\demo\AppData\Local\com.unifan.mioclip")
+        );
+        assert_eq!(
+            normalize_path_for_shell(std::path::Path::new(r"\\?\UNC\server\share/mioclip")),
+            std::path::PathBuf::from(r"\\server\share\mioclip")
+        );
     }
 }
